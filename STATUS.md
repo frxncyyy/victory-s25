@@ -50,7 +50,7 @@
 - **23:42 agent A report (PC, `work/perf_a/`):** razda-dev b34bd38 (reclaim back-off; idle list pool 128 under pressure, VICTORY_LIST_IDLE_PRESSURE; retire after 32 resets): 3D prologue mean/p95 189/210 & 155/187 ms (base) → 101/128 ms (lists2) on PC; private ~21 GB unchanged; rendering NOT captured (final runs blocked). Phone check (verified): 0 "emergency" lines in the last 3 phone logs → b34bd38 does not apply on the phone (Wine counts swap as free commit). A's phone hypothesis: VICTORY_WINDOW_KB=256 + WINDOW_TAILS=1 duplicate windows (2,551 MB over 1,438 MB) → r6 with the default grid. Not built: 64 KiB root-CBV lookups, reuse of an existing covering window.
 - **23:45-23:51 r6 (verified):** default window grid (no WINDOW_KB/TAILS) is WORSE on the phone: windows 3,516 MB over 2,620 MB of title memory, GPU 6.9 GB at 5 min, 25.8 s/frame → stopped, 256 KiB grid restored. Agent A's grid hypothesis rejected.
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 22:37 (23:07 and 23:40 NOT sent: Computer Use stuck since 23:08, PC memory exhausted). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 22:37 (23:07, 23:40, 00:0x NOT sent: Computer Use stuck since 23:08 — screenshot times out; PC memory exhausted). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).

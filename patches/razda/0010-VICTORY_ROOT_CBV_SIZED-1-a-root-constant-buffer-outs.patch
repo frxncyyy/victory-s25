@@ -1,0 +1,40 @@
+From e3e8deac2ad2862be7a538e783c9a4e05a2326b9 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 00:08:34 +0100
+Subject: [PATCH 10/10] VICTORY_ROOT_CBV_SIZED=1: a root constant buffer
+ outside title buffers asks for its 64 KiB (fine-grid window) instead of a 4
+ MiB tail window
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/draw.rs | 14 +++++++++++++-
+ 1 file changed, 13 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/draw.rs b/crates/victory-gpu/src/draw.rs
+index 4feeccf..817f2e4 100644
+--- a/crates/victory-gpu/src/draw.rs
++++ b/crates/victory-gpu/src/draw.rs
+@@ -969,7 +969,19 @@ fn root_view(list: &HostList, address: u64, srv: bool) -> Option<u64> {
+             .and_then(|v| v.parse::<u64>().ok())
+             .map_or(u64::MAX, |mb| mb << 20)
+     });
+-    let shadow = crate::shadow::find(address, 1)?;
++    // victory-s25: a root constant buffer reads 64 KiB at most. Asked for
++    // without a size it made a "tail" window from its address to the end of
++    // its 4 MiB cell (VICTORY_WINDOW_TAILS=1, the phone's profile): up to
++    // 4 MiB copied and pinned for 64 KiB read (phone run r2: 467 asks without
++    // a length held 1,274 MB). With VICTORY_ROOT_CBV_SIZED=1, a constant
++    // buffer outside title buffers asks for its 64 KiB, which takes a window
++    // on the fine grid (VICTORY_WINDOW_KB). Inside a title buffer nothing
++    // changes (its copy is the buffer's, cut at the buffer's end).
++    static SIZED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let sized = !srv
++        && *SIZED.get_or_init(|| std::env::var_os("VICTORY_ROOT_CBV_SIZED").is_some_and(|v| v == "1"))
++        && crate::shadow::in_buffer(address, 1).is_none();
++    let shadow = crate::shadow::find(address, if sized { 1 << 16 } else { 1 })?;
+     let len = shadow
+         .left(address)
+         .min(if srv { limit } else { 1 << 16 });
+-- 
+2.56.1.windows.1
+

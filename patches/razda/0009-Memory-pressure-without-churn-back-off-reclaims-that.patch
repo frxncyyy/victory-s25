@@ -1,0 +1,235 @@
+From b34bd38b2ae6106b5516f7eba86ee0e91971d785 Mon Sep 17 00:00:00 2001
+From: victory-s25 agent <victory-s25@localhost>
+Date: Fri, 27 Nov 2026 22:26:15 +0100
+Subject: [PATCH 09/10] Memory pressure without churn: back off reclaims that
+ bring nothing back, keep a frame's host lists idle
+
+On a host that stands below the 2.5 GiB commit line (the PC with 28 GB in
+the 3D prologue; any phone-sized machine) every frame was in "emergency":
+- emergency_reclaim ran every 250 ms and let go of idle host lists, upload
+  buffers, preludes and card-step lists that the next frame made again
+  (run pcrun_20261127_213211: 1,639 reclaims, 2.5 MB of commit back on
+  average; 122k card buffers / 47 GB of upload buffers made);
+- the idle list pool was capped at 8 (and trimmed to 8 before every take),
+  so ~90 of a frame's lists were made anew each frame (96 lists, 51 ms);
+- lists retired after 8 resets.
+
+Now:
+- a non-forced reclaim that brings back < 64 MiB doubles the wait before
+  the next (250 ms .. 8 s); the wait ends early when commit falls 256 MiB
+  below where the last reclaim left it, and allocation failures
+  (force_settle) are never held back;
+- under pressure the idle pool keeps up to 128 lists
+  (VICTORY_LIST_IDLE_PRESSURE=N, 8 = the old cap) and lets go of what none
+  took for 2 s (the existing low-water trim, at most 2 s window);
+- lists retire after 32 resets under pressure instead of 8.
+
+PC 3D prologue, 720p, Radeon 890M: ~165 -> ~105-120 ms/frame, host lists
+made 91 -> 6-20 a frame, upload/card buffer churn down 2.5-3x.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/host.rs | 66 +++++++++++++++++++++++++++++++++-
+ crates/victory-gpu/src/list.rs | 52 ++++++++++++++++++++++++---
+ 2 files changed, 113 insertions(+), 5 deletions(-)
+
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 3ece7f2..ff2a7d8 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -267,6 +267,30 @@ pub(crate) fn available_commit_bytes() -> Option<u64> {
+ const EMERGENCY_COMMIT_BYTES: u64 = 2560 << 20;
+ const ELEVATED_COMMIT_BYTES: u64 = 3584 << 20;
+ 
++/// The wait before the next emergency reclaim that no failed allocation
++/// asks for (ms), and the commit headroom the last one left (bytes):
++/// see [`Host::emergency_reclaim`].
++static EMERGENCY_BACKOFF: Mutex<(u64, u64)> = Mutex::new((0, u64::MAX));
++
++/// Reclaims that bring back less than this count as having brought nothing.
++const RECLAIM_GAIN_BYTES: u64 = 64 << 20;
++/// The longest wait between reclaims that bring nothing back.
++const RECLAIM_WAIT_MOST_MS: u64 = 8_000;
++
++/// [`EMERGENCY_BACKOFF`] after a reclaim that left `after` bytes of commit
++/// headroom where there were `before`: the wait doubles (from 250 ms) if it
++/// brought back less than [`RECLAIM_GAIN_BYTES`], and is 0 again after one
++/// that did, or after one a failed allocation asked for.
++fn next_backoff(was: (u64, u64), forced: bool, before: u64, after: u64) -> (u64, u64) {
++    if after == u64::MAX {
++        return (0, u64::MAX);
++    }
++    if forced || after >= before.saturating_add(RECLAIM_GAIN_BYTES) {
++        return (0, after);
++    }
++    ((was.0.max(125) * 2).min(RECLAIM_WAIT_MOST_MS), after)
++}
++
+ static IN_EMERGENCY: AtomicBool = AtomicBool::new(false);
+ static CACHED_COMMIT_BYTES: AtomicU64 = AtomicU64::new(u64::MAX);
+ static CACHED_SHARED_PCT: AtomicU32 = AtomicU32::new(0);
+@@ -1555,6 +1579,25 @@ pub(crate) fn warp_adapter() -> windows::core::Result<IDXGIAdapter> {
+ 
+ #[cfg(test)]
+ mod tests {
++    /// Reclaims that bring nothing back wait longer each time, up to 8 s; one
++    /// that does, or one a failed allocation asked for, starts over.
++    #[test]
++    fn reclaims_that_bring_nothing_back_wait_longer() {
++        use super::next_backoff;
++        const MB: u64 = 1 << 20;
++        let mut b = (0, u64::MAX);
++        let mut waits = Vec::new();
++        for _ in 0..8 {
++            b = next_backoff(b, false, 1800 * MB, 1810 * MB);
++            waits.push(b.0);
++        }
++        assert_eq!(waits, [250, 500, 1000, 2000, 4000, 8000, 8000, 8000]);
++        assert_eq!(b.1, 1810 * MB);
++        assert_eq!(next_backoff(b, false, 1800 * MB, 1900 * MB), (0, 1900 * MB));
++        assert_eq!(next_backoff(b, true, 1800 * MB, 1800 * MB), (0, 1800 * MB));
++        assert_eq!(next_backoff(b, false, 1800 * MB, u64::MAX), (0, u64::MAX));
++    }
++
+     /// A list of ours is found by its name, with the debug layer's note or not.
+     #[cfg(feature = "diagnostics")]
+     #[test]
+@@ -4948,6 +4991,21 @@ impl Host {
+         if now.saturating_sub(*last) < cooldown {
+             return;
+         }
++        // A reclaim that brought nothing back is not tried again at once:
++        // in a game that stands below the line, each one let go of the idle
++        // host lists, upload buffers and preludes the next frame made
++        // again (run pcrun_20261127_213211: 1,639 reclaims, 2.5 MB of
++        // commit back on average). The wait doubles up to 8 s after each
++        // such reclaim, and is cut short once commit falls 256 MiB below
++        // where the last one left it, or by an allocation that failed
++        // (`force_settle`).
++        let mut backoff = EMERGENCY_BACKOFF.lock().unwrap_or_else(|e| e.into_inner());
++        if !force_settle && now.saturating_sub(*last) < backoff.0 {
++            let commit = CACHED_COMMIT_BYTES.load(Ordering::Relaxed);
++            if commit == u64::MAX || commit.saturating_add(256 << 20) >= backoff.1 {
++                return;
++            }
++        }
+         *last = now;
+         IN_EMERGENCY.store(true, Ordering::Release);
+         let _guard = FlagGuard;
+@@ -4981,6 +5039,8 @@ impl Host {
+         }
+         let (commit_after, shared_pct) = sample_pressure(true);
+         let commit_after_mb = if commit_after == u64::MAX { 0 } else { commit_after >> 20 };
++        *backoff = next_backoff(*backoff, force_settle, commit_before_mb << 20, commit_after);
++        drop(backoff);
+         tracing::warn!(
+             reason,
+             force_settle,
+@@ -7609,7 +7669,11 @@ impl HostList {
+         if self.oom_retired.load(Ordering::Relaxed) {
+             return true;
+         }
+-        let max_resets = if emergency_pressure() { 8 } else { 256 };
++        // A list's allocator keeps the most its commands ever took; under
++        // pressure lists go sooner so that memory goes back. After 8 resets
++        // a frame of ~90 lists made ~11 anew (12.7 ms a frame in run
++        // pcrun_20261127_221340); after 32, ~3.
++        let max_resets = if emergency_pressure() { 32 } else { 256 };
+         self.resets.load(Ordering::Relaxed) >= max_resets
+     }
+ 
+diff --git a/crates/victory-gpu/src/list.rs b/crates/victory-gpu/src/list.rs
+index ba922ef..e816712 100644
+--- a/crates/victory-gpu/src/list.rs
++++ b/crates/victory-gpu/src/list.rs
+@@ -299,6 +299,30 @@ fn trim_ms() -> u64 {
+     })
+ }
+ 
++/// The most host lists kept idle under memory pressure
++/// (`VICTORY_LIST_IDLE_PRESSURE=N`, 4 to 4096; unset: 128, a frame's worth
++/// and some: the 3D prologue takes ~90 a frame, and an idle list holds about
++/// 1.2 MB of driver memory, run pcrun_20261127_215427: 189 let go, 229 MB),
++/// with [`emergency_trim_ms`] letting go what none takes.
++#[cfg(windows)]
++fn pressure_idle_most() -> usize {
++    static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *MOST.get_or_init(|| {
++        std::env::var("VICTORY_LIST_IDLE_PRESSURE")
++            .ok()
++            .and_then(|v| v.trim().parse::<usize>().ok())
++            .map_or(128, |n| n.clamp(4, 4096))
++    })
++}
++
++/// The trim window under memory pressure: two seconds, or the set one
++/// when it is shorter.
++#[cfg(any(windows, test))]
++fn emergency_trim_ms(set: u64) -> u64 {
++    const PRESSURE_MS: u64 = 2_000;
++    if set == 0 { PRESSURE_MS } else { set.min(PRESSURE_MS) }
++}
++
+ /// Idle host lists a trim always leaves.
+ #[cfg(any(windows, test))]
+ const TRIM_FLOOR: usize = 16;
+@@ -325,8 +349,11 @@ fn pools() -> bool {
+ /// after its reset, or a new one.
+ #[cfg(windows)]
+ fn fresh_list() -> Option<crate::host::HostList> {
++    // (Under pressure this trimmed the pool to 8 before every take; the cap
++    // is `pressure_idle_most` now, and the trim in `keep_idle` lets go what
++    // none takes.)
+     if crate::host::emergency_pressure() {
+-        trim_idle(8);
++        trim_idle(pressure_idle_most());
+     }
+     let idle = {
+         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+@@ -419,8 +446,18 @@ pub(crate) fn recycle_landed(lists: Vec<Detached>, ran: &[usize]) {
+ 
+ #[cfg(windows)]
+ fn keep_idle(lists: impl Iterator<Item = crate::host::HostList>, ran: &[usize]) {
+-    let limit = if crate::host::emergency_pressure() {
+-        idle_most().min(8)
++    // Under memory pressure the pool keeps what a frame takes, not 8: a
++    // frame of the 3D prologue takes ~90 host lists, so with 8 kept the rest
++    // were made anew every frame (run pcrun_20261127_213211: 96 lists made,
++    // 51 ms a frame, in a prologue that stood in pressure throughout). A
++    // list kept idle holds no more than it held while it was in use a
++    // moment before, so a pool of a frame's lists does not raise the peak;
++    // the cap is [`pressure_idle_most`] (128), and what none took for two
++    // seconds goes by the trim below (`emergency_trim_ms`).
++    // `VICTORY_LIST_IDLE_PRESSURE=8` brings the old cap back.
++    let emergency = crate::host::emergency_pressure();
++    let limit = if emergency {
++        idle_most().min(pressure_idle_most())
+     } else {
+         idle_most()
+     };
+@@ -441,7 +478,7 @@ fn keep_idle(lists: impl Iterator<Item = crate::host::HostList>, ran: &[usize])
+             idle.bytes += bytes;
+         }
+     }
+-    let window = trim_ms();
++    let window = if emergency { emergency_trim_ms(trim_ms()) } else { trim_ms() };
+     if window == 0 {
+         return;
+     }
+@@ -2565,6 +2602,13 @@ mod tests {
+     use super::*;
+     use crate::object::slot;
+ 
++    #[test]
++    fn under_pressure_idle_lists_go_after_two_seconds_at_most() {
++        assert_eq!(emergency_trim_ms(0), 2_000);
++        assert_eq!(emergency_trim_ms(10_000), 2_000);
++        assert_eq!(emergency_trim_ms(500), 500);
++    }
++
+     #[test]
+     fn trim_count_keeps_the_floor_and_the_step() {
+         assert_eq!(trim_count(0, TRIM_FLOOR, TRIM_PER_TICK), 0);
+-- 
+2.56.1.windows.1
+
