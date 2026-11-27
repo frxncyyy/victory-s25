@@ -4,9 +4,12 @@
 - **Milestone:** M5 ✅ 16:12. M6 (prologue loads) blocked by invalid SPIR-V from dxil-spirv (root cause found 17:20) + phone reboot 17:19.
 - **Verified 17:20** (`spirv-val` on dumps `logs/run_20261127_171034_S1_death/spv/`): the 3 FS that Turnip refuses (572aa24f…, 378d9b8d…, 1702c955…) are invalid SPIR-V ("block exits the loop … not via a structured exit") → Turnip `tu_spirv_to_nir` returns NULL → VK_ERROR_OUT_OF_HOST_MEMORY (tu_shader.cc:3949). Compute 835ffa8c… (bound just before exit 3) has a loop merge block with **no terminator** + a bad selection branch → crash in spirv_to_nir (hypothesis for the exit). 4 of 33 dumped shaders invalid. Upstream dxil-spirv has no newer fix (1 commit ahead, unrelated).
 - **Fixes built (not yet tested on phone):** (a) vkd3d-proton patch: terminate open SPIR-V blocks with OpUnreachable (verified offline: 835ffa8c gets past that error). (b) Turnip own build `vs25-p1` (Banners A8xx recipe + patch `patches/turnip/0001`): on spirv_to_nir failure retry with unstructured CFG (`nir_lower_goto_ifs`). Driver copied to `work/turnip-vs25-p1/` (sha256 6978519d…).
-- **Phone rebooted ~17:19** during a NO_LMKD run (hypothesis: memory exhaustion with lmkd stopped → system hang/watchdog). TCP adb lost; KernelSU LKM root lost on reboot (user re-enables). Asked on Telegram 17:26 for USB re-connection; `scripts/reconnect.sh` waits, sets `persist.adb.tcp.port 5555`, collects reboot reason.
+- **Phone reboot 17:17 — cause verified** (`logs/reboot_20261127_173632/wd_full.txt`): system_server watchdog; binder thread in `am kill-all` (killAllBackgroundProcesses) held the AMS lock while waiting in `ProcessList.writeLmkd` for lmkd, which was stopped → deadlock → reboot. Stopping lmkd is unsafe in itself. Reconnected 17:36 (USB, root OK), `persist.adb.tcp.port=5555` set, lmkd started, SSD back 17:38.
+- **17:38** 8 GB swap file `/data/swap/swapfile` prio 5 (before zram prio -2), user suggestion. Deployed vkd3d 0002 (arm64ec) + driver TurnipVS25p1 (gfx.version). Run with both fixes started 17:39.
+- **17:47 verified:** offline spirv2nir (host Mesa debug build) — Mesa's structured-CFG prepass (`vtn_build_structured_cfg`) rejects the 4 invalid shaders even with MESA_SPIRV_FORCE_UNSTRUCTURED; patch 0001 v2 skips that prepass on the unstructured path → all 33 dumped shaders parse (structured: 4 fail). On phone (17:56): "unstructured retry OK" for the FS.
+- **18:04 verified:** next crash = `err:vulkan:vkCreateGraphicsPipelines Exception 0xc0000005 in Unix call` (WINEDEBUG=+seh) creating mesh 236b78b2… + FS 572aa24f…; title then exits 3. Cause: my Turnip builds (p1/p2) used the old A8xx workflow recipe (tu8_kgsl_26) which lacks Max's WinNative series (mesh shaders via compute) → Turnip has no mesh support. Release r3 = combined workflow A8xx leg (`a8xx_gen8.patch` + `patches/common/apply_common.sh`). Rebuilding p3 with that recipe + 0001.
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 17:26. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 18:04. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
@@ -61,7 +64,9 @@
 | 15:27 | /sdcard/victory/{game(minimal 134 MB),cache(shader store 968 MB),data,logs}; custom game CustomGames/victory (container CUSTOM_GAME_1002) | delete /sdcard/victory, remove game in app |
 | 15:31 | SSD ejected from PC (CM_Request_Device_Eject on its USB parent); Telegram request to move it at 15:34 | — |
 | 16:52+ | lmkd stopped during test runs (`setprop ctl.stop lmkd`); oom_score_adj -900 on uid 10412 processes (process-local) | `setprop ctl.start lmkd` (in scripts/stop.sh) |
-| 17:30 | (planned on reconnect) `setprop persist.adb.tcp.port 5555` (TCP adb survives reboots) | `setprop persist.adb.tcp.port ""` |
+| 17:36 | `setprop persist.adb.tcp.port 5555` (TCP adb survives reboots) | `setprop persist.adb.tcp.port ""` |
+| 17:38 | swap file 8 GB `/data/swap/swapfile`, `swapon -p 5` (not persistent across reboot) | `swapoff /data/swap/swapfile; rm -r /data/swap` |
+| 17:38 | contents/adrenotools/TurnipVS25p1 (own Turnip build), container 1002 gfx.version=TurnipVS25p1 | gfx.version=BannersA8xx-r3; rm the dir |
 | 15:40 | `echo 1048576 > /proc/sys/vm/max_map_count` (was 65530; not persistent) | `echo 65530 > /proc/sys/vm/max_map_count` (or reboot) |
 
 ## Verified milestones / tests

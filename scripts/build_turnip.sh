@@ -7,7 +7,8 @@ sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build patche
 cd ~
 [ -d banners-a8xx ] || git clone -q -b A8xx https://github.com/The412Banner/Banners-Turnip banners-a8xx
 cd banners-a8xx
-export BUILD_VERSION=vs25 EXTRA_PATCH="patches/tu8_kgsl_26.patch" EXTRA_SCRIPT="patches/fix_a8xx_dev_info.py:patches/apply_a8xx_gpus.py" MESA_COMMIT=8972cf713c662e01eb8bb7855db0133b79f90292
+# Same leg as release v27.0.0-20261127-r3 A8xx: .github/workflows/turnip_build_combined.yml (a8xx_gen8 + WinNative series via patches/common/apply_common.sh)
+export BUILD_VERSION=vs25 EXTRA_PATCH="patches/a8xx_gen8.patch" EXTRA_SCRIPT="patches/a825_entry.py:patches/a8xx_shared_mem.py:patches/a8xx_no_double_threadsize.py" MESA_COMMIT=8972cf713c662e01eb8bb7855db0133b79f90292
 [ -d turnip_workdir/mesa/.git ] && export SKIP_SOURCE_DOWNLOAD=1
 for p in "$@"; do mkdir -p ourpatches; cp "$p" ourpatches/; done
 export OUR_PATCHES="$(ls -d ~/banners-a8xx/ourpatches/*.patch 2>/dev/null | tr '\n' ' ')"
