@@ -13,3 +13,5 @@
 - turnip/0002 — VK_EXT_external_memory_host on KGSL (KGSL_USER_MEM_TYPE_ADDR import, probed at load): lets vkd3d-proton OpenExistingHeapFromAddress so VICTORY_INPLACE can use title memory in place on unified memory.
 - victory/0005 — before OpenExistingHeapFromAddress, touch every committed RW page (atomic add 0): under Wine write-watched pages are unpopulated/read-only and KGSL pins would get the zero page.
 - victory/0006 — VICTORY_INPLACE_VIEWS=1: page-pool view memory also opened in place on Wine/vkd3d (Windows refuses it; vkd3d just imports the host pointer); remaps let go via title_memory_freeing.
+- vkd3d-proton/0003 — CreatePipelineLibrary with a non-null zero-length blob = empty library (native D3D12 accepts it; VIctory's library was refused, so no pipelines were kept between runs).
+- victory/0007 — in-place views: accept runs of consecutive committed RW regions (the page pool maps each 64 KiB page as its own view); diagnostics for refusals and the pipeline library.

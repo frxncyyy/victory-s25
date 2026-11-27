@@ -1,0 +1,30 @@
+From ced914e91502b4cec94d86d65176ec2b9ed74ded Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 19:24:18 +0100
+Subject: [PATCH] pipeline library: a zero-length blob with a non-null pointer
+ means an empty library (as native D3D12)
+
+---
+ libs/vkd3d/cache.c | 6 ++++--
+ 1 file changed, 4 insertions(+), 2 deletions(-)
+
+diff --git a/libs/vkd3d/cache.c b/libs/vkd3d/cache.c
+index 14a5755..d94eb6a 100644
+--- a/libs/vkd3d/cache.c
++++ b/libs/vkd3d/cache.c
+@@ -2531,8 +2531,10 @@ static HRESULT d3d12_pipeline_library_init(struct d3d12_pipeline_library *pipeli
+             (flags & VKD3D_PIPELINE_LIBRARY_FLAG_SHADER_IDENTIFIER))
+         return E_INVALIDARG;
+ 
+-    if (!blob_length && blob)
+-        return E_INVALIDARG;
++    /* victory-s25: native D3D12 accepts a non-null pointer with a zero length
++     * as an empty library (VIctory passes an empty slice); treat it as no blob. */
++    if (!blob_length)
++        blob = NULL;
+ 
+     if ((rc = rwlock_init(&pipeline_library->mutex)))
+         return hresult_from_errno(rc);
+-- 
+2.43.0
+
