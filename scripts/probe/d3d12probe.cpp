@@ -54,7 +54,8 @@ int main() {
     D3D12_FEATURE_DATA_ARCHITECTURE1 ar = {}; dev->CheckFeatureSupport(D3D12_FEATURE_ARCHITECTURE1, &ar, sizeof ar);
     LOG("UMA=%d CacheCoherentUMA=%d\n", ar.UMA, ar.CacheCoherentUMA);
     // Large bindless heap test (SM6.6 titles want ~1M descriptors).
-    for (UINT n : { 1000000u, 500000u, 262144u, 65536u }) {
+    static const UINT heapSizes[] = { 1000000u, 500000u, 262144u, 65536u };
+    for (UINT n : heapSizes) {
         D3D12_DESCRIPTOR_HEAP_DESC hd = { D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, n, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0 };
         ID3D12DescriptorHeap* h = nullptr; HRESULT hr = dev->CreateDescriptorHeap(&hd, IID_PPV_ARGS(&h));
         LOG("shader-visible CBV_SRV_UAV heap %u: 0x%08lx\n", n, (unsigned long)hr);

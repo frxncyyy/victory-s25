@@ -31,7 +31,18 @@
 (none yet)
 
 ## Phone changes (and how to revert)
-(none yet)
+| When | Change | Revert |
+|---|---|---|
+| 14:50 | `device_config set_sync_disabled_for_tests persistent` (was `none`) | `device_config set_sync_disabled_for_tests none` |
+| 14:50 | `device_config put activity_manager max_phantom_processes 2147483647` (was unset) | `device_config delete activity_manager max_phantom_processes` |
+| 14:50 | `settings put global settings_enable_monitor_phantom_procs false` (was unset) | `settings delete global settings_enable_monitor_phantom_procs` |
+| 14:50 | `svc power stayon true` → `stay_on_while_plugged_in`=15 (was 0) | `settings put global stay_on_while_plugged_in 0` |
+| 15:05 | `adb tcpip 5555` (adbd also on TCP until reboot) | `adb usb` |
+
+## Verified milestones / tests
+- 15:00 D3D12 probe on PC 890M (reference): FL 12_2, SM 6.8, MeshShaderTier 1, RBT 3, 1M-descriptor heap OK, mesh triangle PASS (`scripts/probe/d3d12probe.exe`).
+- 15:05 Wireless ADB verified: `adb connect 192.168.178.132:5555` + `shell getprop` OK, USB still attached.
+- 14:55 GitHub private repo https://github.com/frxncyyy/victory-s25 (whitelist .gitignore: no game content).
 
 ## Open problems
 - P1 PC fork itself uses ~30 GB private + 10.5 GB VRAM; phone has ~6-7 GB usable. Massive memory cut required (hypothesis: mirrors/shadow copies dominate).

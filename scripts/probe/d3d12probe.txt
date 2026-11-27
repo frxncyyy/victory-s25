@@ -1,0 +1,15 @@
+adapter 0: AMD Radeon(TM) 890M Graphics vendor=1002 device=150e dedicated=3925 MB shared=14156 MB
+device feature level: 0xc200
+highest shader model: 0x68
+ResourceBindingTier=3 TiledResourcesTier=4 ResourceHeapTier=2 DoublePrecision=1 TypedUAVLoadAdditionalFormats=1 ROVs=1
+WaveOps=1 WaveLaneCountMin=32 Max=64 Int64ShaderOps=1
+RaytracingTier=11 RenderPassesTier=0
+MeshShaderTier=10 SamplerFeedbackTier=100
+AtomicInt64OnTyped=1 AtomicInt64OnGroupShared=1 WaveMMATier=0
+AtomicInt64OnDescriptorHeapResource=1
+EnhancedBarriers=1
+UMA=1 CacheCoherentUMA=0
+shader-visible CBV_SRV_UAV heap 1000000: 0x00000000
+device removed reason: 0x00000000
+pixel centre=0xff00ff00 corner=0xff000000
+RESULT: mesh-shader triangle PASS
