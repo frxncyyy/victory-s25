@@ -8,7 +8,7 @@ $out = Join-Path $root "logs\pcrun_${ts}_$Label"; New-Item -ItemType Directory -
 Get-ChildItem Env: | Where-Object Name -like 'VICTORY_*' | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 $env:VICTORY_GAME_DIR = $root
 $env:VICTORY_CACHE_DIR = if ($Extra.ContainsKey('CACHE')) { $Extra['CACHE'] } else { 'C:\Users\Pluto\Documents\work\vcache' }; $Extra.Remove('CACHE')
-$env:VICTORY_DATA_DIR = 'C:\Users\Pluto\Documents\work\vdata'
+$env:VICTORY_DATA_DIR = if ($Extra.ContainsKey('DATA')) { $Extra['DATA'] } else { 'C:\Users\Pluto\Documents\work\vdata' }; $Extra.Remove('DATA')
 $base = @{ VICTORY_TEXTURE_NO_WAIT='1'; VICTORY_RELAY='2'; VICTORY_WIDE_BACK='1'; VICTORY_CARD_REHASH_RUNS='1'; VICTORY_JOIN_COPIES='1';
   VICTORY_INDIRECT_WINDOW='1'; VICTORY_RELAY_COPY='1'; VICTORY_CARD_STEPS='2'; VICTORY_INDIRECT_BATCH='2'; VICTORY_MAP_THREADS='1';
   VICTORY_TITLE_PRIORITIES='0'; VICTORY_CARD_AWAKE='0'; VICTORY_SHOW_AFTER='1'; VICTORY_AMBIENT='0.8'; VICTORY_D3D12_DRED='light' }

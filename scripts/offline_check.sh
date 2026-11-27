@@ -16,7 +16,7 @@
 #   unstructured_ok_compile_fail / compile_fail   vtn OK but tu/ir3 returned an error
 #   crash:SIG@phase / timeout@phase   Turnip died (phase: vtn-structured,
 #                               vtn-unstructured, post-vtn) or ran over the timeout
-#   dxil_spirv_fail / dxil_spirv_crash:SIG / dxil_spirv_timeout   conversion step
+#   dxil_spirv_fail / dxil_spirv_crash:SIG / dxil_spirv_timeout   conversion step (timeout rows give peak RSS)
 #   unsupported-stage           hs/ds/gs SPIR-V (needs partner stages; not in the store)
 #   bad-entry                   store entry did not decode
 #
@@ -28,6 +28,7 @@
 #                   fail (default) = non-ok ones, cut to 10 examples per failure reason; allfail = every non-ok)
 #            --dxil-flags "..." (override dxil-spirv flags)   --tag NAME (suffix for output names)
 #            --setup (build/rebuild the tools below, then exit)
+#            --summarize <csv> (print the summary of an existing CSV, no run)
 #   From Windows: wsl -d Ubuntu-24.04 -- bash /mnt/c/Users/Pluto/Documents/ccc/scripts/offline_check.sh \
 #                     /mnt/c/Users/Pluto/Documents/work/vcache-phone2/shaders
 #   Outputs: /mnt/c/Users/Pluto/Documents/ccc/logs/offline_check_<ts>.csv
@@ -122,11 +123,14 @@ if [ "${1:-}" = "__worker" ]; then
          fi
          read -r stage vh <<< "$out"
          [ "$stage" = - ] && stage=dxbc
-         timeout -k 2 "$TMO" "$DXIL_SPIRV" $DXFLAGS --output "$w/raw.spv" "$w/in.dxbc" > "$w/dxs.out" 2> "$w/dxs.err"
+         # peak RSS is recorded: runaway structurizer cases keep growing (one reached 16 GB in 9 min)
+         /usr/bin/time -o "$w/dxs.rss" -f %M timeout -k 2 "$TMO" "$DXIL_SPIRV" $DXFLAGS --output "$w/raw.spv" "$w/in.dxbc" \
+            > "$w/dxs.out" 2> "$w/dxs.err"
          rc=$?
+         rss=$(tail -1 "$w/dxs.rss" 2>/dev/null); [[ "$rss" =~ ^[0-9]+$ ]] || rss=0
          if [ $rc -ne 0 ] || [ ! -s "$w/raw.spv" ]; then
             if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then result=dxil_spirv_timeout
-               e1="no output after ${TMO}s"
+               e1="no output after ${TMO}s"; e2="peak RSS $((rss / 1024)) MB"
             elif [ $rc -gt 128 ]; then result="dxil_spirv_crash:$(signame $rc)"
                e1=$(timeout -k 2 "$TMO" bash "$BT" "$DXIL_SPIRV" $DXFLAGS --output "$w/bt.spv" "$w/in.dxbc")
             else result=dxil_spirv_fail
@@ -225,7 +229,7 @@ setup() {
 }
 
 # ------------------------------------------------------------------ main
-JOBS=$(nproc); TMO=60; FIX=1; KEEP=fail; DXFLAGS=$DEFAULT_DXFLAGS; TAG=""
+JOBS=$(nproc); TMO=60; FIX=1; KEEP=fail; DXFLAGS=$DEFAULT_DXFLAGS; TAG=""; SUMMARIZE=""
 inputs=()
 while [ $# -gt 0 ]; do
    case "$1" in
@@ -236,10 +240,13 @@ while [ $# -gt 0 ]; do
    --dxil-flags) DXFLAGS=$2; shift 2 ;;
    --tag) TAG=_$2; shift 2 ;;
    --setup) setup; exit $? ;;
+   --summarize) SUMMARIZE=$2; shift 2 ;;
    -h|--help) sed -n '2,/^# Build steps/p' "$0"; exit 0 ;;
    *) p=$1; [[ "$p" =~ ^[A-Za-z]:\\ ]] && p=$(wslpath "$p"); inputs+=("$p"); shift ;;
    esac
 done
+
+main() {
 [ ${#inputs[@]} -gt 0 ] || { sed -n '2,/^# Build steps/p' "$0"; exit 2; }
 for t in "$DXIL_SPIRV" "$TOOLS/spvfix" "$TOOLS/vshx" "$TOOLS/tucc" \
          "$MESA_BUILD/src/freedreno/vulkan/libvulkan_freedreno.so" \
@@ -268,7 +275,16 @@ tr '\n' '\0' < "$LIST" | xargs -0 -P "$JOBS" -n 8 bash "$0" __worker > "$WORK/ro
 sort "$WORK/rows.csv" >> "$CSV"
 END=$(date +%s)
 
-python3 - "$CSV" "$N" $((END-START)) "$DXFLAGS" "$FIX" "$KEEP" "$KEEPDIR" > "$SUM" <<'PY'
+summarize "$CSV" "$N" $((END-START)) "$DXFLAGS" "$FIX" "$KEEP" "$KEEPDIR" > "$SUM"
+cat "$SUM"
+echo "csv: $CSV" >&2
+[ "$KEEP" != none ] && echo "kept artifacts: $KEEPDIR" >&2
+rm -rf "$WORK"
+exit 0
+}
+
+summarize() {
+python3 - "$@" <<'PY'
 import csv, sys, re, collections, os, shutil
 path, n, secs, flags, fix, keep, keepdir = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
 rows = list(csv.DictReader(open(path)))
@@ -277,10 +293,15 @@ print(f"inputs {n}, rows {len(rows)}, {secs}s, dxil-spirv flags: {flags}, OpUnre
 print()
 by = collections.Counter(r['result'] for r in rows)
 st = collections.defaultdict(collections.Counter)
-for r in rows: st[r['result']][r['stage']] += 1
-print(f"{'result':40} {'count':>7}  by stage")
+uq = collections.defaultdict(set)
+for r in rows:
+    st[r['result']][r['stage']] += 1
+    uq[r['result']].add(r['vkd3d_hash'])
+print(f"{'result':40} {'entries':>7} {'uniqDXIL':>8}  by stage (entries)")
 for k, v in by.most_common():
-    print(f"{k:40} {v:7}  " + ' '.join(f"{s}={c}" for s, c in st[k].most_common()))
+    print(f"{k:40} {v:7} {len(uq[k]):8}  " + ' '.join(f"{s}={c}" for s, c in st[k].most_common()))
+print(f"{'total':40} {len(rows):7} {len(set(r['vkd3d_hash'] for r in rows)):8}")
+print("(entries: store files; uniqDXIL: distinct vkd3d hashes = distinct DXIL the phone compiles)")
 print()
 norm = lambda s: re.sub(r'\b\d+\b', 'N', re.sub(r'%\w+', '%id', s)).strip()
 groups = collections.defaultdict(list)
@@ -302,7 +323,7 @@ for (res, err), lst in sorted(groups.items(), key=lambda kv: -len(kv[1])):
 if keep != 'none':
     print(f"\nartifacts (dxil/spv/stderr per shader): {keepdir}" + (" (10 per reason)" if keep == 'fail' else ""))
 PY
-cat "$SUM"
-echo "csv: $CSV" >&2
-[ "$KEEP" != none ] && echo "kept artifacts: $KEEPDIR" >&2
-rm -rf "$WORK"
+}
+
+[ -n "$SUMMARIZE" ] && { c=$SUMMARIZE; summarize "$c" $(($(wc -l < "$c") - 1)) 0 "(from csv)" 1 none -; exit 0; }
+main "$@"
