@@ -12,6 +12,7 @@ $A push scripts/phone_kill_uid.sh /data/local/tmp/kill_uid.sh >/dev/null; $A she
 $A shell "su -c 'pkill -f vlaunch.exe; pkill -f wineserver; pkill -f oomguard; pkill -f lmkprot'" 2>/dev/null
 $A shell "su -c 'setprop ctl.start lmkd'"; $A shell am kill-all
 $A shell "mkdir -p /sdcard/victory/logs; : > /sdcard/victory/keys.txt"
+$A push scripts/phone_wineserver_tmpfs.sh /data/local/tmp/wstmp.sh >/dev/null; $A shell "su -c 'sh /data/local/tmp/wstmp.sh'" | head -1   # Wine section files on tmpfs, not f2fs (STATUS 19:05)
 $A logcat -c
 [ "${NO_LMKD:-0}" = 1 ] && echo "NO_LMKD ignored: stopping lmkd deadlocks ActivityManager (watchdog reboot 17:17, logs/reboot_20261127_173632)"
 $A shell am start -a app.gamenative.LAUNCH_GAME -n app.gamenative/.MainActivity --ei app_id 1002 --es game_source CUSTOM_GAME >/dev/null

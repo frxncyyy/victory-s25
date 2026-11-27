@@ -40,6 +40,9 @@
 #   # 1. dxil-spirv CLI (native x86_64, same submodule commit vkd3d-proton uses)
 #   cmake -G Ninja -S ~/vkd3d-proton/subprojects/dxil-spirv -B ~/offline/dxil-spirv-build \
 #         -DCMAKE_BUILD_TYPE=RelWithDebInfo && ninja -C ~/offline/dxil-spirv-build dxil-spirv
+#   bash scripts/offline/build_dxil_cli.sh   # -> ~/offline/dxil-spirv-turnip: same CLI, but with
+#        DXSPV_TURNIP=1 it stops forcing KHR barycentrics / per-component SSBO robustness / fp64
+#        denorm preserve, which vkd3d does not enable on Turnip (submodule tree is not modified)
 #   # 2. Turnip for the host from the phone tree (release-like: NDEBUG as on the phone)
 #   cd ~/banners-a8xx/turnip_workdir/mesa && PATH=~/mvenv/bin:$PATH meson setup build-offline \
 #        -Dbuildtype=debugoptimized -Db_ndebug=true -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm \
@@ -54,7 +57,9 @@
 #   gcc -O2 -o ~/offline/spvfix scripts/offline/spvfix.c         # vkd3d OpUnreachable post-pass
 #   gcc -O2 -o ~/offline/vshx   scripts/offline/vshx.c           # VSH2 store entry -> DXBC + vkd3d hash
 #   gcc -O2 -o ~/offline/tucc   scripts/offline/tucc.c -lvulkan  # compile one SPIR-V through Turnip
-#   (dxil-spirv changes: edit ~/vkd3d-proton/subprojects/dxil-spirv, ninja -C ~/offline/dxil-spirv-build)
+#   (dxil-spirv changes: edit ~/vkd3d-proton/subprojects/dxil-spirv, then
+#    ninja -C ~/offline/dxil-spirv-build && bash scripts/offline/build_dxil_cli.sh)
+#   gdb (apt-get install -y gdb) is optional: used to name the crashing function.
 # ---------------------------------------------------------------------------
 set -u
 
@@ -63,11 +68,15 @@ SRC=$CCC/scripts/offline
 TOOLS=${OFFLINE_TOOLS:-$HOME/offline}
 MESA=${MESA_TREE:-$HOME/banners-a8xx/turnip_workdir/mesa}
 MESA_BUILD=${MESA_BUILD:-$MESA/build-offline}
-DXIL_SPIRV=${DXIL_SPIRV:-$TOOLS/dxil-spirv-build/dxil-spirv}
-# vkd3d-like dxil-spirv options. Checked against the phone's own dumps
-# (logs/run_20261127_171034_S1_death/spv): same CFG (labels, merges, branches,
-# phis) and capabilities; only resource-access code differs (root signature).
-DEFAULT_DXFLAGS="--bindless --enable-shader-demote --ssbo-srv --ssbo-uav --typed-uav-read-without-format --subgroup-size 64 128"
+DXIL_SPIRV=${DXIL_SPIRV:-$TOOLS/dxil-spirv-turnip}
+export DXSPV_TURNIP=1
+# vkd3d-like dxil-spirv options for Turnip A830 (vkd3d device.c shader_extensions:
+# demote, typed UAV read w/o format, scalar block layout, native 16-bit min precision
+# (shaderFloat16+Int16+storage16, fp16 denorm preserve on A8xx), subgroup 64..128).
+# Checked against the phone's own dumps (logs/run_20261127_171034_S1_death/spv):
+# same CFG (labels, merges, branches, phis) and capabilities; only resource-access
+# code differs (root signature layout is not known offline).
+DEFAULT_DXFLAGS="--bindless --enable-shader-demote --ssbo-srv --ssbo-uav --typed-uav-read-without-format --min-precision-native-16bit --subgroup-size 64 128"
 A830_CHIP_ID=44050001
 
 # ------------------------------------------------------------------ worker
@@ -197,7 +206,9 @@ setup() {
    if [ ! -x "$DXIL_SPIRV" ]; then
       cmake -G Ninja -S "$HOME/vkd3d-proton/subprojects/dxil-spirv" -B "$TOOLS/dxil-spirv-build" -DCMAKE_BUILD_TYPE=RelWithDebInfo
    fi
-   ninja -C "$TOOLS/dxil-spirv-build" dxil-spirv
+   ninja -C "$TOOLS/dxil-spirv-build"
+   bash "$SRC/build_dxil_cli.sh"
+   command -v gdb > /dev/null || apt-get install -y gdb || true
    if [ ! -f "$MESA_BUILD/build.ninja" ]; then
       (cd "$MESA" && PATH=$HOME/mvenv/bin:$PATH meson setup "$MESA_BUILD" \
          -Dbuildtype=debugoptimized -Db_ndebug=true -Dvulkan-drivers=freedreno -Dfreedreno-kmds=msm \
