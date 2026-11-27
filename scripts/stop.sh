@@ -7,4 +7,4 @@ sleep 1
 $A shell am force-stop app.gamenative
 echo "stopped at $(date +%T)"
 # restore lmkd if a run stopped it (scripts/launch.sh NO_LMKD=1)
-$A shell "su -c 'setprop ctl.start lmkd; pkill -f oomguard'" 2>/dev/null; echo "lmkd: $($A shell getprop init.svc.lmkd)"
+$A shell "su -c 'setprop ctl.start lmkd; pkill -f oomguard; pkill -f lmkprot'" 2>/dev/null; echo "lmkd: $($A shell getprop init.svc.lmkd)"

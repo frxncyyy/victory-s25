@@ -9,7 +9,7 @@
 - **17:47 verified:** offline spirv2nir (host Mesa debug build) — Mesa's structured-CFG prepass (`vtn_build_structured_cfg`) rejects the 4 invalid shaders even with MESA_SPIRV_FORCE_UNSTRUCTURED; patch 0001 v2 skips that prepass on the unstructured path → all 33 dumped shaders parse (structured: 4 fail). On phone (17:56): "unstructured retry OK" for the FS.
 - **18:04 verified:** next crash = `err:vulkan:vkCreateGraphicsPipelines Exception 0xc0000005 in Unix call` (WINEDEBUG=+seh) creating mesh 236b78b2… + FS 572aa24f…; title then exits 3. Cause: my Turnip builds (p1/p2) used the old A8xx workflow recipe (tu8_kgsl_26) which lacks Max's WinNative series (mesh shaders via compute) → Turnip has no mesh support. Release r3 = combined workflow A8xx leg (`a8xx_gen8.patch` + `patches/common/apply_common.sh`). Rebuilding p3 with that recipe + 0001.
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 18:04. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 18:12 (M6 with screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
