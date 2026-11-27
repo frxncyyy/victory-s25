@@ -1,0 +1,110 @@
+From ce0e565c425c6a5789df10b6ff53bcfaca0dd39c Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 17:29:09 +0100
+Subject: [PATCH] dxil: terminate open SPIR-V blocks with OpUnreachable
+ (dxil-spirv emits unterminated loop merge blocks; crashes Mesa spirv_to_nir)
+
+---
+ libs/vkd3d-shader/dxil.c | 72 ++++++++++++++++++++++++++++++++++++++++
+ 1 file changed, 72 insertions(+)
+
+diff --git a/libs/vkd3d-shader/dxil.c b/libs/vkd3d-shader/dxil.c
+index b74cea3..4cec5eb 100644
+--- a/libs/vkd3d-shader/dxil.c
++++ b/libs/vkd3d-shader/dxil.c
+@@ -1482,6 +1482,76 @@ static int vkd3d_dxil_converter_set_options(dxil_spv_converter converter,
+     return VKD3D_OK;
+ }
+ 
++/* victory-s25: dxil-spirv can emit a block with no terminator (e.g. the merge
++ * block of a loop that only leaves through returns). That SPIR-V is invalid and
++ * crashes Mesa's spirv_to_nir (Turnip). Terminate every open block with
++ * OpUnreachable, which is what the block means. */
++static bool vkd3d_spirv_is_block_terminator(uint32_t op)
++{
++    switch (op)
++    {
++        case 249: /* OpBranch */
++        case 250: /* OpBranchConditional */
++        case 251: /* OpSwitch */
++        case 252: /* OpKill */
++        case 253: /* OpReturn */
++        case 254: /* OpReturnValue */
++        case 255: /* OpUnreachable */
++        case 4416: /* OpTerminateInvocation */
++        case 4448: /* OpIgnoreIntersectionKHR */
++        case 4449: /* OpTerminateRayKHR */
++        case 5294: /* OpEmitMeshTasksEXT */
++            return true;
++        default:
++            return false;
++    }
++}
++
++static void vkd3d_spirv_fix_unterminated_blocks(const void **code, size_t *size)
++{
++    size_t count = *size / sizeof(uint32_t), i, fixes = 0, out_count;
++    const uint32_t *in = *code;
++    bool in_block = false;
++    uint32_t *out;
++
++    if (count < 5)
++        return;
++    for (i = 5; i < count; i += (in[i] >> 16) ? (in[i] >> 16) : 1)
++    {
++        uint32_t op = in[i] & 0xffff;
++        if (in_block && (op == 248 /* OpLabel */ || op == 56 /* OpFunctionEnd */))
++            fixes++;
++        if (op == 248)
++            in_block = true;
++        else if (op == 56 || vkd3d_spirv_is_block_terminator(op))
++            in_block = false;
++    }
++    if (!fixes || !(out = vkd3d_malloc((count + fixes) * sizeof(uint32_t))))
++        return;
++    memcpy(out, in, 5 * sizeof(uint32_t));
++    out_count = 5;
++    in_block = false;
++    for (i = 5; i < count; )
++    {
++        uint32_t op = in[i] & 0xffff, len = in[i] >> 16;
++        if (!len || i + len > count)
++            len = count - i;
++        if (in_block && (op == 248 || op == 56))
++            out[out_count++] = (1u << 16) | 255u; /* OpUnreachable */
++        if (op == 248)
++            in_block = true;
++        else if (op == 56 || vkd3d_spirv_is_block_terminator(op))
++            in_block = false;
++        memcpy(out + out_count, in + i, len * sizeof(uint32_t));
++        out_count += len;
++        i += len;
++    }
++    WARN("victory-s25: terminated %zu open SPIR-V block(s) with OpUnreachable.\n", fixes);
++    vkd3d_free((void *)*code);
++    *code = out;
++    *size = out_count * sizeof(uint32_t);
++}
++
+ int vkd3d_shader_compile_dxil(const struct vkd3d_shader_code *dxbc,
+         struct vkd3d_shader_code *spirv,
+         struct vkd3d_shader_code_debug *spirv_debug,
+@@ -1672,6 +1742,7 @@ int vkd3d_shader_compile_dxil(const struct vkd3d_shader_code *dxbc,
+         memcpy(code, compiled.data, compiled.size);
+         spirv->code = code;
+         spirv->size = compiled.size;
++        vkd3d_spirv_fix_unterminated_blocks(&spirv->code, &spirv->size);
+     }
+ 
+     if (spirv_debug)
+@@ -2041,6 +2112,7 @@ int vkd3d_shader_compile_dxil_export(const struct vkd3d_shader_code *dxil,
+     memcpy(code, compiled.data, compiled.size);
+     spirv->code = code;
+     spirv->size = compiled.size;
++    vkd3d_spirv_fix_unterminated_blocks(&spirv->code, &spirv->size);
+ 
+     /* Nothing useful here for now. */
+     if (spirv_debug)
+-- 
+2.43.0
+

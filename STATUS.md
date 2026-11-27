@@ -1,10 +1,12 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** M5 ✅ 16:12 (menus render). M6 (prologue loads) blocked: prologue load (story000) reaches ~3 min, then Turnip fails to compile 3 graphics pipelines (VK_ERROR_OUT_OF_HOST_MEMORY = vr -1) and the process exits with code 3 shortly after (both Banners A8xx r3 and StevenMXZ v40, verified 16:59/17:09).
-- **Hypothesis (to test):** ir3 compile failure (likely register allocation) on big fragment shaders writing 5 RTs (vkd3d hashes FS 572aa24f2e6bc17d, 378d9b8d7686c02d, 1702c955c8bd2e73; one pipeline is a mesh pipeline MS 236b78b23e3621a7) + the exit right after the first bind of compute 4e296b1885c37b29 (abort inside the compiler?). SPIR-V/DXIL dumps in `logs/run_*S1_death/spv/`.
-- **Next step:** own Turnip build (WSL, `scripts/build_turnip.sh`, Banners A8xx recipe, running) + logging of compile failures → find & fix; fallback: VIctory/vkd3d skip failing pipeline instead of dying.
-- **Last Telegram report:** 17:10. Cron reminder at :24/:54 (fires only when idle; check `date` before writing the time!). Procedure: open Telegram, zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram. Typing via computer-use overwrites the clipboard.
+- **Milestone:** M5 ✅ 16:12. M6 (prologue loads) blocked by invalid SPIR-V from dxil-spirv (root cause found 17:20) + phone reboot 17:19.
+- **Verified 17:20** (`spirv-val` on dumps `logs/run_20261127_171034_S1_death/spv/`): the 3 FS that Turnip refuses (572aa24f…, 378d9b8d…, 1702c955…) are invalid SPIR-V ("block exits the loop … not via a structured exit") → Turnip `tu_spirv_to_nir` returns NULL → VK_ERROR_OUT_OF_HOST_MEMORY (tu_shader.cc:3949). Compute 835ffa8c… (bound just before exit 3) has a loop merge block with **no terminator** + a bad selection branch → crash in spirv_to_nir (hypothesis for the exit). 4 of 33 dumped shaders invalid. Upstream dxil-spirv has no newer fix (1 commit ahead, unrelated).
+- **Fixes built (not yet tested on phone):** (a) vkd3d-proton patch: terminate open SPIR-V blocks with OpUnreachable (verified offline: 835ffa8c gets past that error). (b) Turnip own build `vs25-p1` (Banners A8xx recipe + patch `patches/turnip/0001`): on spirv_to_nir failure retry with unstructured CFG (`nir_lower_goto_ifs`). Driver copied to `work/turnip-vs25-p1/` (sha256 6978519d…).
+- **Phone rebooted ~17:19** during a NO_LMKD run (hypothesis: memory exhaustion with lmkd stopped → system hang/watchdog). TCP adb lost; KernelSU LKM root lost on reboot (user re-enables). Asked on Telegram 17:26 for USB re-connection; `scripts/reconnect.sh` waits, sets `persist.adb.tcp.port 5555`, collects reboot reason.
+- **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
+- **Last Telegram report:** 17:26. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
@@ -18,7 +20,7 @@
 - D9 Audio: container `audioDriver=alsa` (PulseAudio path never consumed Wine's WASAPI stream → title audio mixer stalled → 27 s assert).
 - D10 `VICTORY_BORDERLESS=1` (patch 0004): title window = borderless popup over the 1280x720 screen; fixes white flicker every ~0.5 s under GameNative's gamescope (user observed; 12 rapid screenshots identical after).
 - D11 Shader store key: `VICTORY_HOST_RDNA` env must win over the AMD device probe (patch 0003); phone store re-translated 16:28 with key 2c96d2af3d9f7f47 = phone key (verified both logs). Cache hits 7/0 misses on phone.
-- D12 Memory killers: lmkd keeps its own adj table (fed by ActivityManager) → writing /proc oom_score_adj does NOT protect from lmkd. All deaths 16:37/16:43/16:49 = lmkd killing app.gamenative (adj 0, reason 3). For test runs: `NO_LMKD=1 scripts/launch.sh` stops lmkd (`setprop ctl.stop lmkd`), `scripts/stop.sh` restarts it; kernel OOM killer still works and honours -900 on our processes (oomguard).
+- D12 (REVISED 17:30: stopping lmkd most likely caused the 17:19 phone reboot → never stop lmkd again) Memory killers: lmkd keeps its own adj table (fed by ActivityManager) → writing /proc oom_score_adj does NOT protect from lmkd. All deaths 16:37/16:43/16:49 = lmkd killing app.gamenative (adj 0, reason 3). For test runs: `NO_LMKD=1 scripts/launch.sh` stops lmkd (`setprop ctl.stop lmkd`), `scripts/stop.sh` restarts it; kernel OOM killer still works and honours -900 on our processes (oomguard).
 - D13 GPU memory on Turnip/KGSL is pinned (unevictable): 4.7 GB at the 16:37 kill (sysrq Mem-Info GpuTotal). Memory profile v2 (`configs/mem_profile_v2.txt`): TEXTURE_MAX=256, TEXTURE_BUDGET_MB=512, CARD_BUFFERS=0, MEMORY_CARD_MB=128 + audit set.
 
 ## Inventory (verified)
@@ -59,6 +61,7 @@
 | 15:27 | /sdcard/victory/{game(minimal 134 MB),cache(shader store 968 MB),data,logs}; custom game CustomGames/victory (container CUSTOM_GAME_1002) | delete /sdcard/victory, remove game in app |
 | 15:31 | SSD ejected from PC (CM_Request_Device_Eject on its USB parent); Telegram request to move it at 15:34 | — |
 | 16:52+ | lmkd stopped during test runs (`setprop ctl.stop lmkd`); oom_score_adj -900 on uid 10412 processes (process-local) | `setprop ctl.start lmkd` (in scripts/stop.sh) |
+| 17:30 | (planned on reconnect) `setprop persist.adb.tcp.port 5555` (TCP adb survives reboots) | `setprop persist.adb.tcp.port ""` |
 | 15:40 | `echo 1048576 > /proc/sys/vm/max_map_count` (was 65530; not persistent) | `echo 65530 > /proc/sys/vm/max_map_count` (or reboot) |
 
 ## Verified milestones / tests
