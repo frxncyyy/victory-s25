@@ -1,0 +1,294 @@
+From 79b870bb94f0eef8e1d22f733205e45d1ef0ecc0 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Fri, 30 Oct 2026 16:18:19 +0100
+Subject: [PATCH 019/117] Fix bugs with UAddc.
+
+Somehow it is possible to expose that from HLSL.
+---
+ opcodes/dxil/dxil_arithmetic.cpp          |  71 ++++++++++++++-
+ opcodes/dxil/dxil_arithmetic.hpp          |  13 ++-
+ opcodes/opcodes_dxil_builtins.cpp         |  16 ++--
+ reference/shaders/dxil-builtin/add64.comp | 104 ++++++++++++++++++++++
+ shaders/dxil-builtin/add64.comp           |   7 ++
+ 5 files changed, 197 insertions(+), 14 deletions(-)
+ create mode 100644 reference/shaders/dxil-builtin/add64.comp
+ create mode 100644 shaders/dxil-builtin/add64.comp
+
+diff --git a/opcodes/dxil/dxil_arithmetic.cpp b/opcodes/dxil/dxil_arithmetic.cpp
+index 6148d75a..d8ab71a2 100644
+--- a/opcodes/dxil/dxil_arithmetic.cpp
++++ b/opcodes/dxil/dxil_arithmetic.cpp
+@@ -507,13 +507,13 @@ bool emit_dxil_std450_binary_instruction(GLSLstd450 opcode, Converter::Impl &imp
+ 	return true;
+ }
+ 
+-bool emit_dxil_wide_arith_instruction(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction,
+-                                      bool spirv_semantics)
++bool emit_dxil_wide_arith_instruction_mul(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction,
++                                          bool spirv_semantics)
+ {
+ 	auto &builder = impl.builder();
+ 	spv::Id u32_type = builder.makeUintType(32);
+ 
+-	if ((opcode == spv::OpSMulExtended || opcode == spv::OpUMulExtended) && !spirv_semantics)
++	if (!spirv_semantics)
+ 	{
+ 		// Demote to plain multiply.
+ 		auto composite_itr = impl.llvm_composite_meta.find(instruction);
+@@ -566,6 +566,71 @@ bool emit_dxil_wide_arith_instruction(spv::Op opcode, Converter::Impl &impl, con
+ 	return true;
+ }
+ 
++bool emit_dxil_wide_arith_instruction_add(spv::Op opcode, Converter::Impl &impl, const llvm::CallInst *instruction,
++                                          bool spirv_semantics)
++{
++	auto &builder = impl.builder();
++	spv::Id u32_type = builder.makeUintType(32);
++
++	spv::Id type_id;
++
++	if (spirv_semantics)
++	{
++		type_id = impl.get_type_id(llvm::cast<llvm::VectorType>(instruction->getType())->getElementType());
++		type_id = impl.get_struct_type({ type_id, type_id }, 0, "WideArithResult");
++	}
++	else
++	{
++		type_id = builder.makeUintType(32);
++		type_id = impl.get_struct_type({ type_id, type_id }, 0, "WideArithResult");
++	}
++
++	Operation *add_op = impl.allocate(opcode, type_id);
++	add_op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
++	add_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
++	impl.add(add_op);
++
++	if (spirv_semantics)
++	{
++		spv::Id extracted_values[2];
++		for (uint32_t i = 0; i < 2; i++)
++		{
++			auto *ext_op = impl.allocate(spv::OpCompositeExtract, u32_type);
++			ext_op->add_id(add_op->id);
++			ext_op->add_literal(i);
++			impl.add(ext_op);
++			extracted_values[i] = ext_op->id;
++		}
++
++		spv::Id result = impl.build_vector(u32_type, extracted_values, 2);
++		impl.rewrite_value(instruction, result);
++	}
++	else
++	{
++		auto *ext_lo = impl.allocate(spv::OpCompositeExtract, u32_type);
++		ext_lo->add_id(add_op->id);
++		ext_lo->add_literal(0);
++		impl.add(ext_lo);
++
++		auto *ext_carry = impl.allocate(spv::OpCompositeExtract, u32_type);
++		ext_carry->add_id(add_op->id);
++		ext_carry->add_literal(1);
++		impl.add(ext_carry);
++
++		auto *carry_bit = impl.allocate(spv::OpINotEqual, builder.makeBoolType());
++		carry_bit->add_id(ext_carry->id);
++		carry_bit->add_id(builder.makeUintConstant(0));
++		impl.add(carry_bit);
++
++		auto *construct = impl.allocate(spv::OpCompositeConstruct, instruction);
++		construct->add_id(ext_lo->id);
++		construct->add_id(carry_bit->id);
++		impl.add(construct);
++	}
++
++	return true;
++}
++
+ bool emit_dxbc_udiv_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+ {
+ 	auto &builder = impl.builder();
+diff --git a/opcodes/dxil/dxil_arithmetic.hpp b/opcodes/dxil/dxil_arithmetic.hpp
+index a383e807..5a987751 100644
+--- a/opcodes/dxil/dxil_arithmetic.hpp
++++ b/opcodes/dxil/dxil_arithmetic.hpp
+@@ -40,7 +40,8 @@ bool emit_dxil_unary_instruction(spv::Op opcode, Converter::Impl &impl, const ll
+ bool emit_dxil_std450_unary_instruction(GLSLstd450 opcode, Converter::Impl &impl, const llvm::CallInst *instruction);
+ bool emit_dxil_std450_binary_instruction(GLSLstd450 opcode, Converter::Impl &impl, const llvm::CallInst *instruction);
+ bool emit_dxil_std450_trinary_instruction(GLSLstd450 opcode, Converter::Impl &impl, const llvm::CallInst *instruction);
+-bool emit_dxil_wide_arith_instruction(spv::Op op, Converter::Impl &impl, const llvm::CallInst *instruction, bool spirv_semantics);
++bool emit_dxil_wide_arith_instruction_mul(spv::Op op, Converter::Impl &impl, const llvm::CallInst *instruction, bool spirv_semantics);
++bool emit_dxil_wide_arith_instruction_add(spv::Op op, Converter::Impl &impl, const llvm::CallInst *instruction, bool spirv_semantics);
+ bool emit_dxbc_udiv_instruction(Converter::Impl &impl, const llvm::CallInst *instruction);
+ 
+ bool emit_dot_instruction(unsigned dimensions, Converter::Impl &impl, const llvm::CallInst *instruction);
+@@ -98,9 +99,15 @@ static inline bool unary_dispatch(Converter::Impl &impl, const llvm::CallInst *i
+ }
+ 
+ template <spv::Op opcode, bool spirv_semantics>
+-static inline bool wide_arith_dispatch(Converter::Impl &impl, const llvm::CallInst *instruction)
++static inline bool wide_arith_dispatch_mul(Converter::Impl &impl, const llvm::CallInst *instruction)
+ {
+-	return emit_dxil_wide_arith_instruction(opcode, impl, instruction, spirv_semantics);
++	return emit_dxil_wide_arith_instruction_mul(opcode, impl, instruction, spirv_semantics);
++}
++
++template <spv::Op opcode, bool spirv_semantics>
++static inline bool wide_arith_dispatch_add(Converter::Impl &impl, const llvm::CallInst *instruction)
++{
++	return emit_dxil_wide_arith_instruction_add(opcode, impl, instruction, spirv_semantics);
+ }
+ 
+ template <unsigned Dim>
+diff --git a/opcodes/opcodes_dxil_builtins.cpp b/opcodes/opcodes_dxil_builtins.cpp
+index 97a27c49..a10109f5 100644
+--- a/opcodes/opcodes_dxil_builtins.cpp
++++ b/opcodes/opcodes_dxil_builtins.cpp
+@@ -120,14 +120,14 @@ struct DXILDispatcher
+ 		OP(IMax) = std450_binary_dispatch<GLSLstd450SMax>;
+ 		OP(UMin) = std450_binary_dispatch<GLSLstd450UMin>;
+ 		OP(UMax) = std450_binary_dispatch<GLSLstd450UMax>;
+-		OP(IMul) = wide_arith_dispatch<spv::OpSMulExtended, false>;
+-		OP(UMul) = wide_arith_dispatch<spv::OpUMulExtended, false>;
+-		OP(UAddc) = wide_arith_dispatch<spv::OpIAddCarry, false>;
+-		OP(USubb) = wide_arith_dispatch<spv::OpISubBorrow, false>;
+-		OP(ExtendedSpirvSMulExtended) = wide_arith_dispatch<spv::OpSMulExtended, true>;
+-		OP(ExtendedSpirvUMulExtended) = wide_arith_dispatch<spv::OpUMulExtended, true>;
+-		OP(ExtendedSpirvIAddCarry) = wide_arith_dispatch<spv::OpIAddCarry, true>;
+-		OP(ExtendedSpirvISubBorrow) = wide_arith_dispatch<spv::OpISubBorrow, true>;
++		OP(IMul) = wide_arith_dispatch_mul<spv::OpSMulExtended, false>;
++		OP(UMul) = wide_arith_dispatch_mul<spv::OpUMulExtended, false>;
++		OP(UAddc) = wide_arith_dispatch_add<spv::OpIAddCarry, false>;
++		OP(USubb) = wide_arith_dispatch_add<spv::OpISubBorrow, false>;
++		OP(ExtendedSpirvSMulExtended) = wide_arith_dispatch_mul<spv::OpSMulExtended, true>;
++		OP(ExtendedSpirvUMulExtended) = wide_arith_dispatch_mul<spv::OpUMulExtended, true>;
++		OP(ExtendedSpirvIAddCarry) = wide_arith_dispatch_add<spv::OpIAddCarry, true>;
++		OP(ExtendedSpirvISubBorrow) = wide_arith_dispatch_add<spv::OpISubBorrow, true>;
+ 		OP(UDiv) = emit_dxbc_udiv_instruction;
+ 		OP(IsNan) = unary_dispatch<spv::OpIsNan>;
+ 		OP(IsInf) = unary_dispatch<spv::OpIsInf>;
+diff --git a/reference/shaders/dxil-builtin/add64.comp b/reference/shaders/dxil-builtin/add64.comp
+new file mode 100644
+index 00000000..53e494d6
+--- /dev/null
++++ b/reference/shaders/dxil-builtin/add64.comp
+@@ -0,0 +1,104 @@
++#version 460
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++struct WideArithResult
++{
++    uint _m0;
++    uint _m1;
++};
++
++struct _37
++{
++    uint _m0;
++    bool _m1;
++};
++
++layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
++
++void main()
++{
++    uint _17 = gl_GlobalInvocationID.x * 2u;
++    uvec4 _20 = imageLoad(_8, int(_17));
++    uvec4 _22 = imageLoad(_8, int(_17 + 1u));
++    uvec2 _27 = uvec2(_20.x, _22.x);
++    WideArithResult _31;
++    _31._m0 = uaddCarry(_27.x, 4294967295u, _31._m1);
++    _37 _38 = _37(_31._m0, _31._m1 != 0u);
++    uint _43 = gl_GlobalInvocationID.x * 2u;
++    imageStore(_8, int(_43), uvec4(_38._m0));
++    imageStore(_8, int(_43 + 1u), uvec4(uint(_38._m1) + _27.y));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 48
++; Schema: 0
++OpCapability Shader
++OpCapability ImageBuffer
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %8 %12
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %30 "WideArithResult"
++OpName %37 ""
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %12 BuiltIn GlobalInvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeImage %5 Buffer 0 0 0 2 R32ui
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%10 = OpTypeVector %5 3
++%11 = OpTypePointer Input %10
++%12 = OpVariable %11 Input
++%13 = OpTypePointer Input %5
++%15 = OpConstant %5 0
++%18 = OpConstant %5 2
++%19 = OpTypeVector %5 4
++%24 = OpConstant %5 1
++%26 = OpTypeVector %5 2
++%30 = OpTypeStruct %5 %5
++%32 = OpConstant %5 4294967295
++%35 = OpTypeBool
++%37 = OpTypeStruct %5 %35
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %47
++%47 = OpLabel
++%9 = OpLoad %6 %8
++%14 = OpAccessChain %13 %12 %15
++%16 = OpLoad %5 %14
++%17 = OpIMul %5 %16 %18
++%20 = OpImageRead %19 %9 %17 NonPrivateTexel
++%21 = OpCompositeExtract %5 %20 0
++%23 = OpIAdd %5 %17 %24
++%22 = OpImageRead %19 %9 %23 NonPrivateTexel
++%25 = OpCompositeExtract %5 %22 0
++%27 = OpCompositeConstruct %26 %21 %25
++%28 = OpCompositeExtract %5 %27 0
++%29 = OpCompositeExtract %5 %27 1
++%31 = OpIAddCarry %30 %28 %32
++%33 = OpCompositeExtract %5 %31 0
++%34 = OpCompositeExtract %5 %31 1
++%36 = OpINotEqual %35 %34 %15
++%38 = OpCompositeConstruct %37 %33 %36
++%39 = OpCompositeExtract %5 %38 0
++%40 = OpCompositeExtract %35 %38 1
++%41 = OpSelect %5 %40 %24 %15
++%42 = OpIAdd %5 %41 %29
++%43 = OpIMul %5 %16 %18
++%44 = OpCompositeConstruct %19 %39 %39 %39 %39
++OpImageWrite %9 %43 %44 NonPrivateTexel
++%45 = OpCompositeConstruct %19 %42 %42 %42 %42
++%46 = OpIAdd %5 %43 %24
++OpImageWrite %9 %46 %45 NonPrivateTexel
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/shaders/dxil-builtin/add64.comp b/shaders/dxil-builtin/add64.comp
+new file mode 100644
+index 00000000..46f59eaf
+--- /dev/null
++++ b/shaders/dxil-builtin/add64.comp
+@@ -0,0 +1,7 @@
++RWStructuredBuffer<uint2> O : register(u0);
++
++[numthreads(64, 1, 1)]
++void main(uint i : SV_DispatchThreadID)
++{
++	O[i] = AddUint64(O[i], uint2(0xffffffff, 0));
++}
+-- 
+2.43.0
+

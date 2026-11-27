@@ -1,0 +1,353 @@
+From 3ffc31100a27a0816ab9486495757e64ab788678 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 11 Nov 2026 13:01:20 +0100
+Subject: [PATCH 061/117] Parse and validate noalias pointer arguments.
+
+---
+ bc/function.cpp                   | 20 +++++++++++--
+ bc/function.hpp                   | 13 ++++++--
+ bc/module.cpp                     | 50 ++++++++++++++++++++++++-------
+ bc/module_dxbc_ir.cpp             | 12 ++++----
+ bc/value.cpp                      |  9 ++++--
+ bc/value.hpp                      |  4 ++-
+ opcodes/opcodes_llvm_builtins.cpp | 14 +++++++++
+ 7 files changed, 97 insertions(+), 25 deletions(-)
+
+diff --git a/bc/function.cpp b/bc/function.cpp
+index 0726fe25..4b62cafe 100644
+--- a/bc/function.cpp
++++ b/bc/function.cpp
+@@ -92,7 +92,7 @@ Attribute::Attribute(const String *value_)
+ 
+ Attribute Function::getFnAttribute(const char *attribute) const
+ {
+-	for (auto &attr : attributes)
++	for (auto &attr : attributes.string_attributes)
+ 		if (attr.first == attribute)
+ 			return Attribute(&attr.second);
+ 	return Attribute(nullptr);
+@@ -100,17 +100,26 @@ Attribute Function::getFnAttribute(const char *attribute) const
+ 
+ bool Function::hasFnAttribute(const char *attribute) const
+ {
+-	for (auto &attr : attributes)
++	for (auto &attr : attributes.string_attributes)
+ 		if (attr.first == attribute)
+ 			return true;
+ 	return false;
+ }
+ 
+-void Function::set_attributes(Vector<std::pair<String, String>> attributes_)
++void Function::set_attributes(AttributeList attributes_)
+ {
+ 	attributes = std::move(attributes_);
+ }
+ 
++bool Function::argument_is_no_alias(unsigned argument_number) const
++{
++	for (auto &attr : attributes.no_alias_arguments)
++		if (attr == argument_number)
++			return true;
++
++	return false;
++}
++
+ void Function::set_structured_control_flow()
+ {
+ 	structured_control_flow = true;
+@@ -131,6 +140,11 @@ IteratorAdaptor<const Argument, Vector<Argument *>::const_iterator> Function::ar
+ 	return arguments.end();
+ }
+ 
++const Argument *Function::getArg(unsigned index) const
++{
++	return arguments[index];
++}
++
+ BasicBlock::BasicBlock(LLVMContext &context_)
+     : Value(Type::getLabelTy(context_), ValueKind::BasicBlock)
+ {
+diff --git a/bc/function.hpp b/bc/function.hpp
+index 68b8915b..82b6d2aa 100644
+--- a/bc/function.hpp
++++ b/bc/function.hpp
+@@ -96,6 +96,12 @@ private:
+ 	const String *value;
+ };
+ 
++struct AttributeList
++{
++	Vector<std::pair<String, String>> string_attributes;
++	Vector<uint32_t> no_alias_arguments;
++};
++
+ class Function : public Constant
+ {
+ public:
+@@ -120,11 +126,14 @@ public:
+ 	void add_argument(Argument *arg);
+ 	IteratorAdaptor<const Argument, Vector<Argument *>::const_iterator> arg_begin() const;
+ 	IteratorAdaptor<const Argument, Vector<Argument *>::const_iterator> arg_end() const;
++	const Argument *getArg(unsigned index) const;
+ 
+ 	// Bare bones implementation, we only need it for fp32-denorm-mode attribute.
+ 	Attribute getFnAttribute(const char *attribute) const;
+ 	bool hasFnAttribute(const char *attribute) const;
+-	void set_attributes(Vector<std::pair<String, String>> attributes);
++	void set_attributes(AttributeList attributes);
++
++	bool argument_is_no_alias(unsigned argument_number) const;
+ 
+ 	bool get_structured_control_flow() const;
+ 	void set_structured_control_flow();
+@@ -137,7 +146,7 @@ private:
+ 	FunctionType *function_type;
+ 	Vector<BasicBlock *> basic_blocks;
+ 	Vector<Argument *> arguments;
+-	Vector<std::pair<String, String>> attributes;
++	AttributeList attributes;
+ 	bool structured_control_flow = false;
+ };
+ } // namespace LLVMBC
+diff --git a/bc/module.cpp b/bc/module.cpp
+index f8eee613..1a09aeec 100644
+--- a/bc/module.cpp
++++ b/bc/module.cpp
+@@ -60,6 +60,7 @@ enum class AttributeRecord : uint32_t
+ 	NONE = 0,
+ 	ALIGNMENT = 1,
+ 	BY_VAL = 3,
++	NO_ALIAS = 9,
+ 	STACK_ALIGNMENT = 25,
+ 	DEREFERENCEABLE = 41,
+ 	DEREFERENCEABLE_OR_NULL = 42,
+@@ -322,8 +323,16 @@ struct ModuleParseContext
+ 	Vector<Function *> functions_with_bodies;
+ 	UnorderedMap<uint64_t, MDOperand *> metadata;
+ 	UnorderedMap<uint64_t, String> metadata_kind_map;
+-	Vector<Vector<std::pair<String, String>>> attribute_lists;
+-	UnorderedMap<uint64_t, Vector<std::pair<String, String>>> attribute_groups;
++
++	Vector<AttributeList> attribute_lists;
++
++	struct AttributeGroup
++	{
++		Vector<std::pair<String, String>> string_attributes;
++		uint32_t index = 0;
++		bool no_alias = false;
++	};
++	UnorderedMap<uint64_t, AttributeGroup> attribute_groups;
+ 	Type *constant_type = nullptr;
+ 	String current_metadata_name;
+ 	String current_struct_name;
+@@ -1137,14 +1146,22 @@ bool ModuleParseContext::parse_paramattr_block(const BlockOrRecord &entry)
+ 		if (AttributeCodes(child.id) != AttributeCodes::CodeEntry)
+ 			return false;
+ 
+-		Vector<std::pair<String, String>> pairs;
++		AttributeList attribute_list;
+ 		for (auto op : child.ops)
+ 		{
+ 			auto &grp = attribute_groups[op];
+-			for (auto &elem : grp)
+-				pairs.push_back(elem);
++			if (grp.index == UINT32_MAX)
++			{
++				attribute_list.string_attributes.insert(
++					attribute_list.string_attributes.end(),
++					grp.string_attributes.begin(), grp.string_attributes.end());
++			}
++			else if (grp.no_alias)
++			{
++				attribute_list.no_alias_arguments.push_back(grp.index);
++			}
+ 		}
+-		attribute_lists.push_back(std::move(pairs));
++		attribute_lists.push_back(std::move(attribute_list));
+ 	}
+ 	return true;
+ }
+@@ -1170,17 +1187,28 @@ bool ModuleParseContext::parse_paramattr_group_block(const BlockOrRecord &entry)
+ 		uint64_t group_id = child.ops[0];
+ 		uint64_t index = child.ops[1];
+ 
+-		if (index != ~0u) // Only care about attributes on function scope
++		// Index 0 is likely attribute of return value?
++		// Arguments seem to start counting at 1.
++		if (index == 0)
+ 			continue;
+ 
++		// UINT32_MAX is function scope.
++		if (index != UINT32_MAX)
++			index--;
++
+ 		auto &attr_group = attribute_groups[group_id];
++		attr_group.index = uint32_t(index);
+ 
+ 		size_t i = 2;
+ 		size_t count = child.ops.size();
+ 		while (i < count)
+ 		{
+-			if (child.ops[i] == 0) // Enum attribute, skip 2 values
++			if (child.ops[i] == 0) // Enum attribute
+ 			{
++				if (i + 1 >= count)
++					return false;
++				if (AttributeRecord(child.ops[i + 1]) == AttributeRecord::NO_ALIAS)
++					attr_group.no_alias = true;
+ 				i += 2;
+ 			}
+ 			else if (child.ops[i] == 1) // Integer attribute, skip 2 or 3 values
+@@ -1222,7 +1250,7 @@ bool ModuleParseContext::parse_paramattr_group_block(const BlockOrRecord &entry)
+ 						return false;
+ 					i++;
+ 				}
+-				attr_group.emplace_back(std::move(kind), std::move(value));
++				attr_group.string_attributes.emplace_back(std::move(kind), std::move(value));
+ 			}
+ 			else if (child.ops[i] == 5 || child.ops[i] == 6) // Value attribute
+ 			{
+@@ -1904,7 +1932,7 @@ bool ModuleParseContext::parse_function_body(const BlockOrRecord &entry)
+ 	for (unsigned i = 0; i < func_type->getNumParams(); i++)
+ 	{
+ 		auto *param_type = func_type->getParamType(i);
+-		auto *arg = context->construct<Argument>(param_type, i);
++		auto *arg = context->construct<Argument>(param_type, i, function->argument_is_no_alias(i));
+ 		function->add_argument(arg);
+ 		add_value(arg);
+ 	}
+@@ -2336,7 +2364,7 @@ Vector<MDNode *>::const_iterator Module::unnamed_metadata_end() const
+ 
+ Module *parseIR(LLVMContext &context, const void *data, size_t size)
+ {
+-	LLVMBC::BitcodeReader reader(static_cast<const uint8_t *>(data), size);
++	BitcodeReader reader(static_cast<const uint8_t *>(data), size);
+ 	auto toplevel = reader.ReadToplevelBlock();
+ 
+ 	// The top-level block must be MODULE_BLOCK.
+diff --git a/bc/module_dxbc_ir.cpp b/bc/module_dxbc_ir.cpp
+index 8798e81a..a176022b 100644
+--- a/bc/module_dxbc_ir.cpp
++++ b/bc/module_dxbc_ir.cpp
+@@ -3198,7 +3198,7 @@ MDOperand *ParseContext::create_entry_point_meta(Function *patch_control_func)
+ 
+ void ParseContext::set_function_attributes(Function *func)
+ {
+-	Vector<std::pair<String, String>> attrs;
++	AttributeList attrs;
+ 
+ 	for_all_opcodes(builder, ir::OpCode::eSetFpMode, [&](const ir::Op &op) {
+ 		auto round = ir::RoundMode(op.getOperand(1));
+@@ -3229,14 +3229,14 @@ void ParseContext::set_function_attributes(Function *func)
+ 		}
+ 
+ 		if (round == ir::RoundMode::eZero)
+-			attrs.emplace_back(round_mode, "rtz");
++			attrs.string_attributes.emplace_back(round_mode, "rtz");
+ 		else if (round == ir::RoundMode::eNearestEven)
+-			attrs.emplace_back(round_mode, "rte");
++			attrs.string_attributes.emplace_back(round_mode, "rte");
+ 
+ 		if (denorm == ir::DenormMode::eFlush)
+-			attrs.emplace_back(denorm_mode, "ftz");
++			attrs.string_attributes.emplace_back(denorm_mode, "ftz");
+ 		else if (denorm == ir::DenormMode::ePreserve)
+-			attrs.emplace_back(denorm_mode, "preserve");
++			attrs.string_attributes.emplace_back(denorm_mode, "preserve");
+ 
+ 		global_fp_flags |= op.getFlags();
+ 		return true;
+@@ -3721,7 +3721,7 @@ bool ParseContext::emit_function_bodies()
+ 				func = context.construct<Function>(func_type, ++tween_id, module);
+ 
+ 				for (unsigned i = 0; i < op.getOperandCount(); i++)
+-					func->add_argument(context.construct<Argument>(types[i], i));
++					func->add_argument(context.construct<Argument>(types[i], i, true));
+ 
+ 				func->set_structured_control_flow();
+ 				function_map[op.getDef()] = func;
+diff --git a/bc/value.cpp b/bc/value.cpp
+index 2493514e..9ce974b9 100644
+--- a/bc/value.cpp
++++ b/bc/value.cpp
+@@ -58,8 +58,8 @@ ValueKind Value::get_value_kind() const
+ 	return kind;
+ }
+ 
+-Argument::Argument(Type *type, unsigned argument_number_)
+-	: Value(type, ValueKind::Argument), argument_number(argument_number_)
++Argument::Argument(Type *type, unsigned argument_number_, bool has_no_alias_)
++	: Value(type, ValueKind::Argument), argument_number(argument_number_), has_no_alias(has_no_alias_)
+ {
+ }
+ 
+@@ -68,6 +68,11 @@ unsigned Argument::getArgNo() const
+ 	return argument_number;
+ }
+ 
++bool Argument::hasNoAliasAttr() const
++{
++	return has_no_alias;
++}
++
+ bool Constant::is_base_of_value_kind(ValueKind kind)
+ {
+ 	switch (kind)
+diff --git a/bc/value.hpp b/bc/value.hpp
+index 8e4fac4b..067a80e1 100644
+--- a/bc/value.hpp
++++ b/bc/value.hpp
+@@ -100,8 +100,9 @@ protected:
+ class Argument : public Value
+ {
+ public:
+-	Argument(Type *type, unsigned argument_number);
++	Argument(Type *type, unsigned argument_number, bool has_no_alias);
+ 	unsigned getArgNo() const;
++	bool hasNoAliasAttr() const;
+ 
+ 	static constexpr ValueKind get_value_kind()
+ 	{
+@@ -112,6 +113,7 @@ public:
+ 
+ private:
+ 	unsigned argument_number;
++	bool has_no_alias;
+ };
+ 
+ class APInt
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index 08c23805..6ac5afcb 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -3073,6 +3073,7 @@ bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
+ 	// SPIR-V requires pointer arguments to be variables or function parameters. Thread pointers that are
+ 	// not a Function variable or parameter are copied into a Function temporary before the call and copied
+ 	// back after it.
++	// This is how at least glslang implements function arguments, so it's expected to work well in practice.
+ 	for (uint32_t i = 0; i < inst.getNumArgOperands(); i++)
+ 	{
+ 		const llvm::Value *arg = inst.getArgOperand(i);
+@@ -3083,6 +3084,19 @@ bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
+ 		    DXIL::AddressSpace(type->getPointerAddressSpace()) != DXIL::AddressSpace::Thread)
+ 			continue;
+ 
++		if (type->getTypeID() == llvm::Type::TypeID::PointerTyID)
++		{
++			// Only allow noalias pointers. We cannot support aliasing in SPIR-V in logical addressing models,
++			// and it would not be possible to implement aliasing model with temporary copies like these.
++			// For non-function pointers, we skip the check. It's unclear if this ever comes up in practice,
++			// but assume it's fine to YOLO it until we see evidence of breakage in the wild.
++			if (!inst.getCalledFunction()->getArg(i)->hasNoAliasAttr())
++			{
++				LOGE("Function calls with pointers must use noalias attribute.\n");
++				return false;
++			}
++		}
++
+ 		bool declared = llvm::isa<llvm::AllocaInst>(arg) || llvm::isa<llvm::Argument>(arg);
+ 		if (declared &&
+ 		    impl.get_effective_storage_class_fixed(arg, spv::StorageClassFunction) == spv::StorageClassFunction)
+-- 
+2.43.0
+

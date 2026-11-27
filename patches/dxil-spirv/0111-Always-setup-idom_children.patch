@@ -1,0 +1,25 @@
+From 961ffc18d81e703b27dce363df6699fc88c0610d Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 25 Nov 2026 14:27:15 +0100
+Subject: [PATCH 111/117] Always setup idom_children.
+
+---
+ cfg_structurizer_traversal.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/cfg_structurizer_traversal.cpp b/cfg_structurizer_traversal.cpp
+index b2df5f2d..3a9bdfc0 100644
+--- a/cfg_structurizer_traversal.cpp
++++ b/cfg_structurizer_traversal.cpp
+@@ -54,7 +54,7 @@ void CFGStructurizer::build_immediate_dominators()
+ 		auto *block = forward_post_visit_order[i - 1];
+ 		block->recompute_immediate_dominator();
+ 
+-		if (limited_control_flow_analysis && block->immediate_dominator && block->immediate_dominator != block)
++		if (block->immediate_dominator && block->immediate_dominator != block)
+ 			block->immediate_dominator->idom_children.push_back(block);
+ 	}
+ }
+-- 
+2.43.0
+

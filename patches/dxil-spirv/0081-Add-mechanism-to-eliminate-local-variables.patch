@@ -1,0 +1,93 @@
+From 961ef96f4f7b7a42d57dce913a83eb488fecc90c Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 16 Nov 2026 18:54:31 +0100
+Subject: [PATCH 081/117] Add mechanism to eliminate local variables.
+
+---
+ third_party/glslang-spirv/SpvBuilder.cpp | 17 +++++++++++++++++
+ third_party/glslang-spirv/SpvBuilder.h   |  2 ++
+ third_party/glslang-spirv/spvIR.h        | 10 ++++++++++
+ 3 files changed, 29 insertions(+)
+
+diff --git a/third_party/glslang-spirv/SpvBuilder.cpp b/third_party/glslang-spirv/SpvBuilder.cpp
+index ceea0e4c..2860bda7 100644
+--- a/third_party/glslang-spirv/SpvBuilder.cpp
++++ b/third_party/glslang-spirv/SpvBuilder.cpp
+@@ -1224,6 +1224,18 @@ void Builder::addExecutionModeId(Function* entryPoint, ExecutionMode mode, spv::
+     executionModes.push_back(std::unique_ptr<Instruction>(instr));
+ }
+ 
++void Builder::replaceNameTarget(Id oldId, Id newId)
++{
++    for (auto &name : names)
++    {
++        if (name->getIdOperand(0) == oldId)
++        {
++            name->setIdOperand(0, newId);
++            break;
++        }
++    }
++}
++
+ void Builder::addName(Id id, const char* string)
+ {
+     Instruction* name = new Instruction(OpName);
+@@ -1264,6 +1276,11 @@ void Builder::removeDecorations(const dxil_spv::UnorderedSet<spv::Id> &ids)
+                 }), decorations.end());
+ }
+ 
++void Builder::removeLocalVariables(const dxil_spv::UnorderedSet<spv::Id> &ids)
++{
++    buildPoint->getParent().removeLocalVariables(ids);
++}
++
+ bool Builder::hasDecoration(spv::Id id, spv::Decoration decoration) const
+ {
+     for (auto &dec : decorations)
+diff --git a/third_party/glslang-spirv/SpvBuilder.h b/third_party/glslang-spirv/SpvBuilder.h
+index 79bf9ef1..2b8ea372 100755
+--- a/third_party/glslang-spirv/SpvBuilder.h
++++ b/third_party/glslang-spirv/SpvBuilder.h
+@@ -273,9 +273,11 @@ public:
+     void addExecutionMode(Function*, ExecutionMode mode, int value1 = -1, int value2 = -1, int value3 = -1);
+     void addExecutionModeId(Function*, ExecutionMode mode, spv::Id id1 = 0, spv::Id id2 = 0, spv::Id id3 = 0);
+     void addName(Id, const char* name);
++    void replaceNameTarget(Id oldId, Id newId);
+     void addMemberName(Id, int member, const char* name);
+     void addDecoration(Id, Decoration, int num = -1);
+     void removeDecorations(const dxil_spv::UnorderedSet<spv::Id> &ids);
++    void removeLocalVariables(const dxil_spv::UnorderedSet<spv::Id> &ids);
+     bool hasDecoration(Id, Decoration) const;
+     void addUniqueDecoration(Id, Decoration, int num = -1);
+     void addMemberDecoration(Id, unsigned int member, Decoration, int num = -1);
+diff --git a/third_party/glslang-spirv/spvIR.h b/third_party/glslang-spirv/spvIR.h
+index 661916f3..74366b6d 100755
+--- a/third_party/glslang-spirv/spvIR.h
++++ b/third_party/glslang-spirv/spvIR.h
+@@ -301,6 +301,7 @@ public:
+     Id getReturnType() const { return functionInstruction.getTypeId(); }
+ 
+     void moveLocalDeclarationsFrom(Function* other);
++    void removeLocalVariables(const dxil_spv::UnorderedSet<spv::Id> &ids);
+ 
+     void setImplicitThis() { implicitThis = true; }
+     bool hasImplicitThis() const { return implicitThis; }
+@@ -448,6 +449,15 @@ __inline void Function::moveLocalDeclarationsFrom(Function* other)
+     }
+ }
+ 
++__inline void Function::removeLocalVariables(const dxil_spv::UnorderedSet<spv::Id> &ids)
++{
++    auto &locals = blocks[0]->localVariables;
++    locals.erase(std::remove_if(locals.begin(), locals.end(), [&](const std::unique_ptr<Instruction> &inst)
++    {
++        return ids.count(inst->getResultId()) != 0;
++    }), locals.end());
++}
++
+ __inline void Function::addLocalVariable(std::unique_ptr<Instruction> inst)
+ {
+     Instruction* raw_instruction = inst.get();
+-- 
+2.43.0
+

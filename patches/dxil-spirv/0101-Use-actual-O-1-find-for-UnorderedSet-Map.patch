@@ -1,0 +1,30 @@
+From 061225da4119b6bbca553fec1a5b10b239c3ce69 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Tue, 24 Nov 2026 23:05:56 +0100
+Subject: [PATCH 101/117] Use actual O(1) find for UnorderedSet/Map.
+
+Dumb oversight.
+---
+ cfg_structurizer.hpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/cfg_structurizer.hpp b/cfg_structurizer.hpp
+index 28db764f..e41f0bf5 100644
+--- a/cfg_structurizer.hpp
++++ b/cfg_structurizer.hpp
+@@ -507,6 +507,12 @@ static inline bool has_element(const Container &c, const T &value)
+ 	return itr != c.end();
+ }
+ 
++template <typename T>
++static inline bool has_element(const UnorderedSet<T> &c, const T &value)
++{
++	return c.count(value) != 0;
++}
++
+ template <typename Container, typename T>
+ static inline void push_back_unique(Container &c, const T &value)
+ {
+-- 
+2.43.0
+

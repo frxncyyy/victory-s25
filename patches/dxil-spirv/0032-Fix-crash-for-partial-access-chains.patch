@@ -1,0 +1,341 @@
+From 4e4c4be90b7e8008194ae70243d54c762aba021f Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 2 Nov 2026 18:04:57 +0100
+Subject: [PATCH 032/117] Fix crash for partial access chains.
+
+---
+ dxil_converter.cpp                            |  14 +-
+ opcodes/converter_impl.hpp                    |   3 +-
+ opcodes/dxil/dxil_nvapi.cpp                   |   2 +-
+ opcodes/opcodes_dxil_builtins.cpp             |   2 +-
+ opcodes/opcodes_llvm_builtins.cpp             |  11 +-
+ .../stages/rt-partial-access-chains.Od.rgen   | 150 ++++++++++++++++++
+ .../stages/rt-partial-access-chains.Od.rgen   |  27 ++++
+ 7 files changed, 199 insertions(+), 10 deletions(-)
+ create mode 100644 reference/shaders/stages/rt-partial-access-chains.Od.rgen
+ create mode 100644 shaders/stages/rt-partial-access-chains.Od.rgen
+
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index cd07b0a6..f0f5c442 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -5617,7 +5617,7 @@ bool Converter::Impl::emit_global_variables()
+ 		spv::StorageClass storage_class = address_space == DXIL::AddressSpace::GroupShared
+ 		                                  ? spv::StorageClassWorkgroup : spv::StorageClassPrivate;
+ 		spv::Id var_id = create_variable_with_initializer(
+-			get_effective_storage_class(&global, storage_class),
++			get_effective_storage_class_fixed(&global, storage_class),
+ 			pointee_type_id, initializer_id);
+ 
+ 		decorate_relaxed_precision(global.getType()->getPointerElementType(), var_id, false);
+@@ -9369,7 +9369,7 @@ spv::Id Converter::Impl::create_variable_with_initializer(spv::StorageClass stor
+ 	return spirv_module.create_variable_with_initializer(storage, type_id, initializer, name);
+ }
+ 
+-spv::StorageClass Converter::Impl::get_effective_storage_class(const llvm::Value *value, spv::StorageClass fallback) const
++spv::StorageClass Converter::Impl::get_effective_storage_class_fixed(const llvm::Value *value, spv::StorageClass fallback) const
+ {
+ 	auto itr = handle_to_storage_class.find(value);
+ 	if (itr != handle_to_storage_class.end())
+@@ -9378,6 +9378,16 @@ spv::StorageClass Converter::Impl::get_effective_storage_class(const llvm::Value
+ 		return fallback;
+ }
+ 
++spv::StorageClass Converter::Impl::get_effective_storage_class_ptr_derived(const llvm::Value *value, spv::Id ptr_id) const
++{
++	// ptr_id may not be registered in the builder yet if it's an intermediate expression.
++	auto itr = handle_to_storage_class.find(value);
++	if (itr != handle_to_storage_class.end())
++		return itr->second;
++	else
++		return spirv_module.get_builder().getStorageClass(ptr_id);
++}
++
+ bool Converter::Impl::get_needs_temp_storage_copy(const llvm::Value *value) const
+ {
+ 	// We always need a temp storage copy if this isn't
+diff --git a/opcodes/converter_impl.hpp b/opcodes/converter_impl.hpp
+index 22acd3c4..eeb0a788 100644
+--- a/opcodes/converter_impl.hpp
++++ b/opcodes/converter_impl.hpp
+@@ -567,7 +567,8 @@ struct Converter::Impl
+ 	};
+ 	Vector<TempPayloadEntry> temp_payloads;
+ 
+-	spv::StorageClass get_effective_storage_class(const llvm::Value *value, spv::StorageClass fallback) const;
++	spv::StorageClass get_effective_storage_class_fixed(const llvm::Value *value, spv::StorageClass fallback) const;
++	spv::StorageClass get_effective_storage_class_ptr_derived(const llvm::Value *value, spv::Id ptr_id) const;
+ 	bool get_needs_temp_storage_copy(const llvm::Value *value) const;
+ 	spv::Id get_temp_payload(spv::Id type, spv::StorageClass storage);
+ 
+diff --git a/opcodes/dxil/dxil_nvapi.cpp b/opcodes/dxil/dxil_nvapi.cpp
+index 1c3e30a0..1fe95a7b 100644
+--- a/opcodes/dxil/dxil_nvapi.cpp
++++ b/opcodes/dxil/dxil_nvapi.cpp
+@@ -1451,7 +1451,7 @@ static void mark_alloca_variable(Converter::Impl &impl, const llvm::Value *varia
+ 	const auto *alloca_inst = llvm::dyn_cast<llvm::AllocaInst>(variable);
+ 	if (alloca_inst != nullptr)
+ 	{
+-		auto storage = impl.get_effective_storage_class(alloca_inst, spv::StorageClassFunction);
++		auto storage = impl.get_effective_storage_class_fixed(alloca_inst, spv::StorageClassFunction);
+ 		if (storage != spv::StorageClassFunction && storage != storage_class)
+ 		{
+ 			impl.handle_to_storage_class[alloca_inst] = spv::StorageClassFunction;
+diff --git a/opcodes/opcodes_dxil_builtins.cpp b/opcodes/opcodes_dxil_builtins.cpp
+index e7899fd2..89c58e50 100644
+--- a/opcodes/opcodes_dxil_builtins.cpp
++++ b/opcodes/opcodes_dxil_builtins.cpp
+@@ -1048,7 +1048,7 @@ static void update_storage_class(Converter::Impl &impl, const llvm::Value *value
+ {
+ 	if (const auto *alloca_inst = llvm::dyn_cast<llvm::AllocaInst>(value))
+ 	{
+-		auto storage = impl.get_effective_storage_class(alloca_inst, spv::StorageClassFunction);
++		auto storage = impl.get_effective_storage_class_fixed(alloca_inst, spv::StorageClassFunction);
+ 		if (storage != spv::StorageClassFunction && storage != desired_class)
+ 		{
+ 			impl.handle_to_storage_class[alloca_inst] = spv::StorageClassFunction;
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index b042c7e7..bb857f2c 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -1390,7 +1390,7 @@ static spv::Id emit_cast_instruction_impl(Converter::Impl &impl, const Instructi
+ 		else
+ 			fallback_storage = spv::StorageClassFunction;
+ 
+-		spv::StorageClass storage = impl.get_effective_storage_class(instruction->getOperand(0), fallback_storage);
++		spv::StorageClass storage = impl.get_effective_storage_class_fixed(instruction->getOperand(0), fallback_storage);
+ 
+ 		spv::Id id = impl.get_id_for_value(instruction->getOperand(0));
+ 
+@@ -1530,7 +1530,7 @@ static spv::Id build_constant_getelementptr(Converter::Impl &impl, const llvm::C
+ 	// If we're trying to getelementptr into a bitcasted pointer to array, we have to rewrite the pointer type.
+ 	type_id = resolve_llvm_actual_value_type(impl, cexpr, cexpr->getOperand(0), type_id);
+ 
+-	auto storage = impl.get_effective_storage_class(cexpr->getOperand(0), builder.getStorageClass(ptr_id));
++	auto storage = impl.get_effective_storage_class_ptr_derived(cexpr->getOperand(0), ptr_id);
+ 	type_id = builder.makePointer(storage, type_id);
+ 
+ 	Operation *op = impl.allocate(spv::OpAccessChain, type_id);
+@@ -1700,10 +1700,11 @@ bool emit_getelementptr_instruction(Converter::Impl &impl, const llvm::GetElemen
+ 	ags_getelementptr_filter(impl, instruction, type_id);
+ 
+ 	spv::StorageClass storage;
++
+ 	if (DXIL::AddressSpace(instruction->getOperand(0)->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::PhysicalNodeIO)
+ 		storage = spv::StorageClassPhysicalStorageBuffer;
+ 	else
+-		storage = impl.get_effective_storage_class(instruction->getOperand(0), builder.getStorageClass(ptr_id));
++		storage = impl.get_effective_storage_class_ptr_derived(instruction->getOperand(0), ptr_id);
+ 
+ 	type_id = builder.makePointer(storage, type_id);
+ 
+@@ -1984,7 +1985,7 @@ bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instru
+ 		op->add_id(impl.get_id_for_value(instruction->getOperand(0)));
+ 
+ 	auto addr_space = DXIL::AddressSpace(instruction->getOperand(1)->getType()->getPointerAddressSpace());
+-	auto storage = impl.get_effective_storage_class(instruction->getOperand(1), spv::StorageClassFunction);
++	auto storage = impl.get_effective_storage_class_fixed(instruction->getOperand(1), spv::StorageClassFunction);
+ 	bool non_private = addr_space != DXIL::AddressSpace::Thread &&
+ 	                   storage != spv::StorageClassTaskPayloadWorkgroupEXT &&
+ 	                   impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan;
+@@ -2253,7 +2254,7 @@ bool emit_alloca_instruction(Converter::Impl &impl, const llvm::AllocaInst *inst
+ 	if (!ags_alloca_or_global_filter(impl, instruction, pointee_type_id))
+ 		return false;
+ 
+-	auto storage = impl.get_effective_storage_class(instruction, spv::StorageClassFunction);
++	auto storage = impl.get_effective_storage_class_fixed(instruction, spv::StorageClassFunction);
+ 	spv::Id var_id = impl.create_variable(storage, pointee_type_id);
+ 	impl.rewrite_value(instruction, var_id);
+ 	impl.handle_to_storage_class[instruction] = storage;
+diff --git a/reference/shaders/stages/rt-partial-access-chains.Od.rgen b/reference/shaders/stages/rt-partial-access-chains.Od.rgen
+new file mode 100644
+index 00000000..e1c03df1
+--- /dev/null
++++ b/reference/shaders/stages/rt-partial-access-chains.Od.rgen
+@@ -0,0 +1,150 @@
++#version 460
++#extension GL_EXT_ray_tracing : require
++#extension GL_EXT_nonuniform_qualifier : require
++
++const uint _15[1] = uint[](0u);
++
++struct _19
++{
++    float _m0;
++};
++
++struct _20
++{
++    _19 _m0;
++    float _m1;
++};
++
++struct _21
++{
++    _20 _m0;
++    float _m1;
++};
++
++layout(set = 0, binding = 0) uniform accelerationStructureEXT RTAS;
++layout(set = 0, binding = 0, r32ui) uniform writeonly uimageBuffer O;
++layout(location = 0) rayPayloadEXT _21 _23;
++
++void main()
++{
++    _23._m0._m0._m0 = 0.0;
++    _23._m0._m1 = 0.0;
++    _23._m1 = 0.0;
++    traceRayEXT(RTAS, 0u, 255u, 0u, 1u, 0u, vec3(0.0), 0.0, vec3(0.0, 0.0, 1.0), 1.0, 0);
++    imageStore(O, int(0u), uvec4(floatBitsToUint(_23._m0._m0._m0 + _23._m0._m1)));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 70
++; Schema: 0
++OpCapability Shader
++OpCapability UniformBufferArrayDynamicIndexing
++OpCapability SampledImageArrayDynamicIndexing
++OpCapability StorageBufferArrayDynamicIndexing
++OpCapability StorageImageArrayDynamicIndexing
++OpCapability ImageBuffer
++OpCapability RayTracingKHR
++OpCapability RuntimeDescriptorArray
++OpCapability UniformBufferArrayNonUniformIndexing
++OpCapability SampledImageArrayNonUniformIndexing
++OpCapability StorageBufferArrayNonUniformIndexing
++OpCapability StorageImageArrayNonUniformIndexing
++OpCapability VulkanMemoryModel
++OpExtension "SPV_EXT_descriptor_indexing"
++OpExtension "SPV_KHR_ray_tracing"
++OpMemoryModel Logical Vulkan
++OpEntryPoint RayGenerationKHR %3 "main" %8 %12 %17 %23
++OpName %3 "main"
++OpName %8 "RTAS"
++OpName %12 "O"
++OpName %19 ""
++OpName %20 ""
++OpName %21 ""
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %12 DescriptorSet 0
++OpDecorate %12 Binding 0
++OpDecorate %12 NonReadable
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 1
++%6 = OpTypeAccelerationStructureKHR
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%9 = OpTypeInt 32 0
++%10 = OpTypeImage %9 Buffer 0 0 0 2 R32ui
++%11 = OpTypePointer UniformConstant %10
++%12 = OpVariable %11 UniformConstant
++%13 = OpConstant %9 1
++%14 = OpTypeArray %9 %13
++%15 = OpConstantNull %14
++%16 = OpTypePointer Private %14
++%17 = OpVariable %16 Private %15
++%18 = OpTypeFloat 32
++%19 = OpTypeStruct %18
++%20 = OpTypeStruct %19 %18
++%21 = OpTypeStruct %20 %18
++%22 = OpTypePointer RayPayloadKHR %21
++%23 = OpVariable %22 RayPayloadKHR
++%24 = OpTypePointer Private %9
++%26 = OpConstant %9 0
++%41 = OpTypePointer RayPayloadKHR %20
++%43 = OpTypePointer RayPayloadKHR %18
++%45 = OpConstant %18 0
++%48 = OpConstant %9 255
++%49 = OpConstant %18 1
++%50 = OpTypeVector %18 3
++%65 = OpTypeVector %9 4
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %69
++%69 = OpLabel
++%25 = OpAccessChain %24 %17 %26
++%27 = OpLoad %9 %25
++%28 = OpAccessChain %24 %17 %26
++%29 = OpLoad %9 %28
++%30 = OpAccessChain %24 %17 %26
++%31 = OpLoad %9 %30
++%32 = OpAccessChain %24 %17 %26
++%33 = OpLoad %9 %32
++%34 = OpAccessChain %24 %17 %26
++%35 = OpLoad %9 %34
++%36 = OpAccessChain %24 %17 %26
++%37 = OpLoad %9 %36
++%38 = OpAccessChain %24 %17 %26
++%39 = OpLoad %9 %38
++%40 = OpLoad %6 %8
++%42 = OpInBoundsAccessChain %41 %23 %26
++%44 = OpInBoundsAccessChain %43 %42 %26 %26
++OpStore %44 %45
++%46 = OpInBoundsAccessChain %43 %42 %13
++OpStore %46 %45
++%47 = OpInBoundsAccessChain %43 %23 %13
++OpStore %47 %45
++%51 = OpCompositeConstruct %50 %45 %45 %45
++%52 = OpCompositeConstruct %50 %45 %45 %49
++OpTraceRayKHR %40 %26 %48 %26 %13 %26 %51 %45 %52 %49 %23
++%53 = OpInBoundsAccessChain %41 %23 %26
++%54 = OpInBoundsAccessChain %43 %53 %26 %26
++%55 = OpLoad %18 %54
++%56 = OpInBoundsAccessChain %43 %53 %13
++%57 = OpLoad %18 %56
++%58 = OpAccessChain %24 %17 %26
++%59 = OpLoad %9 %58
++%60 = OpFAdd %18 %55 %57
++%61 = OpAccessChain %24 %17 %26
++%62 = OpLoad %9 %61
++%63 = OpLoad %10 %12
++%64 = OpBitcast %9 %60
++%66 = OpCompositeConstruct %65 %64 %64 %64 %64
++OpImageWrite %63 %26 %66 NonPrivateTexel
++%67 = OpAccessChain %24 %17 %26
++%68 = OpLoad %9 %67
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/shaders/stages/rt-partial-access-chains.Od.rgen b/shaders/stages/rt-partial-access-chains.Od.rgen
+new file mode 100644
+index 00000000..3b381785
+--- /dev/null
++++ b/shaders/stages/rt-partial-access-chains.Od.rgen
+@@ -0,0 +1,27 @@
++struct Base
++{
++	float a;
++};
++
++struct Middle : Base
++{
++	float b;
++	float Sum() { return a + b; }
++};
++
++struct Payload : Middle
++{
++	float c;
++};
++
++RaytracingAccelerationStructure RTAS : register(t0);
++RWStructuredBuffer<float> O : register(u0);
++
++[shader("raygeneration")]
++void raygen()
++{
++	Payload p = (Payload)0;
++	RayDesc ray = { float3(0, 0, 0), 0.0, float3(0, 0, 1), 1.0 };
++	TraceRay(RTAS, RAY_FLAG_NONE, 0xff, 0, 1, 0, ray, p);
++	O[0] = p.Sum();
++}
+-- 
+2.43.0
+

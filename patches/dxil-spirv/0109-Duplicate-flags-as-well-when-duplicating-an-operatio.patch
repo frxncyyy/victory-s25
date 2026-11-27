@@ -1,0 +1,25 @@
+From df9732d9a351bf597a195fce1727953ef65dba16 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 25 Nov 2026 14:11:45 +0100
+Subject: [PATCH 109/117] Duplicate flags as well when duplicating an
+ operation.
+
+---
+ cfg_structurizer_operations.cpp | 1 +
+ 1 file changed, 1 insertion(+)
+
+diff --git a/cfg_structurizer_operations.cpp b/cfg_structurizer_operations.cpp
+index f4c489ea..339a4633 100644
+--- a/cfg_structurizer_operations.cpp
++++ b/cfg_structurizer_operations.cpp
+@@ -61,6 +61,7 @@ Operation *CFGStructurizer::duplicate_op(Operation *op, UnorderedMap<spv::Id, sp
+ 	if (op->id)
+ 		id_remap[op->id] = duplicated_op->id;
+ 
++	duplicated_op->flags = op->flags;
+ 	return duplicated_op;
+ }
+ 
+-- 
+2.43.0
+

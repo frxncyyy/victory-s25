@@ -17,3 +17,125 @@
 - victory/0007 — in-place views: accept runs of consecutive committed RW regions (the page pool maps each 64 KiB page as its own view); diagnostics for refusals and the pipeline library.
 - victory/0008 — VICTORY_EARLY=0: no title pipeline started at creation; 1,500 early pipelines stayed alive and pushed swap past 12 GB on the phone.
 - turnip/0003 — VK_KHR_fragment_shader_barycentric via ir3 lowering ((1-i-j,i,j) weights; per-vertex values by interpolating at constant corners): 4,638 of 4,648 barycentric PS compile offline; phone probe PASS identical to PC.
+
+## dxil-spirv (base 8b48f0e = vkd3d-proton 3.1 pin, branch victory-s25 = upstream master 4096eb8, fast-forward, superproject commit 99d1a13)
+All 117 are upstream commits (no local changes); `git am` onto 8b48f0e gives exactly upstream master. Why the whole range: the legacy structurizer is what crashes/hangs (965 SIGSEGV, 74 timeouts) and emits invalid structured SPIR-V; upstream rewrote it and the fixes are interleaved with the rest of the series. Upstream vkd3d-proton master pins b540c8a2 (= 0115).
+- dxil-spirv/0001 (upstream 7dcc66d6 "Add an experimental mode to test Mesa's goto_ifs pass.") — prerequisite of the structurizer rewrite (test hook in structurizer/converter).
+- dxil-spirv/0002 (upstream 4ba0e5bc "Improve the structurize test tool to emit real verification code.") — prerequisite of the structurizer rewrite (verification in the structurize test tool).
+- dxil-spirv/0003 (upstream d8d84804 "Rewrite the structurization generation code.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0004 (upstream c7ac15e5 "Allow dumping out a .spv and skipping validation.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0005 (upstream 2d0df0ce "Add a way to exercise running the resulting SPIR-V through e.g. Mesa.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0006 (upstream 71967a38 "Rewrite the structurizer from scratch.") — THE FIX: new structurizer written from scratch; replaces the legacy one that segfaults/loops on ~1,040 game shaders and emits invalid structured SPIR-V.
+- dxil-spirv/0007 (upstream 3aa601af "Get rid of the legacy traversal code.") — drops the legacy emitter traversal replaced by the new structurizer.
+- dxil-spirv/0008 (upstream b4a7b956 "Rewrite the block traversal for glslang emitter.") — block traversal for the SPIR-V emitter rewritten for the new structurizer.
+- dxil-spirv/0009 (upstream 4d58d1e9 "Leave undef phi as unwritten.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0010 (upstream bafb1a3a "Cleanups.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0011 (upstream 1cf1cc5a "Split up some duplicate nodes which only add extra frontier mess.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0012 (upstream 91ee62e2 "Go with VkMM as well.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0013 (upstream 504201f3 "Emit OpSource correctly for Unknown language.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0014 (upstream 5d6862e3 "Bump .so version from rebase.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0015 (upstream 54dbb2cb "Allow fuzzing Mesa outputs too.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0016 (upstream 3dfddcb9 "Do not allow testing experimental CFG path in release builds.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0017 (upstream 3ea9533a "Return reference from get_pred/get_succ.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0018 (upstream 6661fda4 "Fix some address folding bugs.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0019 (upstream 79b870bb "Fix bugs with UAddc.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0020 (upstream 4661f12c "Update DXBC references.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0021 (upstream bb7e3607 "Handle some more edge cases with ray query indexing.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0022 (upstream 8582d3d9 "dxil: Constant-fold IsHelperLane to false outside Fragment shaders.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0023 (upstream 22a07bc7 "Deal with the legacy TBuffer relic.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0024 (upstream 6d51bf46 "Infer maximum 64K CBV if DXC is broken.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0025 (upstream a1f8bc3c "Deal correctly with memory barriers in non-compute stages.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0026 (upstream 483b3f98 "Fix unhandled DEBUG_LOC instructions.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0027 (upstream 9baf79a7 "Bypass metadata ops in call instruction argument list.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0028 (upstream 21412a91 "Do not crash on GetDimensions == BDA.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0029 (upstream 9c0fc8c1 "dxil: Refuse external functions with no body instead of crashing.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0030 (upstream 459a9363 "Fix check for nonsensical bindings.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0031 (upstream 43de6fd4 "Handle the goofy SV_IsFrontFace output from geometry shader.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0032 (upstream 4e4c4be9 "Fix crash for partial access chains.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0033 (upstream a513aa09 "Rewrite VkMM auto av-vis strategy.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0034 (upstream feeb23b8 "Implement missing SM 6.6 float atomics on groupshared.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0035 (upstream 788f3e22 "Deal with SM 6.6 FP32 image atomics.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0036 (upstream e913ec84 "Add initial support for NVAPI LSS opcodes") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0037 (upstream 8c4477f6 "Support NVAPI sphere position and radius.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0038 (upstream 015bd2af "Support NVAPI candidate sphere position and radius.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0039 (upstream f4b740a3 "Support NVAPI committed sphere position and radius.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0040 (upstream 3a098172 "Support NVAPI sphere hit detection.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0041 (upstream f86e0d18 "Support NVAPI candidate sphere hit detection.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0042 (upstream ab546050 "Support NVAPI committed sphere hit detection.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0043 (upstream 6655ca77 "Support NVAPI candidate LSS hit parameters.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0044 (upstream ba536b03 "Support NVAPI committed LSS hit parameters.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0045 (upstream f6d85ecf "Support NVAPI candidate built-in primitive ray T.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0046 (upstream dc1bc3ce "Support NVAPI built-in primitive hit confirmation.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0047 (upstream 80320518 "Support NVAPI HitObject sphere and LSS hit detection.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0048 (upstream 42640700 "Support NVAPI HitObject sphere position and radius.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0049 (upstream 8d0a75ff "Support NVAPI HitObject LSS positions and radii.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0050 (upstream c717ccf2 "Deal with DispatchMesh + GEP.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0051 (upstream 85b9a2a9 "Force user semantics for some awkward builtins.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0052 (upstream cf991f1b "Deal with some edge cases in raw buffers + sparse feedback.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0053 (upstream 7db0de54 "Update DXBC sandbox references.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0054 (upstream 7544d049 "Don't use typed for sparse feedback in DXBC.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0055 (upstream 28402339 "Allow Alloca to be forwared into dispatchmesh.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0056 (upstream 7506dc18 "Roll dxbc-spirv dependency.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0057 (upstream 139467f5 "support thread pointer parameters in internal functions") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0058 (upstream 11b63ec9 "Fix constant-gep storage class propagation.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0059 (upstream f9efa077 "Fix validity for workgraph waterfall shader.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0060 (upstream c284ea99 "Fix some native LLVM build goofs.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0061 (upstream 3ffc3110 "Parse and validate noalias pointer arguments.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0062 (upstream 4a534351 "Update dxbc sandbox references.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0063 (upstream 31871f32 "Add test for noalias handling + non-inlined functions.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0064 (upstream fd92a550 "Handle precise for full FMA opcode.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0065 (upstream 114e664e "Always assume precise FMA.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0066 (upstream d8c9ba9c "Ignore cases that also branch to default block.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0067 (upstream 3b08c737 "Keep switch blocks around if it's easy to deal with.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0068 (upstream e406f7ff "Fix switch goof.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0069 (upstream d2f5f7a0 "Fix another case with degenerate switch blocks.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0070 (upstream d93c523c "Don't allow a switch that lives in different loop scopes.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0071 (upstream 41815bf7 "Fix false switch branches.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0072 (upstream e4769fdd "Always declare dynamically indexed CBV with maximum size.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0073 (upstream 73756cb2 "Update references.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0074 (upstream 510991e7 "Handle NvHitObjects in Phi ops.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0075 (upstream fa0c1132 "Don't throw in fuzzer.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0076 (upstream d17655d2 "Do not skip assigning undef to phi.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0077 (upstream cc4b2909 "Cache undef constants.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0078 (upstream 2d969a0d "Add helper to check if a variable is stored in a block.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0079 (upstream 1d41a99a "Clamp lifetimes for OpVariables used for SSA.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0080 (upstream 4a73ab4f "Explicitly mark helper blocks we create in structurizer.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0081 (upstream 961ef96f "Add mechanism to eliminate local variables.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0082 (upstream 19556fcd "Add method to query helper reachability.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0083 (upstream b9904ce9 "Consider incoming PHIs when eliminating a block") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0084 (upstream 9f175711 "Rethink how we do masked writes when resolving control flow.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0085 (upstream c0e45e88 "Add a pass to reinsert SSA PHI.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0086 (upstream 383ffb71 "Update references") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0087 (upstream a781dce9 "Only consider helpers when traversing to merged back-edge.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0088 (upstream 90c8918b "Add a shader quirk to force legacy memory model for coherent images.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0089 (upstream 10b689fc "Add support for NVAPI triangle object positions.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0090 (upstream 34f0ff84 "Sanitize types for dxbc udiv instruction.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0091 (upstream 5bb6460a "Rewrite the traversal to be recursive.") — structurizer traversal rework (prerequisite of the non-recursive rewrite).
+- dxil-spirv/0092 (upstream 3d98ce0b "Rewrite forward visit to a non-recursive algorithm.") — structurizer forward visit made non-recursive: no stack overflow on very deep CFGs (Wine threads have small stacks).
+- dxil-spirv/0093 (upstream 4fc48777 "Make the non-recursive algorithm a template.") — non-recursive traversal as template (used by the next two).
+- dxil-spirv/0094 (upstream 3007d9a8 "Re-recursify the multi-backedge rewrite.") — multi-back-edge rewrite kept recursive where bounded (part of the recursion series).
+- dxil-spirv/0095 (upstream e6cff0bb "Rewrite the backwards visit for non-recursive algorithm.") — backwards visit made non-recursive: no stack overflow on deep CFGs.
+- dxil-spirv/0096 (upstream e74ef38c "Rewrite the CFGNode allocation recursive algorithm.") — CFGNode allocation no longer recursive: no stack overflow on huge shaders.
+- dxil-spirv/0097 (upstream 7f5a7780 "Look up resource extended properties by tag.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0098 (upstream eb6cdd32 "Fix an expect-assume goof with code check.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0099 (upstream 92c0ad69 "Handle ICB addrspace from dxil2dxbc.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0100 (upstream 7c048638 "Cleanups from merge.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0101 (upstream 061225da "Use actual O(1) find for UnorderedSet/Map.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0102 (upstream cfa7fbd3 "Update DXBC sandbox references.") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0103 (upstream 80970d31 "Update references") — upstream tests, test tools or reference outputs only, no runtime code (kept so the fast-forward stays identical to upstream).
+- dxil-spirv/0104 (upstream 3bc8276d "Get rid of legacy structurizer.") — removes the legacy structurizer (the crashing insert_phi/LoopMergeTracer/dominator code) from the build.
+- dxil-spirv/0105 (upstream e2bb7725 "Refactor out the structurizer to different files.") — splits the new structurizer into cfg_structurizer_*.cpp (meson.build updated; needed by the later fixes).
+- dxil-spirv/0106 (upstream 694cc674 "Only run fixup passes after structurizer has run.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0107 (upstream 4b97a17e "Use unordered set for back_edge_candidates.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0108 (upstream bb25ba83 "Remove a meaningless namespace qualifier.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0109 (upstream df9732d9 "Duplicate flags as well when duplicating an operation.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0110 (upstream 79a7b683 "Fix weird formatting after refactor.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0111 (upstream 961ffc18 "Always setup idom_children.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0112 (upstream fc14ca26 "Fixup idom_children in retarget_succ.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0113 (upstream 38fe2c99 "Optimize CFGNode::dominates().") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0114 (upstream fab58cf2 "Add more explicit code when inline replacing idom.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0115 (upstream b540c8a2 "Cleanup recompute_dominance_frontier a bit.") — new-structurizer fix/cleanup from the same upstream series (correct structured CFG, no crash).
+- dxil-spirv/0116 (upstream 42537c68 "Do not read a missing composite meta entry in extractvalue.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- dxil-spirv/0117 (upstream 4096eb8d "Parse and emit insertvalue.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
+- turnip/0004 — refuse shaders using 64-bit floats (ir3 crashes) and shaders above TU_MAX_SHADER_INSTRS NIR instructions (default 100k; one 1 MB DXIL compute shader takes ~11 GB/34 s in ir3) instead of crashing/OOM.
+- dxil-spirv/* — submodule fast-forwarded to upstream master 4096eb8 (structurizer rewrite): 0 dxil-spirv crashes/hangs on the full store (was 1,039), valid structured SPIR-V; vkd3d-proton superproject commit 99d1a13.

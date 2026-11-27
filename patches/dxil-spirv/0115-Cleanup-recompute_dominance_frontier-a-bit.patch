@@ -1,0 +1,48 @@
+From b540c8a2484eecc7c2155994c806bbd8a8706f41 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 25 Nov 2026 14:39:08 +0100
+Subject: [PATCH 115/117] Cleanup recompute_dominance_frontier a bit.
+
+---
+ cfg_structurizer_traversal.cpp | 22 ++++------------------
+ 1 file changed, 4 insertions(+), 18 deletions(-)
+
+diff --git a/cfg_structurizer_traversal.cpp b/cfg_structurizer_traversal.cpp
+index 3698018e..3f01ec81 100644
+--- a/cfg_structurizer_traversal.cpp
++++ b/cfg_structurizer_traversal.cpp
+@@ -465,27 +465,13 @@ void CFGStructurizer::recompute_dominance_frontier(CFGNode *node)
+ {
+ 	for (auto *succ : node->succ)
+ 	{
+-		if (succ->immediate_dominator != node &&
+-		    std::find(node->dominance_frontier.begin(),
+-		              node->dominance_frontier.end(),
+-		              succ) == node->dominance_frontier.end())
+-		{
+-			node->dominance_frontier.push_back(succ);
+-		}
++		if (succ->immediate_dominator != node)
++			push_back_unique(node->dominance_frontier, succ);
+ 
+ 		if (auto *idom = node->immediate_dominator)
+-		{
+ 			for (auto *frontier_node : node->dominance_frontier)
+-			{
+-				if (!idom->dominates(frontier_node) &&
+-				    std::find(idom->dominance_frontier.begin(),
+-				              idom->dominance_frontier.end(),
+-				              frontier_node) == idom->dominance_frontier.end())
+-				{
+-					idom->dominance_frontier.push_back(frontier_node);
+-				}
+-			}
+-		}
++				if (!idom->dominates(frontier_node))
++					push_back_unique(idom->dominance_frontier, frontier_node);
+ 	}
+ }
+ 
+-- 
+2.43.0
+

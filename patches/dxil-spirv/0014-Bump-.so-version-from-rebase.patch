@@ -1,0 +1,39 @@
+From 5d6862e3b88285aee31a213ce78dad34aa764fba Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 26 Oct 2026 12:23:56 +0100
+Subject: [PATCH 014/117] Bump .so version from rebase.
+
+---
+ CMakeLists.txt | 2 +-
+ dxil_spirv_c.h | 2 +-
+ 2 files changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index c93d23d6..849f41ce 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -163,7 +163,7 @@ if (DXIL_SPIRV_CLI)
+ endif()
+ 
+ set(DXIL_SPV_VERSION_MAJOR 2)
+-set(DXIL_SPV_VERSION_MINOR 76)
++set(DXIL_SPV_VERSION_MINOR 77)
+ set(DXIL_SPV_VERSION_PATCH 0)
+ set(DXIL_SPV_VERSION ${DXIL_SPV_VERSION_MAJOR}.${DXIL_SPV_VERSION_MINOR}.${DXIL_SPV_VERSION_PATCH})
+ set_target_properties(dxil-spirv-c-shared PROPERTIES
+diff --git a/dxil_spirv_c.h b/dxil_spirv_c.h
+index 0f8df1cf..da93ba0f 100644
+--- a/dxil_spirv_c.h
++++ b/dxil_spirv_c.h
+@@ -34,7 +34,7 @@ extern "C" {
+ #endif
+ 
+ #define DXIL_SPV_API_VERSION_MAJOR 2
+-#define DXIL_SPV_API_VERSION_MINOR 76
++#define DXIL_SPV_API_VERSION_MINOR 77
+ #define DXIL_SPV_API_VERSION_PATCH 0
+ 
+ #define DXIL_SPV_DESCRIPTOR_QA_INTERFACE_VERSION 2
+-- 
+2.43.0
+

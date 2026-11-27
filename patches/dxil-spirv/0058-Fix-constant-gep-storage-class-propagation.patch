@@ -1,0 +1,449 @@
+From 11b63ec986a887b8729feea503c668bf6007eed4 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 11 Nov 2026 11:24:43 +0100
+Subject: [PATCH 058/117] Fix constant-gep storage class propagation.
+
+---
+ opcodes/opcodes_llvm_builtins.cpp             |  2 +
+ .../wave-size-dependent-loop-unroll.comp      | 98 +++++++++----------
+ .../llvm-builtin/constant-expression-gep.comp |  8 +-
+ .../stages/amplification-multi-workgroup.task | 72 ++++++++++++++
+ .../shaders/stages/amplification-simple.task  | 68 +++++++++++++
+ .../stages/amplification-multi-workgroup.task | 13 +++
+ shaders/stages/amplification-simple.task      | 11 +++
+ 7 files changed, 219 insertions(+), 53 deletions(-)
+ create mode 100644 reference/shaders/stages/amplification-multi-workgroup.task
+ create mode 100644 reference/shaders/stages/amplification-simple.task
+ create mode 100644 shaders/stages/amplification-multi-workgroup.task
+ create mode 100644 shaders/stages/amplification-simple.task
+
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index a8c44621..7c6e5dae 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -1569,6 +1569,8 @@ static spv::Id build_constant_getelementptr(Converter::Impl &impl, const llvm::C
+ 	for (uint32_t i = 2; i < num_operands; i++)
+ 		op->add_id(impl.get_id_for_value(cexpr->getOperand(i)));
+ 
++	impl.handle_to_storage_class[cexpr] = storage;
++
+ 	impl.add(op);
+ 	return op->id;
+ }
+diff --git a/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp b/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp
+index 63db00ae..b05506fa 100644
+--- a/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp
++++ b/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp
+@@ -182,9 +182,9 @@ OpDecorate %22 BuiltIn SubgroupSize
+ %34 = OpConstantNull %5
+ %39 = OpTypePointer Workgroup %10
+ %41 = OpConstant %10 0
+-%43 = OpConstant %5 1
+-%44 = OpConstant %10 1
+-%46 = OpConstant %5 2
++%42 = OpConstant %5 2
++%44 = OpConstant %5 1
++%45 = OpConstant %10 1
+ %47 = OpConstant %10 2
+ %49 = OpConstant %5 3
+ %50 = OpConstant %10 3
+@@ -265,40 +265,40 @@ OpSelectionMerge %197 None
+ OpBranchConditional %38 %196 %183
+ %183 = OpLabel
+ %40 = OpAccessChain %39 %13 %20
+-OpStore %40 %41 NonPrivatePointer
+-%42 = OpAccessChain %39 %13 %43
+-OpStore %42 %44 NonPrivatePointer
+-%45 = OpAccessChain %39 %13 %46
+-OpStore %45 %47 NonPrivatePointer
++OpStore %40 %41 MakePointerAvailable|NonPrivatePointer %42
++%43 = OpAccessChain %39 %13 %44
++OpStore %43 %45 MakePointerAvailable|NonPrivatePointer %42
++%46 = OpAccessChain %39 %13 %42
++OpStore %46 %47 MakePointerAvailable|NonPrivatePointer %42
+ %48 = OpAccessChain %39 %13 %49
+-OpStore %48 %50 NonPrivatePointer
+-%51 = OpUGreaterThan %32 %37 %43
++OpStore %48 %50 MakePointerAvailable|NonPrivatePointer %42
++%51 = OpUGreaterThan %32 %37 %44
+ %52 = OpAccessChain %39 %13 %53
+-OpStore %52 %54 NonPrivatePointer
++OpStore %52 %54 MakePointerAvailable|NonPrivatePointer %42
+ %55 = OpAccessChain %39 %13 %56
+-OpStore %55 %57 NonPrivatePointer
++OpStore %55 %57 MakePointerAvailable|NonPrivatePointer %42
+ %58 = OpAccessChain %39 %13 %59
+-OpStore %58 %60 NonPrivatePointer
++OpStore %58 %60 MakePointerAvailable|NonPrivatePointer %42
+ %61 = OpAccessChain %39 %13 %62
+-OpStore %61 %63 NonPrivatePointer
+-%64 = OpUGreaterThan %32 %37 %46
++OpStore %61 %63 MakePointerAvailable|NonPrivatePointer %42
++%64 = OpUGreaterThan %32 %37 %42
+ %65 = OpAccessChain %39 %13 %66
+-OpStore %65 %67 NonPrivatePointer
++OpStore %65 %67 MakePointerAvailable|NonPrivatePointer %42
+ %68 = OpAccessChain %39 %13 %69
+-OpStore %68 %70 NonPrivatePointer
++OpStore %68 %70 MakePointerAvailable|NonPrivatePointer %42
+ %71 = OpAccessChain %39 %13 %72
+-OpStore %71 %73 NonPrivatePointer
++OpStore %71 %73 MakePointerAvailable|NonPrivatePointer %42
+ %74 = OpAccessChain %39 %13 %75
+-OpStore %74 %76 NonPrivatePointer
++OpStore %74 %76 MakePointerAvailable|NonPrivatePointer %42
+ %77 = OpUGreaterThan %32 %37 %49
+ %78 = OpAccessChain %39 %13 %79
+-OpStore %78 %80 NonPrivatePointer
++OpStore %78 %80 MakePointerAvailable|NonPrivatePointer %42
+ %81 = OpAccessChain %39 %13 %82
+-OpStore %81 %83 NonPrivatePointer
++OpStore %81 %83 MakePointerAvailable|NonPrivatePointer %42
+ %84 = OpAccessChain %39 %13 %85
+-OpStore %84 %86 NonPrivatePointer
++OpStore %84 %86 MakePointerAvailable|NonPrivatePointer %42
+ %87 = OpAccessChain %39 %13 %88
+-OpStore %87 %89 NonPrivatePointer
++OpStore %87 %89 MakePointerAvailable|NonPrivatePointer %42
+ %90 = OpUGreaterThan %32 %37 %53
+ OpSelectionMerge %195 None
+ OpBranchConditional %90 %185 %184
+@@ -307,13 +307,13 @@ OpStore %181 %38
+ OpBranch %195
+ %185 = OpLabel
+ %91 = OpAccessChain %39 %13 %92
+-OpStore %91 %93 NonPrivatePointer
++OpStore %91 %93 MakePointerAvailable|NonPrivatePointer %42
+ %94 = OpAccessChain %39 %13 %95
+-OpStore %94 %96 NonPrivatePointer
++OpStore %94 %96 MakePointerAvailable|NonPrivatePointer %42
+ %97 = OpAccessChain %39 %13 %98
+-OpStore %97 %99 NonPrivatePointer
++OpStore %97 %99 MakePointerAvailable|NonPrivatePointer %42
+ %100 = OpAccessChain %39 %13 %101
+-OpStore %100 %102 NonPrivatePointer
++OpStore %100 %102 MakePointerAvailable|NonPrivatePointer %42
+ %103 = OpUGreaterThan %32 %37 %56
+ OpSelectionMerge %194 None
+ OpBranchConditional %103 %187 %186
+@@ -322,13 +322,13 @@ OpStore %181 %38
+ OpBranch %194
+ %187 = OpLabel
+ %104 = OpAccessChain %39 %13 %105
+-OpStore %104 %106 NonPrivatePointer
++OpStore %104 %106 MakePointerAvailable|NonPrivatePointer %42
+ %107 = OpAccessChain %39 %13 %108
+-OpStore %107 %109 NonPrivatePointer
++OpStore %107 %109 MakePointerAvailable|NonPrivatePointer %42
+ %110 = OpAccessChain %39 %13 %111
+-OpStore %110 %112 NonPrivatePointer
++OpStore %110 %112 MakePointerAvailable|NonPrivatePointer %42
+ %113 = OpAccessChain %39 %13 %114
+-OpStore %113 %115 NonPrivatePointer
++OpStore %113 %115 MakePointerAvailable|NonPrivatePointer %42
+ %116 = OpUGreaterThan %32 %37 %59
+ OpSelectionMerge %193 None
+ OpBranchConditional %116 %189 %188
+@@ -337,13 +337,13 @@ OpStore %181 %38
+ OpBranch %193
+ %189 = OpLabel
+ %117 = OpAccessChain %39 %13 %118
+-OpStore %117 %119 NonPrivatePointer
++OpStore %117 %119 MakePointerAvailable|NonPrivatePointer %42
+ %120 = OpAccessChain %39 %13 %121
+-OpStore %120 %122 NonPrivatePointer
++OpStore %120 %122 MakePointerAvailable|NonPrivatePointer %42
+ %123 = OpAccessChain %39 %13 %124
+-OpStore %123 %125 NonPrivatePointer
++OpStore %123 %125 MakePointerAvailable|NonPrivatePointer %42
+ %126 = OpAccessChain %39 %13 %127
+-OpStore %126 %128 NonPrivatePointer
++OpStore %126 %128 MakePointerAvailable|NonPrivatePointer %42
+ %129 = OpUGreaterThan %32 %37 %62
+ OpSelectionMerge %192 None
+ OpBranchConditional %129 %191 %190
+@@ -352,13 +352,13 @@ OpStore %181 %38
+ OpBranch %192
+ %191 = OpLabel
+ %130 = OpAccessChain %39 %13 %131
+-OpStore %130 %132 NonPrivatePointer
++OpStore %130 %132 MakePointerAvailable|NonPrivatePointer %42
+ %133 = OpAccessChain %39 %13 %134
+-OpStore %133 %135 NonPrivatePointer
++OpStore %133 %135 MakePointerAvailable|NonPrivatePointer %42
+ %136 = OpAccessChain %39 %13 %137
+-OpStore %136 %138 NonPrivatePointer
++OpStore %136 %138 MakePointerAvailable|NonPrivatePointer %42
+ %139 = OpAccessChain %39 %13 %140
+-OpStore %139 %141 NonPrivatePointer
++OpStore %139 %141 MakePointerAvailable|NonPrivatePointer %42
+ %142 = OpUGreaterThan %32 %37 %66
+ OpStore %181 %38
+ OpBranch %192
+@@ -375,7 +375,7 @@ OpStore %181 %144
+ OpBranch %197
+ %197 = OpLabel
+ %143 = OpLoad %32 %181
+-OpControlBarrier %46 %46 %145
++OpControlBarrier %42 %42 %145
+ OpSelectionMerge %203 None
+ OpBranchConditional %143 %203 %198
+ %198 = OpLabel
+@@ -386,19 +386,19 @@ OpBranch %199
+ %148 = OpIMul %5 %146 %53
+ %149 = OpIAdd %5 %20 %148
+ %150 = OpAccessChain %39 %13 %149
+-%151 = OpLoad %10 %150 MakePointerVisible|NonPrivatePointer %46
++%151 = OpLoad %10 %150 MakePointerVisible|NonPrivatePointer %42
+ %152 = OpIMul %5 %146 %53
+-%153 = OpIAdd %5 %43 %152
++%153 = OpIAdd %5 %44 %152
+ %154 = OpAccessChain %39 %13 %153
+-%155 = OpLoad %10 %154 MakePointerVisible|NonPrivatePointer %46
++%155 = OpLoad %10 %154 MakePointerVisible|NonPrivatePointer %42
+ %156 = OpIMul %5 %146 %53
+-%157 = OpIAdd %5 %46 %156
++%157 = OpIAdd %5 %42 %156
+ %158 = OpAccessChain %39 %13 %157
+-%159 = OpLoad %10 %158 MakePointerVisible|NonPrivatePointer %46
++%159 = OpLoad %10 %158 MakePointerVisible|NonPrivatePointer %42
+ %160 = OpIMul %5 %146 %53
+ %161 = OpIAdd %5 %49 %160
+ %162 = OpAccessChain %39 %13 %161
+-%163 = OpLoad %10 %162 MakePointerVisible|NonPrivatePointer %46
++%163 = OpLoad %10 %162 MakePointerVisible|NonPrivatePointer %42
+ %164 = OpIMul %5 %21 %53
+ %165 = OpBitcast %5 %151
+ %166 = OpBitcast %5 %155
+@@ -407,15 +407,15 @@ OpBranch %199
+ %170 = OpCompositeConstruct %169 %165 %165 %165 %165
+ OpImageWrite %14 %164 %170 NonPrivateTexel
+ %171 = OpCompositeConstruct %169 %166 %166 %166 %166
+-%172 = OpIAdd %5 %164 %43
++%172 = OpIAdd %5 %164 %44
+ OpImageWrite %14 %172 %171 NonPrivateTexel
+ %173 = OpCompositeConstruct %169 %167 %167 %167 %167
+-%174 = OpIAdd %5 %164 %46
++%174 = OpIAdd %5 %164 %42
+ OpImageWrite %14 %174 %173 NonPrivateTexel
+ %175 = OpCompositeConstruct %169 %168 %168 %168 %168
+ %176 = OpIAdd %5 %164 %49
+ OpImageWrite %14 %176 %175 NonPrivateTexel
+-%147 = OpIAdd %5 %146 %43
++%147 = OpIAdd %5 %146 %44
+ %177 = OpULessThan %32 %147 %37
+ OpLoopMerge %202 %201 None
+ OpBranch %200
+diff --git a/reference/shaders/llvm-builtin/constant-expression-gep.comp b/reference/shaders/llvm-builtin/constant-expression-gep.comp
+index ecfd217d..a960463b 100644
+--- a/reference/shaders/llvm-builtin/constant-expression-gep.comp
++++ b/reference/shaders/llvm-builtin/constant-expression-gep.comp
+@@ -80,13 +80,13 @@ OpBranch %53
+ %24 = OpAccessChain %17 %16 %25
+ %26 = OpLoad %5 %24
+ %28 = OpAccessChain %27 %12 %19
+-OpStore %28 %20 NonPrivatePointer
++OpStore %28 %20 MakePointerAvailable|NonPrivatePointer %25
+ %29 = OpAccessChain %27 %12 %22
+-OpStore %29 %23 NonPrivatePointer
++OpStore %29 %23 MakePointerAvailable|NonPrivatePointer %25
+ %30 = OpAccessChain %27 %12 %25
+-OpStore %30 %26 NonPrivatePointer
++OpStore %30 %26 MakePointerAvailable|NonPrivatePointer %25
+ %31 = OpAccessChain %27 %12 %32
+-OpStore %31 %33 NonPrivatePointer
++OpStore %31 %33 MakePointerAvailable|NonPrivatePointer %25
+ OpControlBarrier %25 %25 %34
+ %36 = OpAccessChain %27 %12 %32
+ %35 = OpAtomicIAdd %5 %36 %25 %19 %33
+diff --git a/reference/shaders/stages/amplification-multi-workgroup.task b/reference/shaders/stages/amplification-multi-workgroup.task
+new file mode 100644
+index 00000000..5226cc3d
+--- /dev/null
++++ b/reference/shaders/stages/amplification-multi-workgroup.task
+@@ -0,0 +1,72 @@
++#version 460
++#extension GL_EXT_mesh_shader : require
++#extension GL_EXT_samplerless_texture_functions : require
++layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
++
++struct _17
++{
++    uint _m0;
++};
++
++layout(set = 0, binding = 0) uniform usamplerBuffer _8;
++
++taskPayloadSharedEXT _17 _19;
++
++void main()
++{
++    _19._m0 = gl_WorkGroupID.x;
++    EmitMeshTasksEXT(texelFetch(_8, int(gl_WorkGroupID.x)).x, 1u, 1u);
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 27
++; Schema: 0
++OpCapability Shader
++OpCapability SampledBuffer
++OpCapability MeshShadingEXT
++OpCapability VulkanMemoryModel
++OpExtension "SPV_EXT_mesh_shader"
++OpMemoryModel Logical Vulkan
++OpEntryPoint TaskEXT %3 "main" %8 %12 %19
++OpExecutionMode %3 LocalSize 1 1 1
++OpName %3 "main"
++OpName %17 ""
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %12 BuiltIn WorkgroupId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeImage %5 Buffer 0 0 0 1 Unknown
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%10 = OpTypeVector %5 3
++%11 = OpTypePointer Input %10
++%12 = OpVariable %11 Input
++%13 = OpTypePointer Input %5
++%15 = OpConstant %5 0
++%17 = OpTypeStruct %5
++%18 = OpTypePointer TaskPayloadWorkgroupEXT %17
++%19 = OpVariable %18 TaskPayloadWorkgroupEXT
++%20 = OpTypePointer TaskPayloadWorkgroupEXT %5
++%22 = OpTypeVector %5 4
++%25 = OpConstant %5 1
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %26
++%26 = OpLabel
++%9 = OpLoad %6 %8
++%14 = OpAccessChain %13 %12 %15
++%16 = OpLoad %5 %14
++%21 = OpInBoundsAccessChain %20 %19 %15
++OpStore %21 %16
++%23 = OpImageFetch %22 %9 %16
++%24 = OpCompositeExtract %5 %23 0
++OpEmitMeshTasksEXT %24 %25 %25 %19
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/amplification-simple.task b/reference/shaders/stages/amplification-simple.task
+new file mode 100644
+index 00000000..98a5d41e
+--- /dev/null
++++ b/reference/shaders/stages/amplification-simple.task
+@@ -0,0 +1,68 @@
++#version 460
++#extension GL_EXT_mesh_shader : require
++layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
++
++struct _9
++{
++    float _m0[4];
++};
++
++taskPayloadSharedEXT _9 _11;
++
++void main()
++{
++    _11._m0[0u] = 0.0;
++    _11._m0[1u] = 1.0;
++    _11._m0[2u] = 0.0;
++    _11._m0[3u] = 1.0;
++    EmitMeshTasksEXT(1u, 1u, 1u);
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 24
++; Schema: 0
++OpCapability Shader
++OpCapability MeshShadingEXT
++OpCapability VulkanMemoryModel
++OpExtension "SPV_EXT_mesh_shader"
++OpMemoryModel Logical Vulkan
++OpEntryPoint TaskEXT %3 "main" %11
++OpExecutionMode %3 LocalSize 1 1 1
++OpName %3 "main"
++OpName %9 ""
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpConstant %5 4
++%7 = OpTypeFloat 32
++%8 = OpTypeArray %7 %6
++%9 = OpTypeStruct %8
++%10 = OpTypePointer TaskPayloadWorkgroupEXT %9
++%11 = OpVariable %10 TaskPayloadWorkgroupEXT
++%12 = OpTypePointer TaskPayloadWorkgroupEXT %7
++%14 = OpConstant %5 0
++%15 = OpConstant %7 0
++%17 = OpConstant %5 1
++%18 = OpConstant %7 1
++%20 = OpConstant %5 2
++%22 = OpConstant %5 3
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %23
++%23 = OpLabel
++%13 = OpInBoundsAccessChain %12 %11 %14 %14
++OpStore %13 %15
++%16 = OpInBoundsAccessChain %12 %11 %14 %17
++OpStore %16 %18
++%19 = OpInBoundsAccessChain %12 %11 %14 %20
++OpStore %19 %15
++%21 = OpInBoundsAccessChain %12 %11 %14 %22
++OpStore %21 %18
++OpEmitMeshTasksEXT %17 %17 %17 %11
++OpFunctionEnd
++#endif
+diff --git a/shaders/stages/amplification-multi-workgroup.task b/shaders/stages/amplification-multi-workgroup.task
+new file mode 100644
+index 00000000..6b9ca108
+--- /dev/null
++++ b/shaders/stages/amplification-multi-workgroup.task
+@@ -0,0 +1,13 @@
++StructuredBuffer<uint> srv : register(t0);
++
++struct Payload
++{
++    uint as_gid;
++};
++
++[numthreads(1,1,1)]
++void main(in uint3 gid : SV_GroupID)
++{
++    Payload payload = { gid.x };
++    DispatchMesh(srv[gid.x], 1, 1, payload);
++}
+diff --git a/shaders/stages/amplification-simple.task b/shaders/stages/amplification-simple.task
+new file mode 100644
+index 00000000..7885c34e
+--- /dev/null
++++ b/shaders/stages/amplification-simple.task
+@@ -0,0 +1,11 @@
++struct Payload
++{
++    float4 color;
++};
++
++[numthreads(1,1,1)]
++void main()
++{
++    Payload payload = { float4(0.0f, 1.0f, 0.0f, 1.0f) };
++    DispatchMesh(1, 1, 1, payload);
++}
+-- 
+2.43.0
+

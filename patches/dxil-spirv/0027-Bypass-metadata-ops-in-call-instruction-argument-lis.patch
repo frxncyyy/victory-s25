@@ -1,0 +1,30 @@
+From 9baf79a7ec72886cff867c3b2b8c7b23d38050d9 Mon Sep 17 00:00:00 2001
+From: Vic Lee <llyzs.vic@gmail.com>
+Date: Sun, 1 Nov 2026 14:21:16 +0800
+Subject: [PATCH 027/117] Bypass metadata ops in call instruction argument
+ list.
+
+---
+ bc/module.cpp | 6 +++++-
+ 1 file changed, 5 insertions(+), 1 deletion(-)
+
+diff --git a/bc/module.cpp b/bc/module.cpp
+index ed34b36a..f8eee613 100644
+--- a/bc/module.cpp
++++ b/bc/module.cpp
+@@ -1379,7 +1379,11 @@ bool ModuleParseContext::parse_record(const BlockOrRecord &entry)
+ 
+ 		for (unsigned i = 0; i < num_params; i++)
+ 		{
+-			auto *arg = get_value(entry.ops[index + i], function_type->getParamType(i));
++			auto *expected_type = function_type->getParamType(i);
++			if (expected_type && expected_type->getTypeID() == Type::TypeID::MetadataTyID)
++				continue;
++
++			auto *arg = get_value(entry.ops[index + i], expected_type);
+ 			if (!arg)
+ 				return false;
+ 			params.push_back(arg);
+-- 
+2.43.0
+

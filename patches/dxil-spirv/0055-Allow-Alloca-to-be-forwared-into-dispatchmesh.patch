@@ -1,0 +1,55 @@
+From 2840233909e17a6e8aee0e9f0fe0b3d66112ed9d Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 9 Nov 2026 15:23:33 +0100
+Subject: [PATCH 055/117] Allow Alloca to be forwared into dispatchmesh.
+
+Apparently DXC has been broken in the past and some old GravityMark
+shaders hit it.
+---
+ opcodes/dxil/dxil_mesh.cpp        | 7 +++++--
+ opcodes/opcodes_dxil_builtins.cpp | 3 ++-
+ 2 files changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/opcodes/dxil/dxil_mesh.cpp b/opcodes/dxil/dxil_mesh.cpp
+index 700eb1ee..4cee04cc 100644
+--- a/opcodes/dxil/dxil_mesh.cpp
++++ b/opcodes/dxil/dxil_mesh.cpp
+@@ -344,7 +344,7 @@ bool emit_dispatch_mesh_instruction(Converter::Impl &impl, const llvm::CallInst
+ 
+ 	auto *payload = instruction->getOperand(4);
+ 
+-	if (llvm::isa<llvm::GlobalVariable>(payload))
++	if (llvm::isa<llvm::GlobalVariable>(payload) || llvm::isa<llvm::AllocaInst>(payload))
+ 	{
+ 		// Direct forwarding.
+ 		op->add_id(impl.get_id_for_value(payload));
+@@ -379,7 +379,10 @@ bool emit_dispatch_mesh_instruction(Converter::Impl &impl, const llvm::CallInst
+ 		masked_copy->add_id(var_id);
+ 		masked_copy->add_id(impl.get_id_for_value(payload));
+ 
+-		if (impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan)
++		bool is_group_shared =
++			DXIL::AddressSpace(payload->getType()->getAddressSpace()) == DXIL::AddressSpace::GroupShared;
++
++		if (is_group_shared && impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan)
+ 		{
+ 			masked_copy->add_literal(0);
+ 			add_vkmm_access_qualifiers(impl, masked_copy, { true, true, spv::ScopeWorkgroup });
+diff --git a/opcodes/opcodes_dxil_builtins.cpp b/opcodes/opcodes_dxil_builtins.cpp
+index f375ea67..94f5d3f0 100644
+--- a/opcodes/opcodes_dxil_builtins.cpp
++++ b/opcodes/opcodes_dxil_builtins.cpp
+@@ -1422,8 +1422,9 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
+ 	{
+ 		// It's allowed for Dispatch to take a pointer into groupshared somehow.
+ 		// We have no way to deal with that other than copying it separately.
++		// GravityMark hits a weird illegal case where alloca is used as argument to mesh dispatch.
+ 		auto *payload = instruction->getOperand(4);
+-		if (llvm::isa<llvm::GlobalVariable>(payload))
++		if (llvm::isa<llvm::GlobalVariable>(payload) || llvm::isa<llvm::AllocaInst>(payload))
+ 			impl.handle_to_storage_class[payload] = spv::StorageClassTaskPayloadWorkgroupEXT;
+ 		break;
+ 	}
+-- 
+2.43.0
+

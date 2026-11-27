@@ -1,0 +1,25 @@
+From bb25ba83d69dd327750070ff3e0081ebc4809fd7 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 25 Nov 2026 12:55:44 +0100
+Subject: [PATCH 108/117] Remove a meaningless namespace qualifier.
+
+---
+ dxil_spirv_c.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/dxil_spirv_c.cpp b/dxil_spirv_c.cpp
+index 1382ada9..5ab6f4dc 100644
+--- a/dxil_spirv_c.cpp
++++ b/dxil_spirv_c.cpp
+@@ -851,7 +851,7 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
+ 			LOGE("Leaf function is nullptr!\n");
+ 			return DXIL_SPV_ERROR_GENERIC;
+ 		}
+-		dxil_spv::CFGStructurizer structurizer(leaf.entry, *entry_point.node_pool, module);
++		CFGStructurizer structurizer(leaf.entry, *entry_point.node_pool, module);
+ 		module.set_entry_build_point(leaf.func);
+ 
+ 		if (leaf.is_structured)
+-- 
+2.43.0
+

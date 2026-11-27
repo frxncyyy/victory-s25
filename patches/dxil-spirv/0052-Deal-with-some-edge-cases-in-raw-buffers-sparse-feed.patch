@@ -1,0 +1,2852 @@
+From cf991f1bf75db065e7531ed46d394918ee99b616 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 9 Nov 2026 14:29:15 +0100
+Subject: [PATCH 052/117] Deal with some edge cases in raw buffers + sparse
+ feedback.
+
+D3D requires this to work, but it doesn't seem to work as well in
+practice as we'd expect.
+
+- Root descriptor + sparse: AMD crashes in driver.
+- Structured buffer + sparse: NV driver seems to return wrong result for
+  sparse feedback
+
+Workaround by forcing texel buffer descriptors when possible.
+If non 32-bit storage is used, fallback to undef path.
+Root descriptors always hit undef paths as D3D spec suggests.
+---
+ dxil_converter.cpp                            |  53 ++++
+ opcodes/converter_impl.hpp                    |  19 ++
+ opcodes/dxil/dxil_buffer.cpp                  |  20 +-
+ opcodes/opcodes_dxil_builtins.cpp             |   6 +
+ opcodes/opcodes_llvm_builtins.cpp             |  13 +-
+ .../raw-sparse-feedback-16bit.ssbo.comp       | 284 +++++++++++++++++
+ .../raw-sparse-feedback-16bit.ssbo.sm69.comp  | 294 +++++++++++++++++
+ .../workarounds/raw-sparse-feedback.comp      | 258 +++++++++++++++
+ .../raw-sparse-feedback.root-descriptor.comp  | 295 +++++++++++++++++
+ ...-sparse-feedback.root-descriptor.sm69.comp | 299 ++++++++++++++++++
+ .../workarounds/raw-sparse-feedback.sm69.comp | 280 ++++++++++++++++
+ .../workarounds/raw-sparse-feedback.ssbo.comp | 258 +++++++++++++++
+ .../raw-sparse-feedback.ssbo.sm69.comp        | 280 ++++++++++++++++
+ .../raw-sparse-feedback-16bit.ssbo.comp       |  29 ++
+ .../raw-sparse-feedback-16bit.ssbo.sm69.comp  |  29 ++
+ shaders/workarounds/raw-sparse-feedback.comp  |  29 ++
+ .../raw-sparse-feedback.root-descriptor.comp  |  29 ++
+ ...-sparse-feedback.root-descriptor.sm69.comp |  29 ++
+ .../workarounds/raw-sparse-feedback.sm69.comp |  29 ++
+ .../workarounds/raw-sparse-feedback.ssbo.comp |  29 ++
+ .../raw-sparse-feedback.ssbo.sm69.comp        |  29 ++
+ 21 files changed, 2581 insertions(+), 10 deletions(-)
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback.comp
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.comp
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback.sm69.comp
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback.ssbo.comp
+ create mode 100644 reference/shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback.root-descriptor.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback.sm69.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback.ssbo.comp
+ create mode 100644 shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp
+
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index a166d605..b3a01a89 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -1352,6 +1352,36 @@ bool Converter::Impl::emit_srvs(const llvm::MDNode *srvs, const llvm::MDNode *re
+ 		auto &access_meta = srv_access_tracking[index];
+ 		bool force_scalar_alignment = vulkan_binding.buffer_binding.force_scalar_alignment;
+ 
++		// Vulkan does not support this as-is.
++		// Need to either fallback to the texel buffer alias (for heap descriptor),
++		// or hallucinate. Root descriptors don't support sparse feedback.
++		bool raw_sparse_feedback_fallback =
++				(resource_kind == DXIL::ResourceKind::RawBuffer ||
++				 resource_kind == DXIL::ResourceKind::StructuredBuffer) &&
++				vulkan_binding.buffer_binding.descriptor_type == VulkanDescriptorType::SSBO &&
++				access_meta.prefers_texel_buffer_alias();
++
++		if (raw_sparse_feedback_fallback)
++		{
++			// Try to find a sibling and use the sibling texel buffer instead.
++			// It would be possible in theory to use dual descriptors, but the amount of work
++			// to plumb that through is prohibitively annoying.
++			// No known content actually uses raw buffers + feedback, since we have failed that call for 6+ years.
++			// NVIDIA d3d12 drivers also don't seem to deal with it correctly, so we can probably
++			// justify being a little loose with it.
++			// 16-bit and 64-bit load-store would break if it were combined with feedback,
++			// but that's even less likely to come up in practice ...
++			auto d3d_texel_binding = d3d_binding;
++			d3d_texel_binding.kind = DXIL::ResourceKind::TypedBuffer;
++			d3d_texel_binding.alignment = 0;
++			VulkanSRVBinding vulkan_texel_binding = {};
++			if (need_resource_remapping && resource_mapping_iface &&
++			    resource_mapping_iface->remap_srv(d3d_texel_binding, vulkan_texel_binding))
++			{
++				vulkan_binding = vulkan_texel_binding;
++			}
++		}
++
+ 		AliasedAccess aliased_access;
+ 		if (!analyze_aliased_access(access_meta,
+ 		                            need_resource_remapping ?
+@@ -1952,6 +1982,29 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
+ 			}
+ 		}
+ 
++		// Vulkan does not support this as-is.
++		// Need to either fallback to the texel buffer alias (for heap descriptor),
++		// or hallucinate. Root descriptors don't support sparse feedback.
++		bool raw_sparse_feedback_fallback =
++				!has_counter &&
++				(resource_kind == DXIL::ResourceKind::RawBuffer ||
++				 resource_kind == DXIL::ResourceKind::StructuredBuffer) &&
++				vulkan_binding.buffer_binding.descriptor_type == VulkanDescriptorType::SSBO &&
++				access_meta.prefers_texel_buffer_alias();
++
++		if (raw_sparse_feedback_fallback)
++		{
++			auto d3d_texel_binding = d3d_binding;
++			d3d_texel_binding.binding.kind = DXIL::ResourceKind::TypedBuffer;
++			d3d_texel_binding.binding.alignment = 0;
++			VulkanUAVBinding vulkan_texel_binding = {};
++			if (need_resource_remapping && resource_mapping_iface &&
++				resource_mapping_iface->remap_uav(d3d_texel_binding, vulkan_texel_binding))
++			{
++				vulkan_binding = vulkan_texel_binding;
++			}
++		}
++
+ 		bool force_scalar_alignment = vulkan_binding.buffer_binding.force_scalar_alignment;
+ 
+ 		AliasedAccess aliased_access;
+diff --git a/opcodes/converter_impl.hpp b/opcodes/converter_impl.hpp
+index ba5e1093..7e6be2dd 100644
+--- a/opcodes/converter_impl.hpp
++++ b/opcodes/converter_impl.hpp
+@@ -188,6 +188,7 @@ struct AccessTracking
+ 	bool has_nvapi_atomic_float = false;
+ 	bool has_counter = false;
+ 	bool dynamically_indexed_cbv = false;
++	bool has_buffer_sparse_feedback = false;
+ 
+ 	enum { MaxVecSize = 32 };
+ 
+@@ -203,6 +204,22 @@ struct AccessTracking
+ 		return (raw_access_buffer_declarations_vecsize[int(type)][int(width)] & 1u << (vecsize - 1)) != 0;
+ 	}
+ 
++	bool uses_raw_width(RawWidth width) const
++	{
++		for (auto &per_type : raw_access_buffer_declarations_vecsize)
++			if (per_type[unsigned(width)])
++				return true;
++		return false;
++	}
++
++	bool prefers_texel_buffer_alias() const
++	{
++		return has_buffer_sparse_feedback &&
++		       !uses_raw_width(RawWidth::B8) &&
++		       !uses_raw_width(RawWidth::B16) &&
++		       !uses_raw_width(RawWidth::B64);
++	}
++
+ private:
+ 	// Store a bitmask that would allow us to emit vectorized aliases for all vector sizes up to 32.
+ 	// Anything beyond that gets silly.
+@@ -347,6 +364,8 @@ struct Converter::Impl
+ 		unsigned access_mask = 0;
+ 		// Effectively findMSB(access_mask) + 1
+ 		unsigned components = 0;
++		// For sparse feedback on root descriptors or SSBOs (when fallback is not available).
++		unsigned access_mask_is_undef = 0;
+ 		// If true, the composite was loaded as a vector, i.e. typed buffer or texture read.
+ 		bool forced_composite = true;
+ 	};
+diff --git a/opcodes/dxil/dxil_buffer.cpp b/opcodes/dxil/dxil_buffer.cpp
+index 258c6d8d..f695b367 100644
+--- a/opcodes/dxil/dxil_buffer.cpp
++++ b/opcodes/dxil/dxil_buffer.cpp
+@@ -794,8 +794,15 @@ static bool emit_physical_buffer_load_instruction(Converter::Impl &impl, const l
+ 
+ 	impl.rewrite_value(instruction, loaded_id);
+ 
++	// Sparse feedback for root descriptors is always undefined.
++	auto &access_meta = impl.llvm_composite_meta[instruction];
++	if (is_vector)
++		access_meta.access_mask_is_undef = 0x2;
++	else
++		access_meta.access_mask_is_undef = 0x10;
++
+ 	if (vecsize == 1 || is_vector)
+-		impl.llvm_composite_meta[instruction].forced_composite = false;
++		access_meta.forced_composite = false;
+ 
+ 	return true;
+ }
+@@ -1029,12 +1036,6 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
+ 
+ 	if (meta.storage == spv::StorageClassPhysicalStorageBuffer)
+ 	{
+-		if (sparse)
+-		{
+-			LOGE("Cannot use BDA and sparse feedback. >:(\n");
+-			return false;
+-		}
+-
+ 		// We don't know more about alignment in SM 5.1 BufferStore.
+ 		// We know the type must be 32-bit however ...
+ 		// Might be possible to do some fancy analysis to deduce a better alignment.
+@@ -1103,8 +1104,9 @@ bool emit_buffer_load_instruction(Converter::Impl &impl, const llvm::CallInst *i
+ 
+ 		if (ssbo && sparse)
+ 		{
+-			LOGE("Cannot use SSBOs and sparse feedback. >:(\n");
+-			return false;
++			LOGW("Cannot use SSBOs and sparse feedback. >:( Fallback back to dummy code.\n");
++			sparse = false;
++			access_meta.access_mask_is_undef = is_vector ? 0x2 : 0x10;
+ 		}
+ 
+ 		if (ssbo)
+diff --git a/opcodes/opcodes_dxil_builtins.cpp b/opcodes/opcodes_dxil_builtins.cpp
+index 247628de..f375ea67 100644
+--- a/opcodes/opcodes_dxil_builtins.cpp
++++ b/opcodes/opcodes_dxil_builtins.cpp
+@@ -880,11 +880,13 @@ static void analyze_dxil_buffer_load(Converter::Impl &impl, const llvm::CallInst
+ 			if (composite_itr != impl.llvm_composite_meta.end())
+ 				access_mask = composite_itr->second.access_mask & 0xfu;
+ 
++			bool sparse_feedback;
+ 			unsigned vecsize;
+ 
+ 			if (opcode == DXIL::Op::RawBufferVectorLoad)
+ 			{
+ 				vecsize = get_composite_element_count(instruction->getType());
++				sparse_feedback = (composite_itr->second.access_mask & 2) != 0;
+ 			}
+ 			else
+ 			{
+@@ -896,8 +898,12 @@ static void analyze_dxil_buffer_load(Converter::Impl &impl, const llvm::CallInst
+ 					return;
+ 
+ 				vecsize = access_mask_to_vecsize(access_mask);
++				sparse_feedback = (composite_itr->second.access_mask & 0x10) != 0;
+ 			}
+ 
++			if (sparse_feedback)
++				tracking->has_buffer_sparse_feedback = true;
++
+ 			if (meta.kind == DXIL::ResourceKind::RawBuffer)
+ 			{
+ 				update_raw_access_tracking_for_byte_address(impl, *tracking,
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index 47a25e35..6e1a1300 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -2223,8 +2223,19 @@ bool emit_extract_value_instruction(Converter::Impl &impl, const llvm::ExtractVa
+ 
+ 	auto itr = impl.llvm_composite_meta.find(instruction->getAggregateOperand());
+ 
++	// If we read a sparse code that doesn't exist. Rewrite it as poison.
+ 	if (itr != impl.llvm_composite_meta.end() &&
+-	    itr->second.components == 1 &&
++		((1u << instruction->getIndices()[0]) & itr->second.access_mask_is_undef) != 0)
++	{
++		impl.rewrite_value(instruction, impl.builder().createUndefinedConstant(
++			                   impl.get_type_id(instruction->getType())));
++		return true;
++	}
++
++	uint32_t effective_access_mask = itr->second.access_mask & ~itr->second.access_mask_is_undef;
++
++	if (itr != impl.llvm_composite_meta.end() &&
++	    (effective_access_mask == 0x1 || itr->second.components == 1) &&
+ 	    !itr->second.forced_composite)
+ 	{
+ 		// Forward the ID. The composite was originally emitted as a scalar.
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp b/reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp
+new file mode 100644
+index 00000000..b27f77bd
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp
+@@ -0,0 +1,284 @@
++#version 460
++#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
++#extension GL_EXT_shader_16bit_storage : require
++#extension GL_ARB_sparse_texture2 : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++uint _55;
++uint _69;
++uint _77;
++uint _86;
++
++layout(set = 0, binding = 0, std430) restrict readonly buffer SSBO
++{
++    uint16_t _m0[];
++} _10;
++
++layout(set = 0, binding = 0, std430) restrict readonly buffer _13_15
++{
++    u16vec2 _m0[];
++} _15;
++
++layout(set = 0, binding = 0, std430) buffer _17_19
++{
++    uint16_t _m0[];
++} _19;
++
++layout(set = 0, binding = 0, std430) buffer _21_23
++{
++    u16vec2 _m0[];
++} _23;
++
++layout(set = 0, binding = 0, std430) buffer _25_27
++{
++    uint _m0[];
++} _27;
++
++layout(set = 0, binding = 0, std430) buffer _30_32
++{
++    uvec2 _m0[];
++} _32;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uint _62 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint16_t _76 = _19._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 2u)];
++    uint _81 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    u16vec2 _83 = _23._m0[_81];
++    uint _95 = gl_GlobalInvocationID.x * 40u;
++    _27._m0[ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)] = uint(_10._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 2u)]);
++    uint _105 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
++    _27._m0[_105] = uint(_15._m0[_62].x);
++    _27._m0[_105 + 1u] = uint(_15._m0[_62].y);
++    _27._m0[ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)] = uint(_76);
++    _32._m0[ByteAddressMask((gl_GlobalInvocationID.x * 5u) + 2u, 8u)] = uvec2(uint(_83.x), uint(_83.y));
++    uint _130 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
++    _27._m0[_130] = uint(sparseTexelsResidentARB(int(_55)));
++    _27._m0[_130 + 1u] = uint(sparseTexelsResidentARB(int(_69)));
++    _27._m0[_130 + 2u] = uint(sparseTexelsResidentARB(int(_77)));
++    _27._m0[_130 + 3u] = uint(sparseTexelsResidentARB(int(_86)));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 139
++; Schema: 0
++OpCapability Shader
++OpCapability Int16
++OpCapability SparseResidency
++OpCapability StorageBuffer16BitAccess
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %10 %15 %19 %23 %27 %32 %35
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %8 "SSBO"
++OpName %13 "SSBO"
++OpName %17 "SSBO"
++OpName %21 "SSBO"
++OpName %25 "SSBO"
++OpName %30 "SSBO"
++OpName %46 "ByteAddressMask"
++OpName %44 "index"
++OpName %45 "stride"
++OpDecorate %7 ArrayStride 2
++OpMemberDecorate %8 0 Offset 0
++OpDecorate %8 Block
++OpDecorate %12 ArrayStride 4
++OpMemberDecorate %13 0 Offset 0
++OpDecorate %13 Block
++OpDecorate %10 DescriptorSet 0
++OpDecorate %10 Binding 0
++OpDecorate %10 NonWritable
++OpDecorate %10 Restrict
++OpDecorate %15 DescriptorSet 0
++OpDecorate %15 Binding 0
++OpDecorate %15 NonWritable
++OpDecorate %15 Restrict
++OpDecorate %16 ArrayStride 2
++OpMemberDecorate %17 0 Offset 0
++OpDecorate %17 Block
++OpDecorate %20 ArrayStride 4
++OpMemberDecorate %21 0 Offset 0
++OpDecorate %21 Block
++OpDecorate %24 ArrayStride 4
++OpMemberDecorate %25 0 Offset 0
++OpDecorate %25 Block
++OpDecorate %29 ArrayStride 8
++OpMemberDecorate %30 0 Offset 0
++OpDecorate %30 Block
++OpDecorate %19 DescriptorSet 0
++OpDecorate %19 Binding 0
++OpDecorate %19 Aliased
++OpDecorate %23 DescriptorSet 0
++OpDecorate %23 Binding 0
++OpDecorate %23 Aliased
++OpDecorate %27 DescriptorSet 0
++OpDecorate %27 Binding 0
++OpDecorate %27 Aliased
++OpDecorate %32 DescriptorSet 0
++OpDecorate %32 Binding 0
++OpDecorate %32 Aliased
++OpDecorate %35 BuiltIn GlobalInvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeInt 16 0
++%7 = OpTypeRuntimeArray %6
++%8 = OpTypeStruct %7
++%9 = OpTypePointer StorageBuffer %8
++%10 = OpVariable %9 StorageBuffer
++%11 = OpTypeVector %6 2
++%12 = OpTypeRuntimeArray %11
++%13 = OpTypeStruct %12
++%14 = OpTypePointer StorageBuffer %13
++%15 = OpVariable %14 StorageBuffer
++%16 = OpTypeRuntimeArray %6
++%17 = OpTypeStruct %16
++%18 = OpTypePointer StorageBuffer %17
++%19 = OpVariable %18 StorageBuffer
++%20 = OpTypeRuntimeArray %11
++%21 = OpTypeStruct %20
++%22 = OpTypePointer StorageBuffer %21
++%23 = OpVariable %22 StorageBuffer
++%24 = OpTypeRuntimeArray %5
++%25 = OpTypeStruct %24
++%26 = OpTypePointer StorageBuffer %25
++%27 = OpVariable %26 StorageBuffer
++%28 = OpTypeVector %5 2
++%29 = OpTypeRuntimeArray %28
++%30 = OpTypeStruct %29
++%31 = OpTypePointer StorageBuffer %30
++%32 = OpVariable %31 StorageBuffer
++%33 = OpTypeVector %5 3
++%34 = OpTypePointer Input %33
++%35 = OpVariable %34 Input
++%36 = OpTypePointer Input %5
++%38 = OpConstant %5 0
++%41 = OpConstant %5 2
++%43 = OpTypeFunction %5 %5 %5
++%49 = OpConstant %5 4294967295
++%52 = OpTypePointer StorageBuffer %6
++%55 = OpUndef %5
++%56 = OpTypeBool
++%60 = OpConstant %5 3
++%63 = OpConstant %5 4
++%64 = OpTypePointer StorageBuffer %11
++%69 = OpUndef %5
++%77 = OpUndef %5
++%86 = OpUndef %5
++%90 = OpConstant %5 1
++%96 = OpConstant %5 40
++%98 = OpConstant %5 10
++%100 = OpTypePointer StorageBuffer %5
++%110 = OpConstant %5 12
++%116 = OpConstant %5 16
++%118 = OpConstant %5 5
++%121 = OpConstant %5 8
++%123 = OpTypePointer StorageBuffer %28
++%126 = OpConstant %5 24
++%129 = OpConstant %5 6
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %138
++%138 = OpLabel
++%37 = OpAccessChain %36 %35 %38
++%39 = OpLoad %5 %37
++%40 = OpShiftLeftLogical %5 %39 %41
++%42 = OpIMul %5 %39 %41
++%51 = OpFunctionCall %5 %46 %42 %41
++%53 = OpAccessChain %52 %10 %38 %51
++%54 = OpLoad %6 %53
++%57 = OpImageSparseTexelsResident %56 %55
++%58 = OpUConvert %5 %54
++%59 = OpShiftLeftLogical %5 %39 %60
++%61 = OpIMul %5 %39 %41
++%62 = OpFunctionCall %5 %46 %61 %63
++%65 = OpAccessChain %64 %15 %38 %62
++%66 = OpLoad %11 %65
++%67 = OpCompositeExtract %6 %66 0
++%68 = OpCompositeExtract %6 %66 1
++%70 = OpImageSparseTexelsResident %56 %69
++%71 = OpUConvert %5 %67
++%72 = OpUConvert %5 %68
++%73 = OpIMul %5 %39 %41
++%74 = OpFunctionCall %5 %46 %73 %41
++%75 = OpAccessChain %52 %19 %38 %74
++%76 = OpLoad %6 %75 NonPrivatePointer
++%78 = OpImageSparseTexelsResident %56 %77
++%79 = OpUConvert %5 %76
++%80 = OpIMul %5 %39 %41
++%81 = OpFunctionCall %5 %46 %80 %63
++%82 = OpAccessChain %64 %23 %38 %81
++%83 = OpLoad %11 %82 NonPrivatePointer
++%84 = OpCompositeExtract %6 %83 0
++%85 = OpCompositeExtract %6 %83 1
++%87 = OpImageSparseTexelsResident %56 %86
++%88 = OpUConvert %5 %84
++%89 = OpUConvert %5 %85
++%91 = OpSelect %5 %57 %90 %38
++%92 = OpSelect %5 %70 %90 %38
++%93 = OpSelect %5 %78 %90 %38
++%94 = OpSelect %5 %87 %90 %38
++%95 = OpIMul %5 %39 %96
++%97 = OpIMul %5 %39 %98
++%99 = OpFunctionCall %5 %46 %97 %63
++%101 = OpAccessChain %100 %27 %38 %99
++OpStore %101 %58 NonPrivatePointer
++%102 = OpBitwiseOr %5 %95 %63
++%103 = OpIMul %5 %39 %98
++%104 = OpIAdd %5 %103 %90
++%105 = OpFunctionCall %5 %46 %104 %63
++%106 = OpAccessChain %100 %27 %38 %105
++OpStore %106 %71 NonPrivatePointer
++%108 = OpIAdd %5 %105 %90
++%107 = OpAccessChain %100 %27 %38 %108
++OpStore %107 %72 NonPrivatePointer
++%109 = OpIAdd %5 %95 %110
++%111 = OpIMul %5 %39 %98
++%112 = OpIAdd %5 %111 %60
++%113 = OpFunctionCall %5 %46 %112 %63
++%114 = OpAccessChain %100 %27 %38 %113
++OpStore %114 %79 NonPrivatePointer
++%115 = OpIAdd %5 %95 %116
++%117 = OpIMul %5 %39 %118
++%119 = OpIAdd %5 %117 %41
++%120 = OpFunctionCall %5 %46 %119 %121
++%122 = OpCompositeConstruct %28 %88 %89
++%124 = OpAccessChain %123 %32 %38 %120
++OpStore %124 %122 NonPrivatePointer
++%125 = OpIAdd %5 %95 %126
++%127 = OpIMul %5 %39 %98
++%128 = OpIAdd %5 %127 %129
++%130 = OpFunctionCall %5 %46 %128 %63
++%131 = OpAccessChain %100 %27 %38 %130
++OpStore %131 %91 NonPrivatePointer
++%133 = OpIAdd %5 %130 %90
++%132 = OpAccessChain %100 %27 %38 %133
++OpStore %132 %92 NonPrivatePointer
++%135 = OpIAdd %5 %130 %41
++%134 = OpAccessChain %100 %27 %38 %135
++OpStore %134 %93 NonPrivatePointer
++%137 = OpIAdd %5 %130 %60
++%136 = OpAccessChain %100 %27 %38 %137
++OpStore %136 %94 NonPrivatePointer
++OpReturn
++OpFunctionEnd
++%46 = OpFunction %5 None %43
++%44 = OpFunctionParameter %5
++%45 = OpFunctionParameter %5
++%47 = OpLabel
++%48 = OpUDiv %5 %49 %45
++%50 = OpBitwiseAnd %5 %44 %48
++OpReturnValue %50
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp b/reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp
+new file mode 100644
+index 00000000..fce8df03
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp
+@@ -0,0 +1,294 @@
++#version 460
++#extension GL_EXT_shader_explicit_arithmetic_types_int16 : require
++#extension GL_EXT_shader_16bit_storage : require
++#extension GL_ARB_sparse_texture2 : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++uint _55;
++uint _67;
++uint _74;
++uint _81;
++uvec4 _88;
++
++layout(set = 0, binding = 0, std430) restrict readonly buffer SSBO
++{
++    uint16_t _m0[];
++} _10;
++
++layout(set = 0, binding = 0, std430) restrict readonly buffer _13_15
++{
++    u16vec2 _m0[];
++} _15;
++
++layout(set = 0, binding = 0, std430) buffer _17_19
++{
++    uint16_t _m0[];
++} _19;
++
++layout(set = 0, binding = 0, std430) buffer _21_23
++{
++    u16vec2 _m0[];
++} _23;
++
++layout(set = 0, binding = 0, std430) buffer _25_27
++{
++    uint _m0[];
++} _27;
++
++layout(set = 0, binding = 0, std430) buffer _30_32
++{
++    uvec2 _m0[];
++} _32;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uvec2 _69 = uvec2(_15._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u)]);
++    uint16_t _73 = _19._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 2u)];
++    u16vec2 _80 = _23._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u)];
++    uvec4 _87;
++    _87.x = uint(sparseTexelsResidentARB(int(_55)));
++    _87.y = uint(sparseTexelsResidentARB(int(_67)));
++    _87.z = uint(sparseTexelsResidentARB(int(_74)));
++    _87.w = uint(sparseTexelsResidentARB(int(_81)));
++    uint _95 = gl_GlobalInvocationID.x * 40u;
++    _27._m0[ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)] = uint(_10._m0[ByteAddressMask(gl_GlobalInvocationID.x * 2u, 2u)]);
++    uint _105 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
++    _27._m0[_105] = _69.x;
++    _27._m0[_105 + 1u] = _69.y;
++    _27._m0[ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)] = uint(_73);
++    _32._m0[ByteAddressMask((gl_GlobalInvocationID.x * 5u) + 2u, 8u)] = uvec2(_80);
++    uint _131 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
++    _27._m0[_131] = _87.x;
++    _27._m0[_131 + 1u] = _87.y;
++    _27._m0[_131 + 2u] = _87.z;
++    _27._m0[_131 + 3u] = _87.w;
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 144
++; Schema: 0
++OpCapability Shader
++OpCapability Int16
++OpCapability SparseResidency
++OpCapability StorageBuffer16BitAccess
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %10 %15 %19 %23 %27 %32 %35
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %8 "SSBO"
++OpName %13 "SSBO"
++OpName %17 "SSBO"
++OpName %21 "SSBO"
++OpName %25 "SSBO"
++OpName %30 "SSBO"
++OpName %46 "ByteAddressMask"
++OpName %44 "index"
++OpName %45 "stride"
++OpDecorate %7 ArrayStride 2
++OpMemberDecorate %8 0 Offset 0
++OpDecorate %8 Block
++OpDecorate %12 ArrayStride 4
++OpMemberDecorate %13 0 Offset 0
++OpDecorate %13 Block
++OpDecorate %10 DescriptorSet 0
++OpDecorate %10 Binding 0
++OpDecorate %10 NonWritable
++OpDecorate %10 Restrict
++OpDecorate %15 DescriptorSet 0
++OpDecorate %15 Binding 0
++OpDecorate %15 NonWritable
++OpDecorate %15 Restrict
++OpDecorate %16 ArrayStride 2
++OpMemberDecorate %17 0 Offset 0
++OpDecorate %17 Block
++OpDecorate %20 ArrayStride 4
++OpMemberDecorate %21 0 Offset 0
++OpDecorate %21 Block
++OpDecorate %24 ArrayStride 4
++OpMemberDecorate %25 0 Offset 0
++OpDecorate %25 Block
++OpDecorate %29 ArrayStride 8
++OpMemberDecorate %30 0 Offset 0
++OpDecorate %30 Block
++OpDecorate %19 DescriptorSet 0
++OpDecorate %19 Binding 0
++OpDecorate %19 Aliased
++OpDecorate %23 DescriptorSet 0
++OpDecorate %23 Binding 0
++OpDecorate %23 Aliased
++OpDecorate %27 DescriptorSet 0
++OpDecorate %27 Binding 0
++OpDecorate %27 Aliased
++OpDecorate %32 DescriptorSet 0
++OpDecorate %32 Binding 0
++OpDecorate %32 Aliased
++OpDecorate %35 BuiltIn GlobalInvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeInt 16 0
++%7 = OpTypeRuntimeArray %6
++%8 = OpTypeStruct %7
++%9 = OpTypePointer StorageBuffer %8
++%10 = OpVariable %9 StorageBuffer
++%11 = OpTypeVector %6 2
++%12 = OpTypeRuntimeArray %11
++%13 = OpTypeStruct %12
++%14 = OpTypePointer StorageBuffer %13
++%15 = OpVariable %14 StorageBuffer
++%16 = OpTypeRuntimeArray %6
++%17 = OpTypeStruct %16
++%18 = OpTypePointer StorageBuffer %17
++%19 = OpVariable %18 StorageBuffer
++%20 = OpTypeRuntimeArray %11
++%21 = OpTypeStruct %20
++%22 = OpTypePointer StorageBuffer %21
++%23 = OpVariable %22 StorageBuffer
++%24 = OpTypeRuntimeArray %5
++%25 = OpTypeStruct %24
++%26 = OpTypePointer StorageBuffer %25
++%27 = OpVariable %26 StorageBuffer
++%28 = OpTypeVector %5 2
++%29 = OpTypeRuntimeArray %28
++%30 = OpTypeStruct %29
++%31 = OpTypePointer StorageBuffer %30
++%32 = OpVariable %31 StorageBuffer
++%33 = OpTypeVector %5 3
++%34 = OpTypePointer Input %33
++%35 = OpVariable %34 Input
++%36 = OpTypePointer Input %5
++%38 = OpConstant %5 0
++%41 = OpConstant %5 2
++%43 = OpTypeFunction %5 %5 %5
++%49 = OpConstant %5 4294967295
++%52 = OpTypePointer StorageBuffer %6
++%55 = OpUndef %5
++%56 = OpTypeBool
++%60 = OpConstant %5 3
++%63 = OpConstant %5 4
++%64 = OpTypePointer StorageBuffer %11
++%67 = OpUndef %5
++%74 = OpUndef %5
++%81 = OpUndef %5
++%84 = OpConstant %5 1
++%86 = OpTypeVector %5 4
++%96 = OpConstant %5 40
++%98 = OpConstant %5 10
++%100 = OpTypePointer StorageBuffer %5
++%112 = OpConstant %5 12
++%118 = OpConstant %5 16
++%120 = OpConstant %5 5
++%123 = OpConstant %5 8
++%124 = OpTypePointer StorageBuffer %28
++%127 = OpConstant %5 24
++%130 = OpConstant %5 6
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%88 = OpUndef %86
++OpBranch %143
++%143 = OpLabel
++%37 = OpAccessChain %36 %35 %38
++%39 = OpLoad %5 %37
++%40 = OpShiftLeftLogical %5 %39 %41
++%42 = OpIMul %5 %39 %41
++%51 = OpFunctionCall %5 %46 %42 %41
++%53 = OpAccessChain %52 %10 %38 %51
++%54 = OpLoad %6 %53
++%57 = OpImageSparseTexelsResident %56 %55
++%58 = OpUConvert %5 %54
++%59 = OpShiftLeftLogical %5 %39 %60
++%61 = OpIMul %5 %39 %41
++%62 = OpFunctionCall %5 %46 %61 %63
++%65 = OpAccessChain %64 %15 %38 %62
++%66 = OpLoad %11 %65
++%68 = OpImageSparseTexelsResident %56 %67
++%69 = OpUConvert %28 %66
++%70 = OpIMul %5 %39 %41
++%71 = OpFunctionCall %5 %46 %70 %41
++%72 = OpAccessChain %52 %19 %38 %71
++%73 = OpLoad %6 %72 NonPrivatePointer
++%75 = OpImageSparseTexelsResident %56 %74
++%76 = OpUConvert %5 %73
++%77 = OpIMul %5 %39 %41
++%78 = OpFunctionCall %5 %46 %77 %63
++%79 = OpAccessChain %64 %23 %38 %78
++%80 = OpLoad %11 %79 NonPrivatePointer
++%82 = OpImageSparseTexelsResident %56 %81
++%83 = OpUConvert %28 %80
++%85 = OpSelect %5 %57 %84 %38
++%87 = OpCompositeInsert %86 %85 %88 0
++%89 = OpSelect %5 %68 %84 %38
++%90 = OpCompositeInsert %86 %89 %87 1
++%91 = OpSelect %5 %75 %84 %38
++%92 = OpCompositeInsert %86 %91 %90 2
++%93 = OpSelect %5 %82 %84 %38
++%94 = OpCompositeInsert %86 %93 %92 3
++%95 = OpIMul %5 %39 %96
++%97 = OpIMul %5 %39 %98
++%99 = OpFunctionCall %5 %46 %97 %63
++%101 = OpAccessChain %100 %27 %38 %99
++OpStore %101 %58 NonPrivatePointer
++%102 = OpBitwiseOr %5 %95 %63
++%103 = OpIMul %5 %39 %98
++%104 = OpIAdd %5 %103 %84
++%105 = OpFunctionCall %5 %46 %104 %63
++%106 = OpCompositeExtract %5 %69 0
++%107 = OpCompositeExtract %5 %69 1
++%108 = OpAccessChain %100 %27 %38 %105
++OpStore %108 %106 NonPrivatePointer
++%110 = OpIAdd %5 %105 %84
++%109 = OpAccessChain %100 %27 %38 %110
++OpStore %109 %107 NonPrivatePointer
++%111 = OpIAdd %5 %95 %112
++%113 = OpIMul %5 %39 %98
++%114 = OpIAdd %5 %113 %60
++%115 = OpFunctionCall %5 %46 %114 %63
++%116 = OpAccessChain %100 %27 %38 %115
++OpStore %116 %76 NonPrivatePointer
++%117 = OpIAdd %5 %95 %118
++%119 = OpIMul %5 %39 %120
++%121 = OpIAdd %5 %119 %41
++%122 = OpFunctionCall %5 %46 %121 %123
++%125 = OpAccessChain %124 %32 %38 %122
++OpStore %125 %83 NonPrivatePointer
++%126 = OpIAdd %5 %95 %127
++%128 = OpIMul %5 %39 %98
++%129 = OpIAdd %5 %128 %130
++%131 = OpFunctionCall %5 %46 %129 %63
++%132 = OpCompositeExtract %5 %94 0
++%133 = OpCompositeExtract %5 %94 1
++%134 = OpCompositeExtract %5 %94 2
++%135 = OpCompositeExtract %5 %94 3
++%136 = OpAccessChain %100 %27 %38 %131
++OpStore %136 %132 NonPrivatePointer
++%138 = OpIAdd %5 %131 %84
++%137 = OpAccessChain %100 %27 %38 %138
++OpStore %137 %133 NonPrivatePointer
++%140 = OpIAdd %5 %131 %41
++%139 = OpAccessChain %100 %27 %38 %140
++OpStore %139 %134 NonPrivatePointer
++%142 = OpIAdd %5 %131 %60
++%141 = OpAccessChain %100 %27 %38 %142
++OpStore %141 %135 NonPrivatePointer
++OpReturn
++OpFunctionEnd
++%46 = OpFunction %5 None %43
++%44 = OpFunctionParameter %5
++%45 = OpFunctionParameter %5
++%47 = OpLabel
++%48 = OpUDiv %5 %49 %45
++%50 = OpBitwiseAnd %5 %44 %48
++OpReturnValue %50
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback.comp b/reference/shaders/workarounds/raw-sparse-feedback.comp
+new file mode 100644
+index 00000000..dd35e063
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback.comp
+@@ -0,0 +1,258 @@
++#version 460
++#extension GL_ARB_sparse_texture2 : require
++#extension GL_EXT_samplerless_texture_functions : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++struct SparseTexel
++{
++    uint _m0;
++    uvec4 _m1;
++};
++
++struct _38
++{
++    uint _m0;
++    uint _m1;
++    uint _m2;
++    uint _m3;
++    uint _m4;
++};
++
++uint _40;
++uint _41;
++uint _42;
++uint _59;
++uint _60;
++uint _70;
++uint _71;
++uint _72;
++uint _85;
++uint _86;
++
++layout(set = 0, binding = 0) uniform usamplerBuffer _8;
++layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _11;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uint _136;
++    uvec4 _137;
++    _136 = sparseTexelFetchARB(_8, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _137);
++    SparseTexel _35 = SparseTexel(_136, _137);
++    _38 _39 = _38(_35._m1.x, _40, _41, _42, _35._m0);
++    uint _50 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _138;
++    uvec4 _139;
++    _138 = sparseTexelFetchARB(_8, int(_50), _139);
++    SparseTexel _51 = SparseTexel(_138, _139);
++    _38 _58 = _38(_51._m1.x, texelFetch(_8, int(_50 + 1u)).x, _59, _60, _51._m0);
++    uint _140;
++    uvec4 _141;
++    _140 = sparseImageLoadARB(_11, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _141);
++    SparseTexel _66 = SparseTexel(_140, _141);
++    _38 _69 = _38(_66._m1.x, _70, _71, _72, _66._m0);
++    uint _77 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _142;
++    uvec4 _143;
++    _142 = sparseImageLoadARB(_11, int(_77), _143);
++    SparseTexel _78 = SparseTexel(_142, _143);
++    uvec4 _81 = imageLoad(_11, int(_77 + 1u));
++    _38 _84 = _38(_78._m1.x, _81.x, _85, _86, _78._m0);
++    uint _95 = gl_GlobalInvocationID.x * 40u;
++    imageStore(_11, int(ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)), uvec4(_39._m0));
++    uint _104 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
++    imageStore(_11, int(_104), uvec4(_58._m0));
++    imageStore(_11, int(_104 + 1u), uvec4(_58._m1));
++    imageStore(_11, int(ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)), uvec4(_69._m0));
++    uint _118 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 4u, 4u);
++    imageStore(_11, int(_118), uvec4(_84._m0));
++    imageStore(_11, int(_118 + 1u), uvec4(_84._m1));
++    uint _127 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
++    imageStore(_11, int(_127), uvec4(uint(sparseTexelsResidentARB(int(_39._m4)))));
++    imageStore(_11, int(_127 + 1u), uvec4(uint(sparseTexelsResidentARB(int(_58._m4)))));
++    imageStore(_11, int(_127 + 2u), uvec4(uint(sparseTexelsResidentARB(int(_69._m4)))));
++    imageStore(_11, int(_127 + 3u), uvec4(uint(sparseTexelsResidentARB(int(_84._m4)))));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 136
++; Schema: 0
++OpCapability Shader
++OpCapability SparseResidency
++OpCapability SampledBuffer
++OpCapability ImageBuffer
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %8 %11 %16
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %26 "ByteAddressMask"
++OpName %24 "index"
++OpName %25 "stride"
++OpName %34 "SparseTexel"
++OpName %38 ""
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %11 DescriptorSet 0
++OpDecorate %11 Binding 0
++OpDecorate %16 BuiltIn GlobalInvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeImage %5 Buffer 0 0 0 1 Unknown
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%9 = OpTypeImage %5 Buffer 0 0 0 2 R32ui
++%10 = OpTypePointer UniformConstant %9
++%11 = OpVariable %10 UniformConstant
++%14 = OpTypeVector %5 3
++%15 = OpTypePointer Input %14
++%16 = OpVariable %15 Input
++%17 = OpTypePointer Input %5
++%19 = OpConstant %5 0
++%22 = OpConstant %5 2
++%23 = OpTypeFunction %5 %5 %5
++%29 = OpConstant %5 4294967295
++%32 = OpConstant %5 4
++%33 = OpTypeVector %5 4
++%34 = OpTypeStruct %5 %33
++%38 = OpTypeStruct %5 %5 %5 %5 %5
++%45 = OpTypeBool
++%48 = OpConstant %5 3
++%56 = OpConstant %5 1
++%96 = OpConstant %5 40
++%98 = OpConstant %5 10
++%109 = OpConstant %5 12
++%115 = OpConstant %5 16
++%123 = OpConstant %5 24
++%126 = OpConstant %5 6
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%40 = OpUndef %5
++%41 = OpUndef %5
++%42 = OpUndef %5
++%59 = OpUndef %5
++%60 = OpUndef %5
++%70 = OpUndef %5
++%71 = OpUndef %5
++%72 = OpUndef %5
++%85 = OpUndef %5
++%86 = OpUndef %5
++OpBranch %135
++%135 = OpLabel
++%12 = OpLoad %9 %11
++%13 = OpLoad %6 %8
++%18 = OpAccessChain %17 %16 %19
++%20 = OpLoad %5 %18
++%21 = OpShiftLeftLogical %5 %20 %22
++%31 = OpFunctionCall %5 %26 %20 %32
++%35 = OpImageSparseFetch %34 %13 %31
++%36 = OpCompositeExtract %5 %35 0
++%37 = OpCompositeExtract %5 %35 1 0
++%39 = OpCompositeConstruct %38 %37 %40 %41 %42 %36
++%43 = OpCompositeExtract %5 %39 0
++%44 = OpCompositeExtract %5 %39 4
++%46 = OpImageSparseTexelsResident %45 %44
++%47 = OpShiftLeftLogical %5 %20 %48
++%49 = OpIMul %5 %20 %22
++%50 = OpFunctionCall %5 %26 %49 %32
++%51 = OpImageSparseFetch %34 %13 %50
++%52 = OpCompositeExtract %5 %51 0
++%53 = OpCompositeExtract %5 %51 1 0
++%55 = OpIAdd %5 %50 %56
++%54 = OpImageFetch %33 %13 %55
++%57 = OpCompositeExtract %5 %54 0
++%58 = OpCompositeConstruct %38 %53 %57 %59 %60 %52
++%61 = OpCompositeExtract %5 %58 0
++%62 = OpCompositeExtract %5 %58 1
++%63 = OpCompositeExtract %5 %58 4
++%64 = OpImageSparseTexelsResident %45 %63
++%65 = OpFunctionCall %5 %26 %20 %32
++%66 = OpImageSparseRead %34 %12 %65 NonPrivateTexel
++%67 = OpCompositeExtract %5 %66 0
++%68 = OpCompositeExtract %5 %66 1 0
++%69 = OpCompositeConstruct %38 %68 %70 %71 %72 %67
++%73 = OpCompositeExtract %5 %69 0
++%74 = OpCompositeExtract %5 %69 4
++%75 = OpImageSparseTexelsResident %45 %74
++%76 = OpIMul %5 %20 %22
++%77 = OpFunctionCall %5 %26 %76 %32
++%78 = OpImageSparseRead %34 %12 %77 NonPrivateTexel
++%79 = OpCompositeExtract %5 %78 0
++%80 = OpCompositeExtract %5 %78 1 0
++%82 = OpIAdd %5 %77 %56
++%81 = OpImageRead %33 %12 %82 NonPrivateTexel
++%83 = OpCompositeExtract %5 %81 0
++%84 = OpCompositeConstruct %38 %80 %83 %85 %86 %79
++%87 = OpCompositeExtract %5 %84 0
++%88 = OpCompositeExtract %5 %84 1
++%89 = OpCompositeExtract %5 %84 4
++%90 = OpImageSparseTexelsResident %45 %89
++%91 = OpSelect %5 %46 %56 %19
++%92 = OpSelect %5 %64 %56 %19
++%93 = OpSelect %5 %75 %56 %19
++%94 = OpSelect %5 %90 %56 %19
++%95 = OpIMul %5 %20 %96
++%97 = OpIMul %5 %20 %98
++%99 = OpFunctionCall %5 %26 %97 %32
++%100 = OpCompositeConstruct %33 %43 %43 %43 %43
++OpImageWrite %12 %99 %100 NonPrivateTexel
++%101 = OpBitwiseOr %5 %95 %32
++%102 = OpIMul %5 %20 %98
++%103 = OpIAdd %5 %102 %56
++%104 = OpFunctionCall %5 %26 %103 %32
++%105 = OpCompositeConstruct %33 %61 %61 %61 %61
++OpImageWrite %12 %104 %105 NonPrivateTexel
++%106 = OpCompositeConstruct %33 %62 %62 %62 %62
++%107 = OpIAdd %5 %104 %56
++OpImageWrite %12 %107 %106 NonPrivateTexel
++%108 = OpIAdd %5 %95 %109
++%110 = OpIMul %5 %20 %98
++%111 = OpIAdd %5 %110 %48
++%112 = OpFunctionCall %5 %26 %111 %32
++%113 = OpCompositeConstruct %33 %73 %73 %73 %73
++OpImageWrite %12 %112 %113 NonPrivateTexel
++%114 = OpIAdd %5 %95 %115
++%116 = OpIMul %5 %20 %98
++%117 = OpIAdd %5 %116 %32
++%118 = OpFunctionCall %5 %26 %117 %32
++%119 = OpCompositeConstruct %33 %87 %87 %87 %87
++OpImageWrite %12 %118 %119 NonPrivateTexel
++%120 = OpCompositeConstruct %33 %88 %88 %88 %88
++%121 = OpIAdd %5 %118 %56
++OpImageWrite %12 %121 %120 NonPrivateTexel
++%122 = OpIAdd %5 %95 %123
++%124 = OpIMul %5 %20 %98
++%125 = OpIAdd %5 %124 %126
++%127 = OpFunctionCall %5 %26 %125 %32
++%128 = OpCompositeConstruct %33 %91 %91 %91 %91
++OpImageWrite %12 %127 %128 NonPrivateTexel
++%129 = OpCompositeConstruct %33 %92 %92 %92 %92
++%130 = OpIAdd %5 %127 %56
++OpImageWrite %12 %130 %129 NonPrivateTexel
++%131 = OpCompositeConstruct %33 %93 %93 %93 %93
++%132 = OpIAdd %5 %127 %22
++OpImageWrite %12 %132 %131 NonPrivateTexel
++%133 = OpCompositeConstruct %33 %94 %94 %94 %94
++%134 = OpIAdd %5 %127 %48
++OpImageWrite %12 %134 %133 NonPrivateTexel
++OpReturn
++OpFunctionEnd
++%26 = OpFunction %5 None %23
++%24 = OpFunctionParameter %5
++%25 = OpFunctionParameter %5
++%27 = OpLabel
++%28 = OpUDiv %5 %29 %25
++%30 = OpBitwiseAnd %5 %24 %28
++OpReturnValue %30
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.comp b/reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.comp
+new file mode 100644
+index 00000000..27f28020
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.comp
+@@ -0,0 +1,295 @@
++#version 460
++#extension GL_EXT_buffer_reference2 : require
++#extension GL_EXT_buffer_reference_uvec2 : require
++#extension GL_ARB_sparse_texture2 : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++layout(buffer_reference) buffer PhysicalPointerUintNonWriteArray;
++layout(buffer_reference) buffer PhysicalPointerUint2NonWriteArray;
++layout(buffer_reference) buffer PhysicalPointerUintArray;
++layout(buffer_reference) buffer PhysicalPointerUint2Array;
++layout(buffer_reference) buffer PhysicalPointerUint2;
++layout(buffer_reference) buffer PhysicalPointerUint4;
++
++uint _42;
++uint _58;
++uint _67;
++uint _78;
++
++struct AddCarry
++{
++    uint _m0;
++    uint _m1;
++};
++
++uint _91;
++
++layout(buffer_reference, buffer_reference_align = 4, std430) readonly buffer PhysicalPointerUintNonWriteArray
++{
++    uint value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) readonly buffer PhysicalPointerUint2NonWriteArray
++{
++    uvec2 value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUintArray
++{
++    uint value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUint2Array
++{
++    uvec2 value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUint2
++{
++    uvec2 value;
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUint4
++{
++    uvec4 value;
++};
++
++layout(push_constant, std430) uniform RootConstants
++{
++    uvec2 _m0;
++    uvec2 _m1;
++    uvec2 _m2;
++    uvec2 _m3;
++} registers;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uint _41 = PhysicalPointerUintNonWriteArray(registers._m1).value[ByteAddressMask(gl_GlobalInvocationID.x, 4u)];
++    uvec2 _55 = PhysicalPointerUint2NonWriteArray(registers._m1).value[ByteAddressMask(gl_GlobalInvocationID.x, 8u)];
++    uint _66 = PhysicalPointerUintArray(registers._m2).value[ByteAddressMask(gl_GlobalInvocationID.x, 4u)];
++    uvec2 _75 = PhysicalPointerUint2Array(registers._m2).value[ByteAddressMask(gl_GlobalInvocationID.x, 8u)];
++    uint _84 = gl_GlobalInvocationID.x * 40u;
++    PhysicalPointerUintArray(registers._m2).value[ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)] = _41;
++    AddCarry _98;
++    _98._m0 = uaddCarry(registers._m2.x, _84 | 4u, _98._m1);
++    PhysicalPointerUint2(uvec2(_98._m0, registers._m2.y + _98._m1)).value = uvec2(_55);
++    PhysicalPointerUintArray(registers._m2).value[ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)] = _66;
++    PhysicalPointerUint2Array(registers._m2).value[ByteAddressMask((gl_GlobalInvocationID.x * 5u) + 2u, 8u)] = uvec2(_75);
++    AddCarry _129;
++    _129._m0 = uaddCarry(registers._m2.x, _84 + 24u, _129._m1);
++    PhysicalPointerUint4(uvec2(_129._m0, registers._m2.y + _129._m1)).value = uvec4(uint(sparseTexelsResidentARB(int(_42))), uint(sparseTexelsResidentARB(int(_58))), uint(sparseTexelsResidentARB(int(_67))), uint(sparseTexelsResidentARB(int(_78))));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 139
++; Schema: 0
++OpCapability Shader
++OpCapability SparseResidency
++OpCapability VulkanMemoryModel
++OpCapability PhysicalStorageBufferAddresses
++OpExtension "SPV_KHR_physical_storage_buffer"
++OpMemoryModel PhysicalStorageBuffer64 Vulkan
++OpEntryPoint GLCompute %3 "main" %9 %19
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %7 "RootConstants"
++OpName %9 "registers"
++OpName %28 "ByteAddressMask"
++OpName %26 "index"
++OpName %27 "stride"
++OpName %36 "PhysicalPointerUintNonWriteArray"
++OpMemberName %36 0 "value"
++OpName %50 "PhysicalPointerUint2NonWriteArray"
++OpMemberName %50 0 "value"
++OpName %62 "PhysicalPointerUintArray"
++OpMemberName %62 0 "value"
++OpName %71 "PhysicalPointerUint2Array"
++OpMemberName %71 0 "value"
++OpName %93 "PhysicalPointerUint2"
++OpMemberName %93 0 "value"
++OpName %97 "AddCarry"
++OpName %125 "PhysicalPointerUint4"
++OpMemberName %125 0 "value"
++OpDecorate %7 Block
++OpMemberDecorate %7 0 Offset 0
++OpMemberDecorate %7 1 Offset 8
++OpMemberDecorate %7 2 Offset 16
++OpMemberDecorate %7 3 Offset 24
++OpDecorate %19 BuiltIn GlobalInvocationId
++OpDecorate %35 ArrayStride 4
++OpMemberDecorate %36 0 Offset 0
++OpDecorate %36 Block
++OpMemberDecorate %36 0 NonWritable
++OpDecorate %49 ArrayStride 8
++OpMemberDecorate %50 0 Offset 0
++OpDecorate %50 Block
++OpMemberDecorate %50 0 NonWritable
++OpDecorate %61 ArrayStride 4
++OpMemberDecorate %62 0 Offset 0
++OpDecorate %62 Block
++OpDecorate %70 ArrayStride 8
++OpMemberDecorate %71 0 Offset 0
++OpDecorate %71 Block
++OpMemberDecorate %93 0 Offset 0
++OpDecorate %93 Block
++OpMemberDecorate %125 0 Offset 0
++OpDecorate %125 Block
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeVector %5 2
++%7 = OpTypeStruct %6 %6 %6 %6
++%8 = OpTypePointer PushConstant %7
++%9 = OpVariable %8 PushConstant
++%10 = OpTypePointer PushConstant %6
++%12 = OpConstant %5 2
++%15 = OpConstant %5 1
++%17 = OpTypeVector %5 3
++%18 = OpTypePointer Input %17
++%19 = OpVariable %18 Input
++%20 = OpTypePointer Input %5
++%22 = OpConstant %5 0
++%25 = OpTypeFunction %5 %5 %5
++%31 = OpConstant %5 4294967295
++%34 = OpConstant %5 4
++%35 = OpTypeRuntimeArray %5
++%36 = OpTypeStruct %35
++%37 = OpTypePointer PhysicalStorageBuffer %36
++%39 = OpTypePointer PhysicalStorageBuffer %5
++%42 = OpUndef %5
++%43 = OpTypeBool
++%46 = OpConstant %5 3
++%48 = OpConstant %5 8
++%49 = OpTypeRuntimeArray %6
++%50 = OpTypeStruct %49
++%51 = OpTypePointer PhysicalStorageBuffer %50
++%53 = OpTypePointer PhysicalStorageBuffer %6
++%58 = OpUndef %5
++%61 = OpTypeRuntimeArray %5
++%62 = OpTypeStruct %61
++%63 = OpTypePointer PhysicalStorageBuffer %62
++%67 = OpUndef %5
++%70 = OpTypeRuntimeArray %6
++%71 = OpTypeStruct %70
++%72 = OpTypePointer PhysicalStorageBuffer %71
++%78 = OpUndef %5
++%85 = OpConstant %5 40
++%87 = OpConstant %5 10
++%93 = OpTypeStruct %6
++%94 = OpTypePointer PhysicalStorageBuffer %93
++%97 = OpTypeStruct %5 %5
++%107 = OpConstant %5 12
++%114 = OpConstant %5 16
++%116 = OpConstant %5 5
++%123 = OpConstant %5 24
++%124 = OpTypeVector %5 4
++%125 = OpTypeStruct %124
++%126 = OpTypePointer PhysicalStorageBuffer %125
++%135 = OpTypePointer PhysicalStorageBuffer %124
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%91 = OpUndef %5
++OpBranch %138
++%138 = OpLabel
++%11 = OpAccessChain %10 %9 %12
++%13 = OpLoad %6 %11
++%14 = OpAccessChain %10 %9 %15
++%16 = OpLoad %6 %14
++%21 = OpAccessChain %20 %19 %22
++%23 = OpLoad %5 %21
++%24 = OpShiftLeftLogical %5 %23 %12
++%33 = OpFunctionCall %5 %28 %23 %34
++%38 = OpBitcast %37 %16
++%40 = OpInBoundsAccessChain %39 %38 %22 %33
++%41 = OpLoad %5 %40 Aligned 4
++%44 = OpImageSparseTexelsResident %43 %42
++%45 = OpShiftLeftLogical %5 %23 %46
++%47 = OpFunctionCall %5 %28 %23 %48
++%52 = OpBitcast %51 %16
++%54 = OpInBoundsAccessChain %53 %52 %22 %47
++%55 = OpLoad %6 %54 Aligned 4
++%56 = OpCompositeExtract %5 %55 0
++%57 = OpCompositeExtract %5 %55 1
++%59 = OpImageSparseTexelsResident %43 %58
++%60 = OpFunctionCall %5 %28 %23 %34
++%64 = OpBitcast %63 %13
++%65 = OpInBoundsAccessChain %39 %64 %22 %60
++%66 = OpLoad %5 %65 Aligned|NonPrivatePointer 4
++%68 = OpImageSparseTexelsResident %43 %67
++%69 = OpFunctionCall %5 %28 %23 %48
++%73 = OpBitcast %72 %13
++%74 = OpInBoundsAccessChain %53 %73 %22 %69
++%75 = OpLoad %6 %74 Aligned|NonPrivatePointer 4
++%76 = OpCompositeExtract %5 %75 0
++%77 = OpCompositeExtract %5 %75 1
++%79 = OpImageSparseTexelsResident %43 %78
++%80 = OpSelect %5 %44 %15 %22
++%81 = OpSelect %5 %59 %15 %22
++%82 = OpSelect %5 %68 %15 %22
++%83 = OpSelect %5 %79 %15 %22
++%84 = OpIMul %5 %23 %85
++%86 = OpIMul %5 %23 %87
++%88 = OpFunctionCall %5 %28 %86 %34
++%89 = OpBitcast %63 %13
++%90 = OpInBoundsAccessChain %39 %89 %22 %88
++OpStore %90 %41 Aligned|NonPrivatePointer 4
++%92 = OpBitwiseOr %5 %84 %34
++%95 = OpCompositeExtract %5 %13 0
++%96 = OpCompositeExtract %5 %13 1
++%98 = OpIAddCarry %97 %95 %92
++%99 = OpCompositeExtract %5 %98 0
++%100 = OpCompositeExtract %5 %98 1
++%101 = OpIAdd %5 %96 %100
++%102 = OpCompositeConstruct %6 %99 %101
++%103 = OpBitcast %94 %102
++%104 = OpInBoundsAccessChain %53 %103 %22
++%105 = OpCompositeConstruct %6 %56 %57
++OpStore %104 %105 Aligned|NonPrivatePointer 4
++%106 = OpIAdd %5 %84 %107
++%108 = OpIMul %5 %23 %87
++%109 = OpIAdd %5 %108 %46
++%110 = OpFunctionCall %5 %28 %109 %34
++%111 = OpBitcast %63 %13
++%112 = OpInBoundsAccessChain %39 %111 %22 %110
++OpStore %112 %66 Aligned|NonPrivatePointer 4
++%113 = OpIAdd %5 %84 %114
++%115 = OpIMul %5 %23 %116
++%117 = OpIAdd %5 %115 %12
++%118 = OpFunctionCall %5 %28 %117 %48
++%119 = OpBitcast %72 %13
++%120 = OpInBoundsAccessChain %53 %119 %22 %118
++%121 = OpCompositeConstruct %6 %76 %77
++OpStore %120 %121 Aligned|NonPrivatePointer 4
++%122 = OpIAdd %5 %84 %123
++%127 = OpCompositeExtract %5 %13 0
++%128 = OpCompositeExtract %5 %13 1
++%129 = OpIAddCarry %97 %127 %122
++%130 = OpCompositeExtract %5 %129 0
++%131 = OpCompositeExtract %5 %129 1
++%132 = OpIAdd %5 %128 %131
++%133 = OpCompositeConstruct %6 %130 %132
++%134 = OpBitcast %126 %133
++%136 = OpInBoundsAccessChain %135 %134 %22
++%137 = OpCompositeConstruct %124 %80 %81 %82 %83
++OpStore %136 %137 Aligned|NonPrivatePointer 4
++OpReturn
++OpFunctionEnd
++%28 = OpFunction %5 None %25
++%26 = OpFunctionParameter %5
++%27 = OpFunctionParameter %5
++%29 = OpLabel
++%30 = OpUDiv %5 %31 %27
++%32 = OpBitwiseAnd %5 %26 %30
++OpReturnValue %32
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp b/reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp
+new file mode 100644
+index 00000000..1653682e
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp
+@@ -0,0 +1,299 @@
++#version 460
++#extension GL_EXT_buffer_reference2 : require
++#extension GL_EXT_buffer_reference_uvec2 : require
++#extension GL_ARB_sparse_texture2 : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++layout(buffer_reference) buffer PhysicalPointerUintNonWriteArray;
++layout(buffer_reference) buffer PhysicalPointerUint2NonWriteArray;
++layout(buffer_reference) buffer PhysicalPointerUintArray;
++layout(buffer_reference) buffer PhysicalPointerUint2Array;
++layout(buffer_reference) buffer PhysicalPointerUint2;
++layout(buffer_reference) buffer PhysicalPointerUint4;
++
++uint _40;
++uint _54;
++uint _65;
++uint _74;
++
++struct AddCarry
++{
++    uint _m0;
++    uint _m1;
++};
++
++uvec4 _79;
++uint _93;
++
++layout(buffer_reference, buffer_reference_align = 4, std430) readonly buffer PhysicalPointerUintNonWriteArray
++{
++    uint value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) readonly buffer PhysicalPointerUint2NonWriteArray
++{
++    uvec2 value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUintArray
++{
++    uint value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUint2Array
++{
++    uvec2 value[];
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUint2
++{
++    uvec2 value;
++};
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUint4
++{
++    uvec4 value;
++};
++
++layout(push_constant, std430) uniform RootConstants
++{
++    uvec2 _m0;
++    uvec2 _m1;
++    uvec2 _m2;
++    uvec2 _m3;
++} registers;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uint _39 = PhysicalPointerUintNonWriteArray(registers._m1).value[ByteAddressMask(gl_GlobalInvocationID.x, 4u)];
++    uvec2 _53 = PhysicalPointerUint2NonWriteArray(registers._m1).value[ByteAddressMask(gl_GlobalInvocationID.x, 8u)];
++    uint _64 = PhysicalPointerUintArray(registers._m2).value[ByteAddressMask(gl_GlobalInvocationID.x, 4u)];
++    uvec2 _73 = PhysicalPointerUint2Array(registers._m2).value[ByteAddressMask(gl_GlobalInvocationID.x, 8u)];
++    uvec4 _78;
++    _78.x = uint(sparseTexelsResidentARB(int(_40)));
++    _78.y = uint(sparseTexelsResidentARB(int(_54)));
++    _78.z = uint(sparseTexelsResidentARB(int(_65)));
++    _78.w = uint(sparseTexelsResidentARB(int(_74)));
++    uint _86 = gl_GlobalInvocationID.x * 40u;
++    PhysicalPointerUintArray(registers._m2).value[ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)] = _39;
++    AddCarry _100;
++    _100._m0 = uaddCarry(registers._m2.x, _86 | 4u, _100._m1);
++    PhysicalPointerUint2(uvec2(_100._m0, registers._m2.y + _100._m1)).value = _53;
++    PhysicalPointerUintArray(registers._m2).value[ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)] = _64;
++    PhysicalPointerUint2Array(registers._m2).value[ByteAddressMask((gl_GlobalInvocationID.x * 5u) + 2u, 8u)] = _73;
++    AddCarry _128;
++    _128._m0 = uaddCarry(registers._m2.x, _86 + 24u, _128._m1);
++    PhysicalPointerUint4(uvec2(_128._m0, registers._m2.y + _128._m1)).value = _78;
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 137
++; Schema: 0
++OpCapability Shader
++OpCapability SparseResidency
++OpCapability VulkanMemoryModel
++OpCapability PhysicalStorageBufferAddresses
++OpExtension "SPV_KHR_physical_storage_buffer"
++OpMemoryModel PhysicalStorageBuffer64 Vulkan
++OpEntryPoint GLCompute %3 "main" %9 %12
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %7 "RootConstants"
++OpName %9 "registers"
++OpName %26 "ByteAddressMask"
++OpName %24 "index"
++OpName %25 "stride"
++OpName %34 "PhysicalPointerUintNonWriteArray"
++OpMemberName %34 0 "value"
++OpName %48 "PhysicalPointerUint2NonWriteArray"
++OpMemberName %48 0 "value"
++OpName %60 "PhysicalPointerUintArray"
++OpMemberName %60 0 "value"
++OpName %69 "PhysicalPointerUint2Array"
++OpMemberName %69 0 "value"
++OpName %95 "PhysicalPointerUint2"
++OpMemberName %95 0 "value"
++OpName %99 "AddCarry"
++OpName %124 "PhysicalPointerUint4"
++OpMemberName %124 0 "value"
++OpDecorate %7 Block
++OpMemberDecorate %7 0 Offset 0
++OpMemberDecorate %7 1 Offset 8
++OpMemberDecorate %7 2 Offset 16
++OpMemberDecorate %7 3 Offset 24
++OpDecorate %12 BuiltIn GlobalInvocationId
++OpDecorate %33 ArrayStride 4
++OpMemberDecorate %34 0 Offset 0
++OpDecorate %34 Block
++OpMemberDecorate %34 0 NonWritable
++OpDecorate %47 ArrayStride 8
++OpMemberDecorate %48 0 Offset 0
++OpDecorate %48 Block
++OpMemberDecorate %48 0 NonWritable
++OpDecorate %59 ArrayStride 4
++OpMemberDecorate %60 0 Offset 0
++OpDecorate %60 Block
++OpDecorate %68 ArrayStride 8
++OpMemberDecorate %69 0 Offset 0
++OpDecorate %69 Block
++OpMemberDecorate %95 0 Offset 0
++OpDecorate %95 Block
++OpMemberDecorate %124 0 Offset 0
++OpDecorate %124 Block
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeVector %5 2
++%7 = OpTypeStruct %6 %6 %6 %6
++%8 = OpTypePointer PushConstant %7
++%9 = OpVariable %8 PushConstant
++%10 = OpTypeVector %5 3
++%11 = OpTypePointer Input %10
++%12 = OpVariable %11 Input
++%13 = OpTypePointer Input %5
++%15 = OpConstant %5 0
++%18 = OpConstant %5 2
++%19 = OpTypePointer PushConstant %6
++%21 = OpConstant %5 1
++%23 = OpTypeFunction %5 %5 %5
++%29 = OpConstant %5 4294967295
++%32 = OpConstant %5 4
++%33 = OpTypeRuntimeArray %5
++%34 = OpTypeStruct %33
++%35 = OpTypePointer PhysicalStorageBuffer %34
++%37 = OpTypePointer PhysicalStorageBuffer %5
++%40 = OpUndef %5
++%41 = OpTypeBool
++%44 = OpConstant %5 3
++%46 = OpConstant %5 8
++%47 = OpTypeRuntimeArray %6
++%48 = OpTypeStruct %47
++%49 = OpTypePointer PhysicalStorageBuffer %48
++%51 = OpTypePointer PhysicalStorageBuffer %6
++%54 = OpUndef %5
++%59 = OpTypeRuntimeArray %5
++%60 = OpTypeStruct %59
++%61 = OpTypePointer PhysicalStorageBuffer %60
++%65 = OpUndef %5
++%68 = OpTypeRuntimeArray %6
++%69 = OpTypeStruct %68
++%70 = OpTypePointer PhysicalStorageBuffer %69
++%74 = OpUndef %5
++%77 = OpTypeVector %5 4
++%87 = OpConstant %5 40
++%89 = OpConstant %5 10
++%95 = OpTypeStruct %6
++%96 = OpTypePointer PhysicalStorageBuffer %95
++%99 = OpTypeStruct %5 %5
++%108 = OpConstant %5 12
++%115 = OpConstant %5 16
++%117 = OpConstant %5 5
++%123 = OpConstant %5 24
++%124 = OpTypeStruct %77
++%125 = OpTypePointer PhysicalStorageBuffer %124
++%134 = OpTypePointer PhysicalStorageBuffer %77
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%79 = OpUndef %77
++%93 = OpUndef %5
++OpBranch %136
++%136 = OpLabel
++%14 = OpAccessChain %13 %12 %15
++%16 = OpLoad %5 %14
++%17 = OpShiftLeftLogical %5 %16 %18
++%20 = OpAccessChain %19 %9 %21
++%22 = OpLoad %6 %20
++%31 = OpFunctionCall %5 %26 %16 %32
++%36 = OpBitcast %35 %22
++%38 = OpInBoundsAccessChain %37 %36 %15 %31
++%39 = OpLoad %5 %38 Aligned 4
++%42 = OpImageSparseTexelsResident %41 %40
++%43 = OpShiftLeftLogical %5 %16 %44
++%45 = OpFunctionCall %5 %26 %16 %46
++%50 = OpBitcast %49 %22
++%52 = OpInBoundsAccessChain %51 %50 %15 %45
++%53 = OpLoad %6 %52 Aligned 4
++%55 = OpImageSparseTexelsResident %41 %54
++%56 = OpAccessChain %19 %9 %18
++%57 = OpLoad %6 %56
++%58 = OpFunctionCall %5 %26 %16 %32
++%62 = OpBitcast %61 %57
++%63 = OpInBoundsAccessChain %37 %62 %15 %58
++%64 = OpLoad %5 %63 Aligned|NonPrivatePointer 4
++%66 = OpImageSparseTexelsResident %41 %65
++%67 = OpFunctionCall %5 %26 %16 %46
++%71 = OpBitcast %70 %57
++%72 = OpInBoundsAccessChain %51 %71 %15 %67
++%73 = OpLoad %6 %72 Aligned|NonPrivatePointer 4
++%75 = OpImageSparseTexelsResident %41 %74
++%76 = OpSelect %5 %42 %21 %15
++%78 = OpCompositeInsert %77 %76 %79 0
++%80 = OpSelect %5 %55 %21 %15
++%81 = OpCompositeInsert %77 %80 %78 1
++%82 = OpSelect %5 %66 %21 %15
++%83 = OpCompositeInsert %77 %82 %81 2
++%84 = OpSelect %5 %75 %21 %15
++%85 = OpCompositeInsert %77 %84 %83 3
++%86 = OpIMul %5 %16 %87
++%88 = OpIMul %5 %16 %89
++%90 = OpFunctionCall %5 %26 %88 %32
++%91 = OpBitcast %61 %57
++%92 = OpInBoundsAccessChain %37 %91 %15 %90
++OpStore %92 %39 Aligned|NonPrivatePointer 4
++%94 = OpBitwiseOr %5 %86 %32
++%97 = OpCompositeExtract %5 %57 0
++%98 = OpCompositeExtract %5 %57 1
++%100 = OpIAddCarry %99 %97 %94
++%101 = OpCompositeExtract %5 %100 0
++%102 = OpCompositeExtract %5 %100 1
++%103 = OpIAdd %5 %98 %102
++%104 = OpCompositeConstruct %6 %101 %103
++%105 = OpBitcast %96 %104
++%106 = OpInBoundsAccessChain %51 %105 %15
++OpStore %106 %53 Aligned|NonPrivatePointer 4
++%107 = OpIAdd %5 %86 %108
++%109 = OpIMul %5 %16 %89
++%110 = OpIAdd %5 %109 %44
++%111 = OpFunctionCall %5 %26 %110 %32
++%112 = OpBitcast %61 %57
++%113 = OpInBoundsAccessChain %37 %112 %15 %111
++OpStore %113 %64 Aligned|NonPrivatePointer 4
++%114 = OpIAdd %5 %86 %115
++%116 = OpIMul %5 %16 %117
++%118 = OpIAdd %5 %116 %18
++%119 = OpFunctionCall %5 %26 %118 %46
++%120 = OpBitcast %70 %57
++%121 = OpInBoundsAccessChain %51 %120 %15 %119
++OpStore %121 %73 Aligned|NonPrivatePointer 4
++%122 = OpIAdd %5 %86 %123
++%126 = OpCompositeExtract %5 %57 0
++%127 = OpCompositeExtract %5 %57 1
++%128 = OpIAddCarry %99 %126 %122
++%129 = OpCompositeExtract %5 %128 0
++%130 = OpCompositeExtract %5 %128 1
++%131 = OpIAdd %5 %127 %130
++%132 = OpCompositeConstruct %6 %129 %131
++%133 = OpBitcast %125 %132
++%135 = OpInBoundsAccessChain %134 %133 %15
++OpStore %135 %85 Aligned|NonPrivatePointer 4
++OpReturn
++OpFunctionEnd
++%26 = OpFunction %5 None %23
++%24 = OpFunctionParameter %5
++%25 = OpFunctionParameter %5
++%27 = OpLabel
++%28 = OpUDiv %5 %29 %25
++%30 = OpBitwiseAnd %5 %24 %28
++OpReturnValue %30
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback.sm69.comp b/reference/shaders/workarounds/raw-sparse-feedback.sm69.comp
+new file mode 100644
+index 00000000..1c10e99b
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback.sm69.comp
+@@ -0,0 +1,280 @@
++#version 460
++#extension GL_ARB_sparse_texture2 : require
++#extension GL_EXT_samplerless_texture_functions : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++struct SparseTexel
++{
++    uint _m0;
++    uvec4 _m1;
++};
++
++struct _37
++{
++    uint _m0;
++    uint _m1;
++    uint _m2;
++    uint _m3;
++    uint _m4;
++};
++
++struct _58
++{
++    uvec2 _m0;
++    uint _m1;
++};
++
++uint _39;
++uint _40;
++uint _41;
++uint _70;
++uint _71;
++uint _72;
++uvec4 _91;
++
++layout(set = 0, binding = 0) uniform usamplerBuffer _8;
++layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _11;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uint _147;
++    uvec4 _148;
++    _147 = sparseTexelFetchARB(_8, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _148);
++    SparseTexel _34 = SparseTexel(_147, _148);
++    _37 _38 = _37(_34._m1.x, _39, _40, _41, _34._m0);
++    uint _49 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _149;
++    uvec4 _150;
++    _149 = sparseTexelFetchARB(_8, int(_49), _150);
++    SparseTexel _50 = SparseTexel(_149, _150);
++    _58 _59 = _58(uvec2(_50._m1.x, texelFetch(_8, int(_49 + 1u)).x), _50._m0);
++    uvec2 _61 = _59._m0;
++    uint _151;
++    uvec4 _152;
++    _151 = sparseImageLoadARB(_11, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _152);
++    SparseTexel _66 = SparseTexel(_151, _152);
++    _37 _69 = _37(_66._m1.x, _70, _71, _72, _66._m0);
++    uint _77 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _153;
++    uvec4 _154;
++    _153 = sparseImageLoadARB(_11, int(_77), _154);
++    SparseTexel _78 = SparseTexel(_153, _154);
++    uvec4 _81 = imageLoad(_11, int(_77 + 1u));
++    _58 _84 = _58(uvec2(_78._m1.x, _81.x), _78._m0);
++    uvec2 _86 = _84._m0;
++    uvec4 _90;
++    _90.x = uint(sparseTexelsResidentARB(int(_38._m4)));
++    _90.y = uint(sparseTexelsResidentARB(int(_59._m1)));
++    _90.z = uint(sparseTexelsResidentARB(int(_69._m4)));
++    _90.w = uint(sparseTexelsResidentARB(int(_84._m1)));
++    uint _98 = gl_GlobalInvocationID.x * 40u;
++    imageStore(_11, int(ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)), uvec4(_38._m0));
++    uint _107 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
++    imageStore(_11, int(_107), uvec4(_61.x));
++    imageStore(_11, int(_107 + 1u), uvec4(_61.y));
++    imageStore(_11, int(ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)), uvec4(_69._m0));
++    uint _123 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 4u, 4u);
++    imageStore(_11, int(_123), uvec4(_86.x));
++    imageStore(_11, int(_123 + 1u), uvec4(_86.y));
++    uint _134 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
++    imageStore(_11, int(_134), uvec4(_90.x));
++    imageStore(_11, int(_134 + 1u), uvec4(_90.y));
++    imageStore(_11, int(_134 + 2u), uvec4(_90.z));
++    imageStore(_11, int(_134 + 3u), uvec4(_90.w));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 147
++; Schema: 0
++OpCapability Shader
++OpCapability SparseResidency
++OpCapability SampledBuffer
++OpCapability ImageBuffer
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %8 %11 %14
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %25 "ByteAddressMask"
++OpName %23 "index"
++OpName %24 "stride"
++OpName %33 "SparseTexel"
++OpName %37 ""
++OpName %58 ""
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %11 DescriptorSet 0
++OpDecorate %11 Binding 0
++OpDecorate %14 BuiltIn GlobalInvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeImage %5 Buffer 0 0 0 1 Unknown
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%9 = OpTypeImage %5 Buffer 0 0 0 2 R32ui
++%10 = OpTypePointer UniformConstant %9
++%11 = OpVariable %10 UniformConstant
++%12 = OpTypeVector %5 3
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpTypePointer Input %5
++%17 = OpConstant %5 0
++%20 = OpConstant %5 2
++%22 = OpTypeFunction %5 %5 %5
++%28 = OpConstant %5 4294967295
++%31 = OpConstant %5 4
++%32 = OpTypeVector %5 4
++%33 = OpTypeStruct %5 %32
++%37 = OpTypeStruct %5 %5 %5 %5 %5
++%44 = OpTypeBool
++%47 = OpConstant %5 3
++%55 = OpConstant %5 1
++%57 = OpTypeVector %5 2
++%58 = OpTypeStruct %57 %5
++%99 = OpConstant %5 40
++%101 = OpConstant %5 10
++%114 = OpConstant %5 12
++%120 = OpConstant %5 16
++%130 = OpConstant %5 24
++%133 = OpConstant %5 6
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%39 = OpUndef %5
++%40 = OpUndef %5
++%41 = OpUndef %5
++%70 = OpUndef %5
++%71 = OpUndef %5
++%72 = OpUndef %5
++%91 = OpUndef %32
++OpBranch %146
++%146 = OpLabel
++%16 = OpAccessChain %15 %14 %17
++%18 = OpLoad %5 %16
++%19 = OpShiftLeftLogical %5 %18 %20
++%21 = OpLoad %6 %8
++%30 = OpFunctionCall %5 %25 %18 %31
++%34 = OpImageSparseFetch %33 %21 %30
++%35 = OpCompositeExtract %5 %34 0
++%36 = OpCompositeExtract %5 %34 1 0
++%38 = OpCompositeConstruct %37 %36 %39 %40 %41 %35
++%42 = OpCompositeExtract %5 %38 0
++%43 = OpCompositeExtract %5 %38 4
++%45 = OpImageSparseTexelsResident %44 %43
++%46 = OpShiftLeftLogical %5 %18 %47
++%48 = OpIMul %5 %18 %20
++%49 = OpFunctionCall %5 %25 %48 %31
++%50 = OpImageSparseFetch %33 %21 %49
++%51 = OpCompositeExtract %5 %50 0
++%52 = OpCompositeExtract %5 %50 1 0
++%54 = OpIAdd %5 %49 %55
++%53 = OpImageFetch %32 %21 %54
++%56 = OpCompositeExtract %5 %53 0
++%60 = OpCompositeConstruct %57 %52 %56
++%59 = OpCompositeConstruct %58 %60 %51
++%61 = OpCompositeExtract %57 %59 0
++%62 = OpCompositeExtract %5 %59 1
++%63 = OpImageSparseTexelsResident %44 %62
++%64 = OpLoad %9 %11
++%65 = OpFunctionCall %5 %25 %18 %31
++%66 = OpImageSparseRead %33 %64 %65 NonPrivateTexel
++%67 = OpCompositeExtract %5 %66 0
++%68 = OpCompositeExtract %5 %66 1 0
++%69 = OpCompositeConstruct %37 %68 %70 %71 %72 %67
++%73 = OpCompositeExtract %5 %69 0
++%74 = OpCompositeExtract %5 %69 4
++%75 = OpImageSparseTexelsResident %44 %74
++%76 = OpIMul %5 %18 %20
++%77 = OpFunctionCall %5 %25 %76 %31
++%78 = OpImageSparseRead %33 %64 %77 NonPrivateTexel
++%79 = OpCompositeExtract %5 %78 0
++%80 = OpCompositeExtract %5 %78 1 0
++%82 = OpIAdd %5 %77 %55
++%81 = OpImageRead %32 %64 %82 NonPrivateTexel
++%83 = OpCompositeExtract %5 %81 0
++%85 = OpCompositeConstruct %57 %80 %83
++%84 = OpCompositeConstruct %58 %85 %79
++%86 = OpCompositeExtract %57 %84 0
++%87 = OpCompositeExtract %5 %84 1
++%88 = OpImageSparseTexelsResident %44 %87
++%89 = OpSelect %5 %45 %55 %17
++%90 = OpCompositeInsert %32 %89 %91 0
++%92 = OpSelect %5 %63 %55 %17
++%93 = OpCompositeInsert %32 %92 %90 1
++%94 = OpSelect %5 %75 %55 %17
++%95 = OpCompositeInsert %32 %94 %93 2
++%96 = OpSelect %5 %88 %55 %17
++%97 = OpCompositeInsert %32 %96 %95 3
++%98 = OpIMul %5 %18 %99
++%100 = OpIMul %5 %18 %101
++%102 = OpFunctionCall %5 %25 %100 %31
++%103 = OpCompositeConstruct %32 %42 %42 %42 %42
++OpImageWrite %64 %102 %103 NonPrivateTexel
++%104 = OpBitwiseOr %5 %98 %31
++%105 = OpIMul %5 %18 %101
++%106 = OpIAdd %5 %105 %55
++%107 = OpFunctionCall %5 %25 %106 %31
++%108 = OpCompositeExtract %5 %61 0
++%109 = OpCompositeExtract %5 %61 1
++%110 = OpCompositeConstruct %32 %108 %108 %108 %108
++OpImageWrite %64 %107 %110 NonPrivateTexel
++%111 = OpCompositeConstruct %32 %109 %109 %109 %109
++%112 = OpIAdd %5 %107 %55
++OpImageWrite %64 %112 %111 NonPrivateTexel
++%113 = OpIAdd %5 %98 %114
++%115 = OpIMul %5 %18 %101
++%116 = OpIAdd %5 %115 %47
++%117 = OpFunctionCall %5 %25 %116 %31
++%118 = OpCompositeConstruct %32 %73 %73 %73 %73
++OpImageWrite %64 %117 %118 NonPrivateTexel
++%119 = OpIAdd %5 %98 %120
++%121 = OpIMul %5 %18 %101
++%122 = OpIAdd %5 %121 %31
++%123 = OpFunctionCall %5 %25 %122 %31
++%124 = OpCompositeExtract %5 %86 0
++%125 = OpCompositeExtract %5 %86 1
++%126 = OpCompositeConstruct %32 %124 %124 %124 %124
++OpImageWrite %64 %123 %126 NonPrivateTexel
++%127 = OpCompositeConstruct %32 %125 %125 %125 %125
++%128 = OpIAdd %5 %123 %55
++OpImageWrite %64 %128 %127 NonPrivateTexel
++%129 = OpIAdd %5 %98 %130
++%131 = OpIMul %5 %18 %101
++%132 = OpIAdd %5 %131 %133
++%134 = OpFunctionCall %5 %25 %132 %31
++%135 = OpCompositeExtract %5 %97 0
++%136 = OpCompositeExtract %5 %97 1
++%137 = OpCompositeExtract %5 %97 2
++%138 = OpCompositeExtract %5 %97 3
++%139 = OpCompositeConstruct %32 %135 %135 %135 %135
++OpImageWrite %64 %134 %139 NonPrivateTexel
++%140 = OpCompositeConstruct %32 %136 %136 %136 %136
++%141 = OpIAdd %5 %134 %55
++OpImageWrite %64 %141 %140 NonPrivateTexel
++%142 = OpCompositeConstruct %32 %137 %137 %137 %137
++%143 = OpIAdd %5 %134 %20
++OpImageWrite %64 %143 %142 NonPrivateTexel
++%144 = OpCompositeConstruct %32 %138 %138 %138 %138
++%145 = OpIAdd %5 %134 %47
++OpImageWrite %64 %145 %144 NonPrivateTexel
++OpReturn
++OpFunctionEnd
++%25 = OpFunction %5 None %22
++%23 = OpFunctionParameter %5
++%24 = OpFunctionParameter %5
++%26 = OpLabel
++%27 = OpUDiv %5 %28 %24
++%29 = OpBitwiseAnd %5 %23 %27
++OpReturnValue %29
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback.ssbo.comp b/reference/shaders/workarounds/raw-sparse-feedback.ssbo.comp
+new file mode 100644
+index 00000000..dd35e063
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback.ssbo.comp
+@@ -0,0 +1,258 @@
++#version 460
++#extension GL_ARB_sparse_texture2 : require
++#extension GL_EXT_samplerless_texture_functions : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++struct SparseTexel
++{
++    uint _m0;
++    uvec4 _m1;
++};
++
++struct _38
++{
++    uint _m0;
++    uint _m1;
++    uint _m2;
++    uint _m3;
++    uint _m4;
++};
++
++uint _40;
++uint _41;
++uint _42;
++uint _59;
++uint _60;
++uint _70;
++uint _71;
++uint _72;
++uint _85;
++uint _86;
++
++layout(set = 0, binding = 0) uniform usamplerBuffer _8;
++layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _11;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uint _136;
++    uvec4 _137;
++    _136 = sparseTexelFetchARB(_8, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _137);
++    SparseTexel _35 = SparseTexel(_136, _137);
++    _38 _39 = _38(_35._m1.x, _40, _41, _42, _35._m0);
++    uint _50 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _138;
++    uvec4 _139;
++    _138 = sparseTexelFetchARB(_8, int(_50), _139);
++    SparseTexel _51 = SparseTexel(_138, _139);
++    _38 _58 = _38(_51._m1.x, texelFetch(_8, int(_50 + 1u)).x, _59, _60, _51._m0);
++    uint _140;
++    uvec4 _141;
++    _140 = sparseImageLoadARB(_11, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _141);
++    SparseTexel _66 = SparseTexel(_140, _141);
++    _38 _69 = _38(_66._m1.x, _70, _71, _72, _66._m0);
++    uint _77 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _142;
++    uvec4 _143;
++    _142 = sparseImageLoadARB(_11, int(_77), _143);
++    SparseTexel _78 = SparseTexel(_142, _143);
++    uvec4 _81 = imageLoad(_11, int(_77 + 1u));
++    _38 _84 = _38(_78._m1.x, _81.x, _85, _86, _78._m0);
++    uint _95 = gl_GlobalInvocationID.x * 40u;
++    imageStore(_11, int(ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)), uvec4(_39._m0));
++    uint _104 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
++    imageStore(_11, int(_104), uvec4(_58._m0));
++    imageStore(_11, int(_104 + 1u), uvec4(_58._m1));
++    imageStore(_11, int(ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)), uvec4(_69._m0));
++    uint _118 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 4u, 4u);
++    imageStore(_11, int(_118), uvec4(_84._m0));
++    imageStore(_11, int(_118 + 1u), uvec4(_84._m1));
++    uint _127 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
++    imageStore(_11, int(_127), uvec4(uint(sparseTexelsResidentARB(int(_39._m4)))));
++    imageStore(_11, int(_127 + 1u), uvec4(uint(sparseTexelsResidentARB(int(_58._m4)))));
++    imageStore(_11, int(_127 + 2u), uvec4(uint(sparseTexelsResidentARB(int(_69._m4)))));
++    imageStore(_11, int(_127 + 3u), uvec4(uint(sparseTexelsResidentARB(int(_84._m4)))));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 136
++; Schema: 0
++OpCapability Shader
++OpCapability SparseResidency
++OpCapability SampledBuffer
++OpCapability ImageBuffer
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %8 %11 %16
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %26 "ByteAddressMask"
++OpName %24 "index"
++OpName %25 "stride"
++OpName %34 "SparseTexel"
++OpName %38 ""
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %11 DescriptorSet 0
++OpDecorate %11 Binding 0
++OpDecorate %16 BuiltIn GlobalInvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeImage %5 Buffer 0 0 0 1 Unknown
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%9 = OpTypeImage %5 Buffer 0 0 0 2 R32ui
++%10 = OpTypePointer UniformConstant %9
++%11 = OpVariable %10 UniformConstant
++%14 = OpTypeVector %5 3
++%15 = OpTypePointer Input %14
++%16 = OpVariable %15 Input
++%17 = OpTypePointer Input %5
++%19 = OpConstant %5 0
++%22 = OpConstant %5 2
++%23 = OpTypeFunction %5 %5 %5
++%29 = OpConstant %5 4294967295
++%32 = OpConstant %5 4
++%33 = OpTypeVector %5 4
++%34 = OpTypeStruct %5 %33
++%38 = OpTypeStruct %5 %5 %5 %5 %5
++%45 = OpTypeBool
++%48 = OpConstant %5 3
++%56 = OpConstant %5 1
++%96 = OpConstant %5 40
++%98 = OpConstant %5 10
++%109 = OpConstant %5 12
++%115 = OpConstant %5 16
++%123 = OpConstant %5 24
++%126 = OpConstant %5 6
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%40 = OpUndef %5
++%41 = OpUndef %5
++%42 = OpUndef %5
++%59 = OpUndef %5
++%60 = OpUndef %5
++%70 = OpUndef %5
++%71 = OpUndef %5
++%72 = OpUndef %5
++%85 = OpUndef %5
++%86 = OpUndef %5
++OpBranch %135
++%135 = OpLabel
++%12 = OpLoad %9 %11
++%13 = OpLoad %6 %8
++%18 = OpAccessChain %17 %16 %19
++%20 = OpLoad %5 %18
++%21 = OpShiftLeftLogical %5 %20 %22
++%31 = OpFunctionCall %5 %26 %20 %32
++%35 = OpImageSparseFetch %34 %13 %31
++%36 = OpCompositeExtract %5 %35 0
++%37 = OpCompositeExtract %5 %35 1 0
++%39 = OpCompositeConstruct %38 %37 %40 %41 %42 %36
++%43 = OpCompositeExtract %5 %39 0
++%44 = OpCompositeExtract %5 %39 4
++%46 = OpImageSparseTexelsResident %45 %44
++%47 = OpShiftLeftLogical %5 %20 %48
++%49 = OpIMul %5 %20 %22
++%50 = OpFunctionCall %5 %26 %49 %32
++%51 = OpImageSparseFetch %34 %13 %50
++%52 = OpCompositeExtract %5 %51 0
++%53 = OpCompositeExtract %5 %51 1 0
++%55 = OpIAdd %5 %50 %56
++%54 = OpImageFetch %33 %13 %55
++%57 = OpCompositeExtract %5 %54 0
++%58 = OpCompositeConstruct %38 %53 %57 %59 %60 %52
++%61 = OpCompositeExtract %5 %58 0
++%62 = OpCompositeExtract %5 %58 1
++%63 = OpCompositeExtract %5 %58 4
++%64 = OpImageSparseTexelsResident %45 %63
++%65 = OpFunctionCall %5 %26 %20 %32
++%66 = OpImageSparseRead %34 %12 %65 NonPrivateTexel
++%67 = OpCompositeExtract %5 %66 0
++%68 = OpCompositeExtract %5 %66 1 0
++%69 = OpCompositeConstruct %38 %68 %70 %71 %72 %67
++%73 = OpCompositeExtract %5 %69 0
++%74 = OpCompositeExtract %5 %69 4
++%75 = OpImageSparseTexelsResident %45 %74
++%76 = OpIMul %5 %20 %22
++%77 = OpFunctionCall %5 %26 %76 %32
++%78 = OpImageSparseRead %34 %12 %77 NonPrivateTexel
++%79 = OpCompositeExtract %5 %78 0
++%80 = OpCompositeExtract %5 %78 1 0
++%82 = OpIAdd %5 %77 %56
++%81 = OpImageRead %33 %12 %82 NonPrivateTexel
++%83 = OpCompositeExtract %5 %81 0
++%84 = OpCompositeConstruct %38 %80 %83 %85 %86 %79
++%87 = OpCompositeExtract %5 %84 0
++%88 = OpCompositeExtract %5 %84 1
++%89 = OpCompositeExtract %5 %84 4
++%90 = OpImageSparseTexelsResident %45 %89
++%91 = OpSelect %5 %46 %56 %19
++%92 = OpSelect %5 %64 %56 %19
++%93 = OpSelect %5 %75 %56 %19
++%94 = OpSelect %5 %90 %56 %19
++%95 = OpIMul %5 %20 %96
++%97 = OpIMul %5 %20 %98
++%99 = OpFunctionCall %5 %26 %97 %32
++%100 = OpCompositeConstruct %33 %43 %43 %43 %43
++OpImageWrite %12 %99 %100 NonPrivateTexel
++%101 = OpBitwiseOr %5 %95 %32
++%102 = OpIMul %5 %20 %98
++%103 = OpIAdd %5 %102 %56
++%104 = OpFunctionCall %5 %26 %103 %32
++%105 = OpCompositeConstruct %33 %61 %61 %61 %61
++OpImageWrite %12 %104 %105 NonPrivateTexel
++%106 = OpCompositeConstruct %33 %62 %62 %62 %62
++%107 = OpIAdd %5 %104 %56
++OpImageWrite %12 %107 %106 NonPrivateTexel
++%108 = OpIAdd %5 %95 %109
++%110 = OpIMul %5 %20 %98
++%111 = OpIAdd %5 %110 %48
++%112 = OpFunctionCall %5 %26 %111 %32
++%113 = OpCompositeConstruct %33 %73 %73 %73 %73
++OpImageWrite %12 %112 %113 NonPrivateTexel
++%114 = OpIAdd %5 %95 %115
++%116 = OpIMul %5 %20 %98
++%117 = OpIAdd %5 %116 %32
++%118 = OpFunctionCall %5 %26 %117 %32
++%119 = OpCompositeConstruct %33 %87 %87 %87 %87
++OpImageWrite %12 %118 %119 NonPrivateTexel
++%120 = OpCompositeConstruct %33 %88 %88 %88 %88
++%121 = OpIAdd %5 %118 %56
++OpImageWrite %12 %121 %120 NonPrivateTexel
++%122 = OpIAdd %5 %95 %123
++%124 = OpIMul %5 %20 %98
++%125 = OpIAdd %5 %124 %126
++%127 = OpFunctionCall %5 %26 %125 %32
++%128 = OpCompositeConstruct %33 %91 %91 %91 %91
++OpImageWrite %12 %127 %128 NonPrivateTexel
++%129 = OpCompositeConstruct %33 %92 %92 %92 %92
++%130 = OpIAdd %5 %127 %56
++OpImageWrite %12 %130 %129 NonPrivateTexel
++%131 = OpCompositeConstruct %33 %93 %93 %93 %93
++%132 = OpIAdd %5 %127 %22
++OpImageWrite %12 %132 %131 NonPrivateTexel
++%133 = OpCompositeConstruct %33 %94 %94 %94 %94
++%134 = OpIAdd %5 %127 %48
++OpImageWrite %12 %134 %133 NonPrivateTexel
++OpReturn
++OpFunctionEnd
++%26 = OpFunction %5 None %23
++%24 = OpFunctionParameter %5
++%25 = OpFunctionParameter %5
++%27 = OpLabel
++%28 = OpUDiv %5 %29 %25
++%30 = OpBitwiseAnd %5 %24 %28
++OpReturnValue %30
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp b/reference/shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp
+new file mode 100644
+index 00000000..1c10e99b
+--- /dev/null
++++ b/reference/shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp
+@@ -0,0 +1,280 @@
++#version 460
++#extension GL_ARB_sparse_texture2 : require
++#extension GL_EXT_samplerless_texture_functions : require
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++struct SparseTexel
++{
++    uint _m0;
++    uvec4 _m1;
++};
++
++struct _37
++{
++    uint _m0;
++    uint _m1;
++    uint _m2;
++    uint _m3;
++    uint _m4;
++};
++
++struct _58
++{
++    uvec2 _m0;
++    uint _m1;
++};
++
++uint _39;
++uint _40;
++uint _41;
++uint _70;
++uint _71;
++uint _72;
++uvec4 _91;
++
++layout(set = 0, binding = 0) uniform usamplerBuffer _8;
++layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _11;
++
++uint ByteAddressMask(uint index, uint stride)
++{
++    return index & (4294967295u / stride);
++}
++
++void main()
++{
++    uint _147;
++    uvec4 _148;
++    _147 = sparseTexelFetchARB(_8, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _148);
++    SparseTexel _34 = SparseTexel(_147, _148);
++    _37 _38 = _37(_34._m1.x, _39, _40, _41, _34._m0);
++    uint _49 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _149;
++    uvec4 _150;
++    _149 = sparseTexelFetchARB(_8, int(_49), _150);
++    SparseTexel _50 = SparseTexel(_149, _150);
++    _58 _59 = _58(uvec2(_50._m1.x, texelFetch(_8, int(_49 + 1u)).x), _50._m0);
++    uvec2 _61 = _59._m0;
++    uint _151;
++    uvec4 _152;
++    _151 = sparseImageLoadARB(_11, int(ByteAddressMask(gl_GlobalInvocationID.x, 4u)), _152);
++    SparseTexel _66 = SparseTexel(_151, _152);
++    _37 _69 = _37(_66._m1.x, _70, _71, _72, _66._m0);
++    uint _77 = ByteAddressMask(gl_GlobalInvocationID.x * 2u, 4u);
++    uint _153;
++    uvec4 _154;
++    _153 = sparseImageLoadARB(_11, int(_77), _154);
++    SparseTexel _78 = SparseTexel(_153, _154);
++    uvec4 _81 = imageLoad(_11, int(_77 + 1u));
++    _58 _84 = _58(uvec2(_78._m1.x, _81.x), _78._m0);
++    uvec2 _86 = _84._m0;
++    uvec4 _90;
++    _90.x = uint(sparseTexelsResidentARB(int(_38._m4)));
++    _90.y = uint(sparseTexelsResidentARB(int(_59._m1)));
++    _90.z = uint(sparseTexelsResidentARB(int(_69._m4)));
++    _90.w = uint(sparseTexelsResidentARB(int(_84._m1)));
++    uint _98 = gl_GlobalInvocationID.x * 40u;
++    imageStore(_11, int(ByteAddressMask(gl_GlobalInvocationID.x * 10u, 4u)), uvec4(_38._m0));
++    uint _107 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 1u, 4u);
++    imageStore(_11, int(_107), uvec4(_61.x));
++    imageStore(_11, int(_107 + 1u), uvec4(_61.y));
++    imageStore(_11, int(ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 3u, 4u)), uvec4(_69._m0));
++    uint _123 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 4u, 4u);
++    imageStore(_11, int(_123), uvec4(_86.x));
++    imageStore(_11, int(_123 + 1u), uvec4(_86.y));
++    uint _134 = ByteAddressMask((gl_GlobalInvocationID.x * 10u) + 6u, 4u);
++    imageStore(_11, int(_134), uvec4(_90.x));
++    imageStore(_11, int(_134 + 1u), uvec4(_90.y));
++    imageStore(_11, int(_134 + 2u), uvec4(_90.z));
++    imageStore(_11, int(_134 + 3u), uvec4(_90.w));
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 147
++; Schema: 0
++OpCapability Shader
++OpCapability SparseResidency
++OpCapability SampledBuffer
++OpCapability ImageBuffer
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %8 %11 %14
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %25 "ByteAddressMask"
++OpName %23 "index"
++OpName %24 "stride"
++OpName %33 "SparseTexel"
++OpName %37 ""
++OpName %58 ""
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %11 DescriptorSet 0
++OpDecorate %11 Binding 0
++OpDecorate %14 BuiltIn GlobalInvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeImage %5 Buffer 0 0 0 1 Unknown
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%9 = OpTypeImage %5 Buffer 0 0 0 2 R32ui
++%10 = OpTypePointer UniformConstant %9
++%11 = OpVariable %10 UniformConstant
++%12 = OpTypeVector %5 3
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpTypePointer Input %5
++%17 = OpConstant %5 0
++%20 = OpConstant %5 2
++%22 = OpTypeFunction %5 %5 %5
++%28 = OpConstant %5 4294967295
++%31 = OpConstant %5 4
++%32 = OpTypeVector %5 4
++%33 = OpTypeStruct %5 %32
++%37 = OpTypeStruct %5 %5 %5 %5 %5
++%44 = OpTypeBool
++%47 = OpConstant %5 3
++%55 = OpConstant %5 1
++%57 = OpTypeVector %5 2
++%58 = OpTypeStruct %57 %5
++%99 = OpConstant %5 40
++%101 = OpConstant %5 10
++%114 = OpConstant %5 12
++%120 = OpConstant %5 16
++%130 = OpConstant %5 24
++%133 = OpConstant %5 6
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%39 = OpUndef %5
++%40 = OpUndef %5
++%41 = OpUndef %5
++%70 = OpUndef %5
++%71 = OpUndef %5
++%72 = OpUndef %5
++%91 = OpUndef %32
++OpBranch %146
++%146 = OpLabel
++%16 = OpAccessChain %15 %14 %17
++%18 = OpLoad %5 %16
++%19 = OpShiftLeftLogical %5 %18 %20
++%21 = OpLoad %6 %8
++%30 = OpFunctionCall %5 %25 %18 %31
++%34 = OpImageSparseFetch %33 %21 %30
++%35 = OpCompositeExtract %5 %34 0
++%36 = OpCompositeExtract %5 %34 1 0
++%38 = OpCompositeConstruct %37 %36 %39 %40 %41 %35
++%42 = OpCompositeExtract %5 %38 0
++%43 = OpCompositeExtract %5 %38 4
++%45 = OpImageSparseTexelsResident %44 %43
++%46 = OpShiftLeftLogical %5 %18 %47
++%48 = OpIMul %5 %18 %20
++%49 = OpFunctionCall %5 %25 %48 %31
++%50 = OpImageSparseFetch %33 %21 %49
++%51 = OpCompositeExtract %5 %50 0
++%52 = OpCompositeExtract %5 %50 1 0
++%54 = OpIAdd %5 %49 %55
++%53 = OpImageFetch %32 %21 %54
++%56 = OpCompositeExtract %5 %53 0
++%60 = OpCompositeConstruct %57 %52 %56
++%59 = OpCompositeConstruct %58 %60 %51
++%61 = OpCompositeExtract %57 %59 0
++%62 = OpCompositeExtract %5 %59 1
++%63 = OpImageSparseTexelsResident %44 %62
++%64 = OpLoad %9 %11
++%65 = OpFunctionCall %5 %25 %18 %31
++%66 = OpImageSparseRead %33 %64 %65 NonPrivateTexel
++%67 = OpCompositeExtract %5 %66 0
++%68 = OpCompositeExtract %5 %66 1 0
++%69 = OpCompositeConstruct %37 %68 %70 %71 %72 %67
++%73 = OpCompositeExtract %5 %69 0
++%74 = OpCompositeExtract %5 %69 4
++%75 = OpImageSparseTexelsResident %44 %74
++%76 = OpIMul %5 %18 %20
++%77 = OpFunctionCall %5 %25 %76 %31
++%78 = OpImageSparseRead %33 %64 %77 NonPrivateTexel
++%79 = OpCompositeExtract %5 %78 0
++%80 = OpCompositeExtract %5 %78 1 0
++%82 = OpIAdd %5 %77 %55
++%81 = OpImageRead %32 %64 %82 NonPrivateTexel
++%83 = OpCompositeExtract %5 %81 0
++%85 = OpCompositeConstruct %57 %80 %83
++%84 = OpCompositeConstruct %58 %85 %79
++%86 = OpCompositeExtract %57 %84 0
++%87 = OpCompositeExtract %5 %84 1
++%88 = OpImageSparseTexelsResident %44 %87
++%89 = OpSelect %5 %45 %55 %17
++%90 = OpCompositeInsert %32 %89 %91 0
++%92 = OpSelect %5 %63 %55 %17
++%93 = OpCompositeInsert %32 %92 %90 1
++%94 = OpSelect %5 %75 %55 %17
++%95 = OpCompositeInsert %32 %94 %93 2
++%96 = OpSelect %5 %88 %55 %17
++%97 = OpCompositeInsert %32 %96 %95 3
++%98 = OpIMul %5 %18 %99
++%100 = OpIMul %5 %18 %101
++%102 = OpFunctionCall %5 %25 %100 %31
++%103 = OpCompositeConstruct %32 %42 %42 %42 %42
++OpImageWrite %64 %102 %103 NonPrivateTexel
++%104 = OpBitwiseOr %5 %98 %31
++%105 = OpIMul %5 %18 %101
++%106 = OpIAdd %5 %105 %55
++%107 = OpFunctionCall %5 %25 %106 %31
++%108 = OpCompositeExtract %5 %61 0
++%109 = OpCompositeExtract %5 %61 1
++%110 = OpCompositeConstruct %32 %108 %108 %108 %108
++OpImageWrite %64 %107 %110 NonPrivateTexel
++%111 = OpCompositeConstruct %32 %109 %109 %109 %109
++%112 = OpIAdd %5 %107 %55
++OpImageWrite %64 %112 %111 NonPrivateTexel
++%113 = OpIAdd %5 %98 %114
++%115 = OpIMul %5 %18 %101
++%116 = OpIAdd %5 %115 %47
++%117 = OpFunctionCall %5 %25 %116 %31
++%118 = OpCompositeConstruct %32 %73 %73 %73 %73
++OpImageWrite %64 %117 %118 NonPrivateTexel
++%119 = OpIAdd %5 %98 %120
++%121 = OpIMul %5 %18 %101
++%122 = OpIAdd %5 %121 %31
++%123 = OpFunctionCall %5 %25 %122 %31
++%124 = OpCompositeExtract %5 %86 0
++%125 = OpCompositeExtract %5 %86 1
++%126 = OpCompositeConstruct %32 %124 %124 %124 %124
++OpImageWrite %64 %123 %126 NonPrivateTexel
++%127 = OpCompositeConstruct %32 %125 %125 %125 %125
++%128 = OpIAdd %5 %123 %55
++OpImageWrite %64 %128 %127 NonPrivateTexel
++%129 = OpIAdd %5 %98 %130
++%131 = OpIMul %5 %18 %101
++%132 = OpIAdd %5 %131 %133
++%134 = OpFunctionCall %5 %25 %132 %31
++%135 = OpCompositeExtract %5 %97 0
++%136 = OpCompositeExtract %5 %97 1
++%137 = OpCompositeExtract %5 %97 2
++%138 = OpCompositeExtract %5 %97 3
++%139 = OpCompositeConstruct %32 %135 %135 %135 %135
++OpImageWrite %64 %134 %139 NonPrivateTexel
++%140 = OpCompositeConstruct %32 %136 %136 %136 %136
++%141 = OpIAdd %5 %134 %55
++OpImageWrite %64 %141 %140 NonPrivateTexel
++%142 = OpCompositeConstruct %32 %137 %137 %137 %137
++%143 = OpIAdd %5 %134 %20
++OpImageWrite %64 %143 %142 NonPrivateTexel
++%144 = OpCompositeConstruct %32 %138 %138 %138 %138
++%145 = OpIAdd %5 %134 %47
++OpImageWrite %64 %145 %144 NonPrivateTexel
++OpReturn
++OpFunctionEnd
++%25 = OpFunction %5 None %22
++%23 = OpFunctionParameter %5
++%24 = OpFunctionParameter %5
++%26 = OpLabel
++%27 = OpUDiv %5 %28 %24
++%29 = OpBitwiseAnd %5 %23 %27
++OpReturnValue %29
++OpFunctionEnd
++#endif
+diff --git a/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp b/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp
+new file mode 100644
+index 00000000..a6869c6d
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint16_t>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint16_t2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint16_t>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint16_t2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+diff --git a/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp b/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp
+new file mode 100644
+index 00000000..a6869c6d
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback-16bit.ssbo.sm69.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint16_t>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint16_t2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint16_t>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint16_t2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+diff --git a/shaders/workarounds/raw-sparse-feedback.comp b/shaders/workarounds/raw-sparse-feedback.comp
+new file mode 100644
+index 00000000..85f1fadc
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+diff --git a/shaders/workarounds/raw-sparse-feedback.root-descriptor.comp b/shaders/workarounds/raw-sparse-feedback.root-descriptor.comp
+new file mode 100644
+index 00000000..85f1fadc
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback.root-descriptor.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+diff --git a/shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp b/shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp
+new file mode 100644
+index 00000000..85f1fadc
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback.root-descriptor.sm69.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+diff --git a/shaders/workarounds/raw-sparse-feedback.sm69.comp b/shaders/workarounds/raw-sparse-feedback.sm69.comp
+new file mode 100644
+index 00000000..85f1fadc
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback.sm69.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+diff --git a/shaders/workarounds/raw-sparse-feedback.ssbo.comp b/shaders/workarounds/raw-sparse-feedback.ssbo.comp
+new file mode 100644
+index 00000000..85f1fadc
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback.ssbo.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+diff --git a/shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp b/shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp
+new file mode 100644
+index 00000000..85f1fadc
+--- /dev/null
++++ b/shaders/workarounds/raw-sparse-feedback.ssbo.sm69.comp
+@@ -0,0 +1,29 @@
++RWByteAddressBuffer RWBuf : register(u0);
++ByteAddressBuffer RBuf : register(t0);
++
++struct Results
++{
++	uint t1;
++	uint2 t2;
++	uint u1;
++	uint2 u2;
++	uint4 s;
++};
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_DispatchThreadID)
++{
++	uint4 fb;
++
++	Results r = (Results)0;
++    r.t1 = RBuf.Load<uint>(thr * 4, fb.x);
++    r.t2 = RBuf.Load<uint2>(thr * 8, fb.y);
++    r.u1 = RWBuf.Load<uint>(thr * 4, fb.z);
++    r.u2 = RWBuf.Load<uint2>(thr * 8, fb.w);
++    r.s.x = CheckAccessFullyMapped(fb.x) ? 1 : 0;
++    r.s.y = CheckAccessFullyMapped(fb.y) ? 1 : 0;
++    r.s.z = CheckAccessFullyMapped(fb.z) ? 1 : 0;
++    r.s.w = CheckAccessFullyMapped(fb.w) ? 1 : 0;
++
++    RWBuf.Store<Results>(sizeof(Results) * thr, r);
++}
+-- 
+2.43.0
+

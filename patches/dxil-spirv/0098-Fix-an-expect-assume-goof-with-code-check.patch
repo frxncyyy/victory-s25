@@ -1,0 +1,25 @@
+From eb6cdd3210ac40c5f8db6e483cde166d762bd1c6 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Tue, 24 Nov 2026 11:42:05 +0100
+Subject: [PATCH 098/117] Fix an expect-assume goof with code check.
+
+---
+ opcodes/opcodes_llvm_builtins.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index 6ac5afcb..e358f30b 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -1801,7 +1801,7 @@ bool emit_getelementptr_instruction(Converter::Impl &impl, const llvm::GetElemen
+ 							impl.add(is_in_bounds);
+ 
+ 							ExpectAssumeCodes code;
+-							if (address_space == DXIL::AddressSpace::Thread)
++							if (address_space == DXIL::AddressSpace::GroupShared)
+ 								code = ExpectAssumeGroupSharedGEPOOB;
+ 							else if (global_var && global_var->hasInitializer() && global_var->isConstant())
+ 								code = ExpectAssumeConstantGEPOOB;
+-- 
+2.43.0
+

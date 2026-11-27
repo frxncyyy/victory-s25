@@ -1,0 +1,49 @@
+From 7506dc18ca734575ae008de506ca12a3332f6b1e Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 9 Nov 2026 15:51:43 +0100
+Subject: [PATCH 056/117] Roll dxbc-spirv dependency.
+
+---
+ subprojects/dxbc-spirv     | 2 +-
+ third_party/CMakeLists.txt | 6 ++++++
+ 2 files changed, 7 insertions(+), 1 deletion(-)
+
+diff --git a/subprojects/dxbc-spirv b/subprojects/dxbc-spirv
+index 8dae2d85..d82d9eaa 160000
+--- a/subprojects/dxbc-spirv
++++ b/subprojects/dxbc-spirv
+@@ -1 +1 @@
+-Subproject commit 8dae2d8573af08378c6059aca3d5987da99d20b5
++Subproject commit d82d9eaa6cab5c7277a6839f328e1b4d2f146894
+diff --git a/third_party/CMakeLists.txt b/third_party/CMakeLists.txt
+index 20793f2c..ee05e11e 100644
+--- a/third_party/CMakeLists.txt
++++ b/third_party/CMakeLists.txt
+@@ -59,18 +59,24 @@ add_library(dxbc-spirv STATIC
+         ${DXBC_SPV_SOURCE_DIR}/ir/ir_utils.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_arithmetic.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_arithmetic.h
++        ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_buffer_indexing.cpp
++        ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_buffer_indexing.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_buffer_kind.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_buffer_kind.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_cfg_cleanup.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_cfg_cleanup.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_cfg_convert.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_cfg_convert.h
++        ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_conditions.cpp
++        ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_conditions.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_cse.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_cse.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_derivative.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_derivative.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_descriptor_indexing.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_descriptor_indexing.h
++        ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_eval.cpp
++        ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_eval.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_function.h
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_function.cpp
+         ${DXBC_SPV_SOURCE_DIR}/ir/passes/ir_pass_lower_consume.cpp
+-- 
+2.43.0
+

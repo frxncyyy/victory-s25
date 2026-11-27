@@ -1,0 +1,117 @@
+From 139467f546241c2c6e5ea5451948c2a0c909ebd3 Mon Sep 17 00:00:00 2001
+From: Dale Weiler <weilercdale@gmail.com>
+Date: Mon, 9 Nov 2026 16:57:53 -0500
+Subject: [PATCH 057/117] support thread pointer parameters in internal
+ functions
+
+---
+ dxil_converter.cpp                | 21 +++++++++++++-
+ opcodes/opcodes_llvm_builtins.cpp | 47 +++++++++++++++++++++++++++++--
+ 2 files changed, 65 insertions(+), 3 deletions(-)
+
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index b3a01a89..922c0ddb 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -8550,7 +8550,19 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
+ 
+ 		arg_types.reserve(leaf_func->getFunctionType()->getNumParams());
+ 		for (uint32_t i = 0; i < leaf_func->getFunctionType()->getNumParams(); i++)
+-			arg_types.push_back(get_type_id(leaf_func->getFunctionType()->getParamType(i)));
++		{
++			auto *param_type = leaf_func->getFunctionType()->getParamType(i);
++			if (param_type->getTypeID() == llvm::Type::TypeID::PointerTyID &&
++			    DXIL::AddressSpace(param_type->getPointerAddressSpace()) == DXIL::AddressSpace::Thread)
++			{
++				// Thread pointer parameters are always Function pointers since address space 0 cannot
++				// distinguish Function from Private.
++				arg_types.push_back(
++				    builder().makePointer(spv::StorageClassFunction, get_type_id(param_type->getPointerElementType())));
++			}
++			else
++				arg_types.push_back(get_type_id(param_type));
++		}
+ 
+ 		auto *spv_func =
+ 		    builder().makeFunctionEntry(spv::NoPrecision, get_type_id(leaf_func->getFunctionType()->getReturnType()),
+@@ -8565,7 +8577,14 @@ bool Converter::Impl::build_callee_functions(CFGNodePool &pool,
+ 
+ 		auto arg_iter = leaf_func->arg_begin();
+ 		for (uint32_t i = 0, n = leaf_func->getFunctionType()->getNumParams(); i < n; i++, ++arg_iter)
++		{
+ 			rewrite_value(&*arg_iter, spv_func->getParamId(i));
++			if (arg_iter->getType()->getTypeID() == llvm::Type::TypeID::PointerTyID &&
++			    DXIL::AddressSpace(arg_iter->getType()->getPointerAddressSpace()) == DXIL::AddressSpace::Thread)
++			{
++				handle_to_storage_class[&*arg_iter] = spv::StorageClassFunction;
++			}
++		}
+ 
+ 		auto visit_order = build_function_bb_visit_order_and_register(leaf_func, pool);
+ 
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index 6e1a1300..a8c44621 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -3050,13 +3050,56 @@ static bool emit_composite_construct_instruction(Converter::Impl &impl, const ll
+ }
+ #endif
+ 
++static void emit_copy_memory(Converter::Impl &impl, spv::Id target, spv::Id source)
++{
++	auto *copy = impl.allocate(spv::OpCopyMemory);
++	copy->add_id(target);
++	copy->add_id(source);
++	impl.add(copy);
++}
++
+ bool emit_call_instruction(Converter::Impl &impl, const llvm::CallInst &inst)
+ {
++	struct WriteBack
++	{
++		spv::Id pointer;
++		spv::Id temp;
++	};
++	Vector<WriteBack> write_backs;
++	Vector<spv::Id> args;
++
++	// SPIR-V requires pointer arguments to be variables or function parameters. Thread pointers that are
++	// not a Function variable or parameter are copied into a Function temporary before the call and copied
++	// back after it.
++	for (uint32_t i = 0; i < inst.getNumArgOperands(); i++)
++	{
++		const llvm::Value *arg = inst.getArgOperand(i);
++		auto *type = arg->getType();
++		args.push_back(impl.get_id_for_value(arg));
++
++		if (type->getTypeID() != llvm::Type::TypeID::PointerTyID ||
++		    DXIL::AddressSpace(type->getPointerAddressSpace()) != DXIL::AddressSpace::Thread)
++			continue;
++
++		bool declared = llvm::isa<llvm::AllocaInst>(arg) || llvm::isa<llvm::Argument>(arg);
++		if (declared &&
++		    impl.get_effective_storage_class_fixed(arg, spv::StorageClassFunction) == spv::StorageClassFunction)
++			continue;
++
++		spv::Id temp = impl.create_variable(spv::StorageClassFunction, impl.get_type_id(type->getPointerElementType()));
++		emit_copy_memory(impl, temp, args.back());
++		write_backs.push_back({ args.back(), temp });
++		args.back() = temp;
++	}
++
+ 	auto *call = impl.allocate(spv::OpFunctionCall, &inst);
+ 	call->add_id(impl.get_id_for_value(inst.getCalledFunction()));
+-	for (uint32_t i = 0; i < inst.getNumArgOperands(); i++)
+-		call->add_id(impl.get_id_for_value(inst.getArgOperand(i)));
++	for (auto id : args)
++		call->add_id(id);
+ 	impl.add(call);
++
++	for (auto &write_back : write_backs)
++		emit_copy_memory(impl, write_back.pointer, write_back.temp);
+ 	return true;
+ }
+ 
+-- 
+2.43.0
+

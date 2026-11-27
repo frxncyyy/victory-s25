@@ -1,0 +1,31 @@
+From d8c9ba9c05bdcbad30f559a6043c5e3aafd7edb5 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Fri, 13 Nov 2026 14:04:05 +0100
+Subject: [PATCH 066/117] Ignore cases that also branch to default block.
+
+Very quirky, but these case labels might as well be removed entirely
+since it will be picked up by default.
+---
+ cfg_structurizer_new.cpp | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index 81c99c27..2e2018ab 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -413,6 +413,12 @@ void CFGStructurizer::rewrite_switch_blocks()
+ 				cases.erase(itr);
+ 			}
+ 
++			// If a case label is a duplicate of default, just ignore it. It will be picked up by default path anyway.
++			auto erase_itr = std::remove_if(cases.begin(), cases.end(), [&](const Terminator::Case &c) {
++				return c.node == default_case.node;
++			});
++			cases.erase(erase_itr, cases.end());
++
+ 			// Pretty sure there must be a default case?
+ 			assert(default_case.node);
+ 
+-- 
+2.43.0
+

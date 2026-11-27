@@ -1,0 +1,305 @@
+From c717ccf2dd618172d0b81a1ed30edc8d96162d9d Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Thu, 5 Nov 2026 16:24:24 +0100
+Subject: [PATCH 050/117] Deal with DispatchMesh + GEP.
+
+Need to copy to a temporary payload in a single thread.
+If the GEP points to an array it's possible in theory to optimize this
+to a cooperative thing, but that's very silly to optimize for before
+having a concrete case to ponder.
+
+The test shader is marked invalid because of a SPIRV-Tools bug (see PR 7016).
+---
+ opcodes/dxil/dxil_common.cpp                  | 17 +++-
+ opcodes/dxil/dxil_mesh.cpp                    | 52 +++++++++++-
+ opcodes/opcodes_dxil_builtins.cpp             |  8 +-
+ .../dispatch-mesh-inner-gep.invalid.task      | 81 +++++++++++++++++++
+ .../dispatch-mesh-inner-gep.invalid.task      | 14 ++++
+ spirv_module.cpp                              |  5 ++
+ spirv_module.hpp                              |  9 ++-
+ 7 files changed, 179 insertions(+), 7 deletions(-)
+ create mode 100644 reference/shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task
+ create mode 100644 shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task
+
+diff --git a/opcodes/dxil/dxil_common.cpp b/opcodes/dxil/dxil_common.cpp
+index 4d40886d..878d49f3 100644
+--- a/opcodes/dxil/dxil_common.cpp
++++ b/opcodes/dxil/dxil_common.cpp
+@@ -639,9 +639,10 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
+ 	uint32_t mm_argument_index = 0;
+ 	uint32_t mm_flags = 0;
+ 
+-	switch (op->op)
++	switch (uint32_t(op->op))
+ 	{
+ 	case spv::OpLoad:
++	case spv::PseudoOpMaskedLoad:
+ 		if (vkmm.non_private)
+ 			mm_flags |= spv::MemoryAccessNonPrivatePointerMask;
+ 		if (vkmm.auto_visibility)
+@@ -650,6 +651,7 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
+ 		break;
+ 
+ 	case spv::OpStore:
++	case spv::PseudoOpMaskedStore:
+ 		if (vkmm.non_private)
+ 			mm_flags |= spv::MemoryAccessNonPrivatePointerMask;
+ 		if (vkmm.auto_visibility)
+@@ -657,6 +659,19 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
+ 		mm_argument_index = 2;
+ 		break;
+ 
++	case spv::OpCopyMemory:
++	case spv::PseudoOpMaskedCopyMemory:
++		if (vkmm.non_private)
++			mm_flags |= spv::MemoryAccessNonPrivatePointerMask;
++		if (vkmm.auto_visibility)
++		{
++			mm_flags |= op->num_arguments() == 2
++				            ? spv::MemoryAccessMakePointerAvailableMask
++				            : spv::MemoryAccessMakePointerVisibleMask;
++		}
++		mm_argument_index = op->num_arguments();
++		break;
++
+ 	case spv::OpCooperativeMatrixLoadKHR:
+ 		if (vkmm.non_private)
+ 			mm_flags |= spv::MemoryAccessNonPrivatePointerMask;
+diff --git a/opcodes/dxil/dxil_mesh.cpp b/opcodes/dxil/dxil_mesh.cpp
+index 6e57e0a9..700eb1ee 100644
+--- a/opcodes/dxil/dxil_mesh.cpp
++++ b/opcodes/dxil/dxil_mesh.cpp
+@@ -339,9 +339,59 @@ bool emit_dispatch_mesh_instruction(Converter::Impl &impl, const llvm::CallInst
+ {
+ 	Operation *op = impl.allocate(spv::OpEmitMeshTasksEXT);
+ 
+-	for (unsigned i = 1; i <= 4; i++)
++	for (unsigned i = 1; i <= 3; i++)
+ 		op->add_id(impl.get_id_for_value(instruction->getOperand(i)));
+ 
++	auto *payload = instruction->getOperand(4);
++
++	if (llvm::isa<llvm::GlobalVariable>(payload))
++	{
++		// Direct forwarding.
++		op->add_id(impl.get_id_for_value(payload));
++	}
++	else
++	{
++		auto &builder = impl.builder();
++
++		auto *barrier = impl.allocate(spv::OpControlBarrier);
++		barrier->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
++		barrier->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
++		barrier->add_id(builder.makeUintConstant(spv::MemorySemanticsAcquireReleaseMask | spv::MemorySemanticsWorkgroupMemoryMask));
++		impl.add(barrier);
++
++		auto *data_type = payload->getType()->getPointerElementType();
++		// Indirect forwarding.
++		spv::Id var_id = impl.get_temp_payload(impl.get_type_id(data_type), spv::StorageClassTaskPayloadWorkgroupEXT);
++
++		spv::Id local_id = impl.spirv_module.get_builtin_shader_input(spv::BuiltInLocalInvocationIndex);
++		auto *lane_id = impl.allocate(spv::OpLoad, builder.makeUintType(32));
++		lane_id->add_id(local_id);
++		impl.add(lane_id);
++
++		auto *is_first_lane = impl.allocate(spv::OpIEqual, builder.makeBoolType());
++		is_first_lane->add_id(lane_id->id);
++		is_first_lane->add_id(builder.makeUintConstant(0));
++		impl.add(is_first_lane);
++
++		// Potentially very inefficient if the payload is large, but assumption is that if GEP is used like this, the payload is small.
++		// This never happens in the wild anyway.
++		auto *masked_copy = impl.allocate(spv::PseudoOpMaskedCopyMemory);
++		masked_copy->add_id(var_id);
++		masked_copy->add_id(impl.get_id_for_value(payload));
++
++		if (impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan)
++		{
++			masked_copy->add_literal(0);
++			add_vkmm_access_qualifiers(impl, masked_copy, { true, true, spv::ScopeWorkgroup });
++		}
++
++		masked_copy->add_id(is_first_lane->id);
++
++		impl.add(masked_copy);
++
++		op->add_id(var_id);
++	}
++
+ 	impl.add(op);
+ 	return true;
+ }
+diff --git a/opcodes/opcodes_dxil_builtins.cpp b/opcodes/opcodes_dxil_builtins.cpp
+index 89c58e50..247628de 100644
+--- a/opcodes/opcodes_dxil_builtins.cpp
++++ b/opcodes/opcodes_dxil_builtins.cpp
+@@ -1413,8 +1413,14 @@ bool analyze_dxil_instruction_primary_pass(Converter::Impl &impl, const llvm::Ca
+ 		break;
+ 
+ 	case DXIL::Op::DispatchMesh:
+-		impl.handle_to_storage_class[instruction->getOperand(4)] = spv::StorageClassTaskPayloadWorkgroupEXT;
++	{
++		// It's allowed for Dispatch to take a pointer into groupshared somehow.
++		// We have no way to deal with that other than copying it separately.
++		auto *payload = instruction->getOperand(4);
++		if (llvm::isa<llvm::GlobalVariable>(payload))
++			impl.handle_to_storage_class[payload] = spv::StorageClassTaskPayloadWorkgroupEXT;
+ 		break;
++	}
+ 
+ 	case DXIL::Op::Barrier:
+ 	{
+diff --git a/reference/shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task b/reference/shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task
+new file mode 100644
+index 00000000..a9064588
+--- /dev/null
++++ b/reference/shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task
+@@ -0,0 +1,81 @@
++#version 460
++#extension GL_EXT_mesh_shader : require
++layout(local_size_x = 2, local_size_y = 1, local_size_z = 1) in;
++
++struct _7
++{
++    uint _m0;
++};
++
++shared _7 _10[2];
++taskPayloadSharedEXT _7 _20;
++
++void main()
++{
++    _10[gl_LocalInvocationIndex]._m0 = gl_LocalInvocationIndex;
++    barrier();
++    barrier();
++    if (gl_LocalInvocationIndex == 0u)
++    {
++        _20 = _10[1u];
++    }
++    EmitMeshTasksEXT(1u, 1u, 1u);
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 29
++; Schema: 0
++OpCapability Shader
++OpCapability MeshShadingEXT
++OpCapability VulkanMemoryModel
++OpExtension "SPV_EXT_mesh_shader"
++OpMemoryModel Logical Vulkan
++OpEntryPoint TaskEXT %3 "main" %10 %12 %20
++OpExecutionMode %3 LocalSize 2 1 1
++OpName %3 "main"
++OpName %7 ""
++OpDecorate %12 BuiltIn LocalInvocationIndex
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpConstant %5 2
++%7 = OpTypeStruct %5
++%8 = OpTypeArray %7 %6
++%9 = OpTypePointer Workgroup %8
++%10 = OpVariable %9 Workgroup
++%11 = OpTypePointer Input %5
++%12 = OpVariable %11 Input
++%14 = OpTypePointer Workgroup %5
++%16 = OpConstant %5 0
++%17 = OpConstant %5 264
++%18 = OpConstant %5 1
++%19 = OpTypePointer TaskPayloadWorkgroupEXT %7
++%20 = OpVariable %19 TaskPayloadWorkgroupEXT
++%22 = OpTypeBool
++%24 = OpTypePointer Workgroup %7
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %26
++%26 = OpLabel
++%13 = OpLoad %5 %12
++%15 = OpAccessChain %14 %10 %13 %16
++OpStore %15 %13 MakePointerAvailable|NonPrivatePointer %6
++OpControlBarrier %6 %6 %17
++OpControlBarrier %6 %6 %17
++%21 = OpLoad %5 %12
++%23 = OpIEqual %22 %21 %16
++%25 = OpAccessChain %24 %10 %18
++OpSelectionMerge %28 None
++OpBranchConditional %23 %27 %28
++%27 = OpLabel
++OpCopyMemory %20 %25 None MakePointerVisible|NonPrivatePointer %6
++OpBranch %28
++%28 = OpLabel
++OpEmitMeshTasksEXT %18 %18 %18 %20
++OpFunctionEnd
++#endif
+diff --git a/shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task b/shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task
+new file mode 100644
+index 00000000..b5b7118f
+--- /dev/null
++++ b/shaders/dxil-builtin/dispatch-mesh-inner-gep.invalid.task
+@@ -0,0 +1,14 @@
++struct Payload
++{
++	uint value;
++};
++
++groupshared Payload g_payloads[2];
++
++[numthreads(2, 1, 1)]
++void main(uint t : SV_GroupIndex)
++{
++	g_payloads[t].value = t;
++	GroupMemoryBarrierWithGroupSync();
++	DispatchMesh(1, 1, 1, g_payloads[1]);
++}
+diff --git a/spirv_module.cpp b/spirv_module.cpp
+index f51783e3..d3dbb3e3 100644
+--- a/spirv_module.cpp
++++ b/spirv_module.cpp
+@@ -3720,6 +3720,7 @@ void SPIRVModule::Impl::emit_basic_block(CFGNode *node)
+ 		}
+ 		else if (op->op == spv::PseudoOpReturnCond ||
+ 		         op->op == spv::PseudoOpMaskedLoad ||
++		         op->op == spv::PseudoOpMaskedCopyMemory ||
+ 		         op->op == spv::PseudoOpMaskedStore)
+ 		{
+ 			// Have to ensure we emit loop header before we replace block.
+@@ -3758,6 +3759,10 @@ void SPIRVModule::Impl::emit_basic_block(CFGNode *node)
+ 				{
+ 					inst = std::make_unique<spv::Instruction>(spv::OpStore);
+ 				}
++				else if (op->op == spv::PseudoOpMaskedCopyMemory)
++				{
++					inst = std::make_unique<spv::Instruction>(spv::OpCopyMemory);
++				}
+ 				else
+ 				{
+ 					inner_id = builder.getUniqueId();
+diff --git a/spirv_module.hpp b/spirv_module.hpp
+index 6d4ae7f4..2d53ac60 100644
+--- a/spirv_module.hpp
++++ b/spirv_module.hpp
+@@ -36,10 +36,11 @@ class Function;
+ class Builder;
+ class Instruction;
+ 
+-static constexpr spv::Op PseudoOpReturnCond = spv::Op(0x100000);
+-static constexpr spv::Op PseudoOpInstrumentExternallyVisibleStore = spv::Op(0x100001);
+-static constexpr spv::Op PseudoOpMaskedLoad = spv::Op(0x100002);
+-static constexpr spv::Op PseudoOpMaskedStore = spv::Op(0x100003);
++static constexpr Op PseudoOpReturnCond = Op(0x100000);
++static constexpr Op PseudoOpInstrumentExternallyVisibleStore = Op(0x100001);
++static constexpr Op PseudoOpMaskedLoad = Op(0x100002);
++static constexpr Op PseudoOpMaskedStore = Op(0x100003);
++static constexpr Op PseudoOpMaskedCopyMemory = Op(0x100004);
+ } // namespace spv
+ 
+ namespace dxil_spv
+-- 
+2.43.0
+

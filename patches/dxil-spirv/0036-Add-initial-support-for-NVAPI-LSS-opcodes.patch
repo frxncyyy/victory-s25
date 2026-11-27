@@ -1,0 +1,728 @@
+From e913ec84b2861ede62eb9ceb4ebe878ac46f28ce Mon Sep 17 00:00:00 2001
+From: Jens Peters <jp7677@gmail.com>
+Date: Tue, 13 Oct 2026 19:08:15 +0200
+Subject: [PATCH 036/117] Add initial support for NVAPI LSS opcodes
+
+This adds the op codes needed for The Witcher 3
+and the NVIDIA RTXCR demo.
+
+Uses SPV_NV_linear_swept_spheres.
+
+Co-authored-by: Krzysztof Bogacki <krzysztof.bogacki@leancode.pl>
+---
+ opcodes/dxil/dxil_nvapi.cpp                   | 229 ++++++++++++++++++
+ .../nvapi/ray-query-lss.nvapi.noglsl.comp     | 224 +++++++++++++++++
+ .../shaders/nvapi/rt-lss.nvapi.noglsl.rany    | 110 +++++++++
+ shaders/nvapi/ray-query-lss.nvapi.noglsl.comp |  49 ++++
+ shaders/nvapi/rt-lss.nvapi.noglsl.rany        |  20 ++
+ spirv_module.cpp                              |   9 +
+ 6 files changed, 641 insertions(+)
+ create mode 100644 reference/shaders/nvapi/ray-query-lss.nvapi.noglsl.comp
+ create mode 100644 reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+ create mode 100644 shaders/nvapi/ray-query-lss.nvapi.noglsl.comp
+ create mode 100644 shaders/nvapi/rt-lss.nvapi.noglsl.rany
+
+diff --git a/opcodes/dxil/dxil_nvapi.cpp b/opcodes/dxil/dxil_nvapi.cpp
+index fd064778..21105edb 100644
+--- a/opcodes/dxil/dxil_nvapi.cpp
++++ b/opcodes/dxil/dxil_nvapi.cpp
+@@ -1148,6 +1148,179 @@ static bool emit_nvapi_extn_op_rt_get_intersection_cluster_id(Converter::Impl &i
+ 	return false;
+ }
+ 
++static bool emit_nvapi_extn_op_hit_object_get_position_and_radii(Converter::Impl &impl)
++{
++	auto &builder = impl.builder();
++
++	auto uint32 = builder.makeUintType(32);
++	auto float32 = builder.makeFloatType(32);
++	auto vec3float32 = builder.makeVectorType(float32, 3);
++	auto array2vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(2), 0);
++	auto array2float32 = builder.makeArrayType(float32, builder.makeUintConstant(2), 0);
++
++	builder.addExtension("SPV_NV_linear_swept_spheres");
++	builder.addCapability(spv::CapabilityRayTracingLinearSweptSpheresGeometryNV);
++
++	spv::Id positions = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitLSSPositionsNV);
++	auto *load_positions = impl.allocate(spv::OpLoad, array2vec3float32);
++	load_positions->add_id(positions);
++	impl.add(load_positions);
++
++	spv::Id radii = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitLSSRadiiNV);
++	auto *load_radii = impl.allocate(spv::OpLoad, array2float32);
++	load_radii->add_id(radii);
++	impl.add(load_radii);
++
++	auto o = 0U;
++	for (auto i = 0U; i < 2; i++)
++	{
++		for (auto j = 0U; j < 3; j++)
++		{
++			auto *pos_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
++			pos_extract_op->add_id(load_positions->id);
++			pos_extract_op->add_literal(i);
++			pos_extract_op->add_literal(j);
++			impl.add(pos_extract_op);
++
++			auto *pos_bitcast_op = impl.allocate(spv::OpBitcast, uint32);
++			pos_bitcast_op->add_id(pos_extract_op->id);
++			impl.add(pos_bitcast_op);
++
++			impl.nvapi.fake_doorbell_outputs[o++] = pos_bitcast_op->id;
++		}
++
++		auto *rad_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
++		rad_extract_op->add_id(load_radii->id);
++		rad_extract_op->add_literal(i);
++		impl.add(rad_extract_op);
++
++		auto *rad_bitcast_op = impl.allocate(spv::OpBitcast, uint32);
++		rad_bitcast_op->add_id(rad_extract_op->id);
++		impl.add(rad_bitcast_op);
++
++		impl.nvapi.fake_doorbell_outputs[o++] = rad_bitcast_op->id;
++	}
++
++	return true;
++}
++
++static bool emit_nvapi_extn_op_rt_get_position_and_radii(Converter::Impl &impl, spv::RayQueryIntersection intersection)
++{
++	auto &builder = impl.builder();
++
++	auto uint32 = builder.makeUintType(32);
++	auto float32 = builder.makeFloatType(32);
++	auto vec3float32 = builder.makeVectorType(float32, 3);
++	auto array2vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(2), 0);
++	auto array2float32 = builder.makeArrayType(float32, builder.makeUintConstant(2), 0);
++
++	auto *ray_flags = llvm::dyn_cast<llvm::CallInst>(impl.nvapi.fake_doorbell_inputs[NVAPI_ARGUMENT_SRC0U + 0]);
++	if (ray_flags != nullptr)
++	{
++		spv::Id ray_object_id = 0;
++		if (!build_ray_query_object(impl, ray_flags->getOperand(1), ray_object_id))
++			return false;
++
++		builder.addExtension("SPV_NV_linear_swept_spheres");
++		builder.addCapability(spv::CapabilityRayTracingLinearSweptSpheresGeometryNV);
++
++		auto *positions_op = impl.allocate(spv::OpRayQueryGetIntersectionLSSPositionsNV, array2vec3float32);
++		positions_op->add_id(ray_object_id);
++		positions_op->add_id(builder.makeUintConstant(intersection));
++		impl.add(positions_op);
++
++		auto *radii_op = impl.allocate(spv::OpRayQueryGetIntersectionLSSRadiiNV, array2float32);
++		radii_op->add_id(ray_object_id);
++		radii_op->add_id(builder.makeUintConstant(intersection));
++		impl.add(radii_op);
++
++		auto o = 0U;
++		for (auto i = 0U; i < 2; i++)
++		{
++			for (auto j = 0U; j < 3; j++)
++			{
++				auto *pos_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
++				pos_extract_op->add_id(positions_op->id);
++				pos_extract_op->add_literal(i);
++				pos_extract_op->add_literal(j);
++				impl.add(pos_extract_op);
++
++				auto *pos_bitcast_op = impl.allocate(spv::OpBitcast, uint32);
++				pos_bitcast_op->add_id(pos_extract_op->id);
++				impl.add(pos_bitcast_op);
++
++				impl.nvapi.fake_doorbell_outputs[o++] = pos_bitcast_op->id;
++			}
++
++			auto *rad_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
++			rad_extract_op->add_id(radii_op->id);
++			rad_extract_op->add_literal(i);
++			impl.add(rad_extract_op);
++
++			auto *rad_bitcast_op = impl.allocate(spv::OpBitcast, uint32);
++			rad_bitcast_op->add_id(rad_extract_op->id);
++			impl.add(rad_bitcast_op);
++
++			impl.nvapi.fake_doorbell_outputs[o++] = rad_bitcast_op->id;
++		}
++	}
++
++	return true;
++}
++
++static bool emit_nvapi_extn_op_rt_is_lss_hit(Converter::Impl &impl)
++{
++	auto &builder = impl.builder();
++
++	builder.addExtension("SPV_NV_linear_swept_spheres");
++	builder.addCapability(spv::CapabilityRayTracingLinearSweptSpheresGeometryNV);
++
++	spv::Id hit_is_lss = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitIsLSSNV);
++	auto *load_op = impl.allocate(spv::OpLoad, builder.makeBoolType());
++	load_op->add_id(hit_is_lss);
++	impl.add(load_op);
++
++	auto *select_op = impl.allocate(spv::OpSelect, builder.makeUintType(32));
++	select_op->add_id(load_op->id);
++	select_op->add_id(builder.makeUintConstant(1));
++	select_op->add_id(builder.makeUintConstant(0));
++	impl.add(select_op);
++
++	impl.nvapi.fake_doorbell_outputs[0] = select_op->id;
++	return true;
++}
++
++static bool emit_nvapi_extn_op_rt_is_lss(Converter::Impl &impl, spv::RayQueryIntersection intersection)
++{
++	auto *ray_flags = llvm::dyn_cast<llvm::CallInst>(impl.nvapi.fake_doorbell_inputs[NVAPI_ARGUMENT_SRC0U + 0]);
++	if (ray_flags != nullptr)
++	{
++		auto &builder = impl.builder();
++		spv::Id ray_object_id = 0;
++		if (!build_ray_query_object(impl, ray_flags->getOperand(1), ray_object_id))
++			return false;
++
++		builder.addExtension("SPV_NV_linear_swept_spheres");
++		builder.addCapability(spv::CapabilityRayTracingLinearSweptSpheresGeometryNV);
++
++		auto *op = impl.allocate(spv::OpRayQueryIsLSSHitNV, builder.makeBoolType());
++		op->add_id(ray_object_id);
++		op->add_id(builder.makeUintConstant(intersection));
++		impl.add(op);
++
++		auto *select_op = impl.allocate(spv::OpSelect, builder.makeUintType(32));
++		select_op->add_id(op->id);
++		select_op->add_id(builder.makeUintConstant(1));
++		select_op->add_id(builder.makeUintConstant(0));
++		impl.add(select_op);
++
++		impl.nvapi.fake_doorbell_outputs[0] = select_op->id;
++		return true;
++	}
++
++	return false;
++}
++
+ bool NVAPIState::can_commit_opcode()
+ {
+ 	if (!fake_doorbell_inputs[NVAPI_ARGUMENT_OPCODE])
+@@ -1240,6 +1413,20 @@ bool NVAPIState::can_commit_opcode()
+ 		case NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID:
+ 			return fake_doorbell_inputs[NVAPI_ARGUMENT_SRC0U + 0] != nullptr;
+ 
++		case NV_EXTN_OP_RT_LSS_OBJECT_POSITIONS_AND_RADII:
++			return true;
++
++		case NV_EXTN_OP_RT_CANDIDATE_LSS_OBJECT_POSITIONS_AND_RADII:
++		case NV_EXTN_OP_RT_COMMITTED_LSS_OBJECT_POSITIONS_AND_RADII:
++			return fake_doorbell_inputs[NVAPI_ARGUMENT_SRC0U + 0] != nullptr;
++
++		case NV_EXTN_OP_RT_IS_LSS_HIT:
++			return true;
++
++		case NV_EXTN_OP_RT_CANDIDATE_IS_NONOPAQUE_LSS:
++		case NV_EXTN_OP_RT_COMMITTED_IS_LSS:
++			return fake_doorbell_inputs[NVAPI_ARGUMENT_SRC0U + 0] != nullptr;
++
+ 		default:
+ 			LOGE("NVAPI opcode %u not supported.\n", opcode);
+ 			return false;
+@@ -1378,6 +1565,48 @@ bool NVAPIState::commit_opcode(Converter::Impl &impl, bool analysis)
+ 				return false;
+ 			break;
+ 
++		case NV_EXTN_OP_RT_LSS_OBJECT_POSITIONS_AND_RADII:
++			impl.spirv_module.set_override_spirv_version(0x10400);
++			impl.nvapi.num_expected_clock_outputs = 8;
++			if (!analysis && !emit_nvapi_extn_op_hit_object_get_position_and_radii(impl))
++				return false;
++			break;
++
++		case NV_EXTN_OP_RT_CANDIDATE_LSS_OBJECT_POSITIONS_AND_RADII:
++			impl.spirv_module.set_override_spirv_version(0x10400);
++			impl.nvapi.num_expected_clock_outputs = 8;
++			if (!analysis && !emit_nvapi_extn_op_rt_get_position_and_radii(impl, spv::RayQueryIntersectionRayQueryCandidateIntersectionKHR))
++				return false;
++			break;
++
++		case NV_EXTN_OP_RT_COMMITTED_LSS_OBJECT_POSITIONS_AND_RADII:
++			impl.spirv_module.set_override_spirv_version(0x10400);
++			impl.nvapi.num_expected_clock_outputs = 8;
++			if (!analysis && !emit_nvapi_extn_op_rt_get_position_and_radii(impl, spv::RayQueryIntersectionRayQueryCommittedIntersectionKHR))
++				return false;
++			break;
++
++		case NV_EXTN_OP_RT_IS_LSS_HIT:
++			impl.spirv_module.set_override_spirv_version(0x10400);
++			impl.nvapi.num_expected_clock_outputs = 1;
++			if (!analysis && !emit_nvapi_extn_op_rt_is_lss_hit(impl))
++				return false;
++			break;
++
++		case NV_EXTN_OP_RT_CANDIDATE_IS_NONOPAQUE_LSS:
++			impl.spirv_module.set_override_spirv_version(0x10400);
++			impl.nvapi.num_expected_clock_outputs = 1;
++			if (!analysis && !emit_nvapi_extn_op_rt_is_lss(impl, spv::RayQueryIntersectionRayQueryCandidateIntersectionKHR))
++				return false;
++			break;
++
++		case NV_EXTN_OP_RT_COMMITTED_IS_LSS:
++			impl.spirv_module.set_override_spirv_version(0x10400);
++			impl.nvapi.num_expected_clock_outputs = 1;
++			if (!analysis && !emit_nvapi_extn_op_rt_is_lss(impl, spv::RayQueryIntersectionRayQueryCommittedIntersectionKHR))
++				return false;
++			break;
++
+ 		default:
+ 			return false;
+ 		}
+diff --git a/reference/shaders/nvapi/ray-query-lss.nvapi.noglsl.comp b/reference/shaders/nvapi/ray-query-lss.nvapi.noglsl.comp
+new file mode 100644
+index 00000000..dc38cff7
+--- /dev/null
++++ b/reference/shaders/nvapi/ray-query-lss.nvapi.noglsl.comp
+@@ -0,0 +1,224 @@
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 166
++; Schema: 0
++OpCapability Shader
++OpCapability ImageBuffer
++OpCapability RayQueryKHR
++OpCapability RayTraversalPrimitiveCullingKHR
++OpCapability VulkanMemoryModel
++OpCapability RayTracingLinearSweptSpheresGeometryNV
++OpExtension "SPV_KHR_ray_query"
++OpExtension "SPV_NV_linear_swept_spheres"
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %8 %12 %13 %19 %23
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpDecorate %8 DescriptorSet 0
++OpDecorate %8 Binding 0
++OpDecorate %12 DescriptorSet 0
++OpDecorate %12 Binding 1
++OpDecorate %12 NonReadable
++OpDecorate %13 DescriptorSet 0
++OpDecorate %13 Binding 2
++OpDecorate %13 NonReadable
++OpDecorate %19 BuiltIn LocalInvocationIndex
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 1
++%6 = OpTypeAccelerationStructureKHR
++%7 = OpTypePointer UniformConstant %6
++%8 = OpVariable %7 UniformConstant
++%9 = OpTypeInt 32 0
++%10 = OpTypeImage %9 Buffer 0 0 0 2 R32ui
++%11 = OpTypePointer UniformConstant %10
++%12 = OpVariable %11 UniformConstant
++%13 = OpVariable %11 UniformConstant
++%18 = OpTypePointer Input %9
++%19 = OpVariable %18 Input
++%21 = OpTypeRayQueryKHR
++%22 = OpTypePointer Private %21
++%23 = OpVariable %22 Private
++%24 = OpConstant %9 132
++%25 = OpConstant %9 170
++%26 = OpTypeFloat 32
++%27 = OpConstant %26 1
++%28 = OpConstant %26 5
++%29 = OpConstant %26 2
++%30 = OpConstant %26 6
++%31 = OpConstant %26 3
++%32 = OpConstant %26 7
++%33 = OpTypeVector %26 3
++%35 = OpConstant %26 4
++%37 = OpConstant %26 8
++%38 = OpTypeBool
++%42 = OpConstant %9 0
++%44 = OpConstant %9 1
++%49 = OpConstant %9 2
++%50 = OpTypeVector %9 4
++%53 = OpTypeArray %33 %49
++%54 = OpTypeArray %26 %49
++%87 = OpConstant %9 3
++%90 = OpConstant %9 4
++%93 = OpConstant %9 5
++%96 = OpConstant %9 6
++%99 = OpConstant %9 7
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %158
++%158 = OpLabel
++%14 = OpLoad %10 %13
++%15 = OpLoad %10 %12
++%17 = OpLoad %6 %8
++%20 = OpLoad %9 %19
++%34 = OpCompositeConstruct %33 %27 %29 %31
++%36 = OpCompositeConstruct %33 %28 %30 %32
++OpRayQueryInitializeKHR %23 %17 %24 %25 %34 %35 %36 %37
++%39 = OpRayQueryProceedKHR %38 %23
++OpSelectionMerge %162 None
++OpBranchConditional %39 %159 %162
++%159 = OpLabel
++%40 = OpRayQueryGetRayFlagsKHR %9 %23
++%41 = OpRayQueryIsLSSHitNV %38 %23 %42
++%43 = OpSelect %9 %41 %44 %42
++%45 = OpINotEqual %38 %43 %42
++%46 = OpShiftLeftLogical %9 %20 %44
++%47 = OpSelect %9 %45 %44 %42
++%48 = OpIMul %9 %20 %49
++%51 = OpCompositeConstruct %50 %47 %47 %47 %47
++OpImageWrite %15 %48 %51 NonPrivateTexel
++%52 = OpRayQueryGetRayFlagsKHR %9 %23
++%55 = OpRayQueryGetIntersectionLSSPositionsNV %53 %23 %42
++%56 = OpRayQueryGetIntersectionLSSRadiiNV %54 %23 %42
++%57 = OpCompositeExtract %26 %55 0 0
++%58 = OpBitcast %9 %57
++%59 = OpCompositeExtract %26 %55 0 1
++%60 = OpBitcast %9 %59
++%61 = OpCompositeExtract %26 %55 0 2
++%62 = OpBitcast %9 %61
++%63 = OpCompositeExtract %26 %56 0
++%64 = OpBitcast %9 %63
++%65 = OpCompositeExtract %26 %55 1 0
++%66 = OpBitcast %9 %65
++%67 = OpCompositeExtract %26 %55 1 1
++%68 = OpBitcast %9 %67
++%69 = OpCompositeExtract %26 %55 1 2
++%70 = OpBitcast %9 %69
++%71 = OpCompositeExtract %26 %56 1
++%72 = OpBitcast %9 %71
++%73 = OpBitcast %26 %58
++%74 = OpBitcast %26 %60
++%75 = OpBitcast %26 %62
++%76 = OpBitcast %26 %64
++%77 = OpBitcast %26 %66
++%78 = OpBitcast %26 %68
++%79 = OpBitcast %26 %70
++%80 = OpBitcast %26 %72
++%81 = OpBitcast %9 %73
++%82 = OpCompositeConstruct %50 %81 %81 %81 %81
++OpImageWrite %14 %42 %82 NonPrivateTexel
++%83 = OpBitcast %9 %74
++%84 = OpCompositeConstruct %50 %83 %83 %83 %83
++OpImageWrite %14 %44 %84 NonPrivateTexel
++%85 = OpBitcast %9 %75
++%86 = OpCompositeConstruct %50 %85 %85 %85 %85
++OpImageWrite %14 %49 %86 NonPrivateTexel
++%88 = OpBitcast %9 %76
++%89 = OpCompositeConstruct %50 %88 %88 %88 %88
++OpImageWrite %14 %87 %89 NonPrivateTexel
++%91 = OpBitcast %9 %77
++%92 = OpCompositeConstruct %50 %91 %91 %91 %91
++OpImageWrite %14 %90 %92 NonPrivateTexel
++%94 = OpBitcast %9 %78
++%95 = OpCompositeConstruct %50 %94 %94 %94 %94
++OpImageWrite %14 %93 %95 NonPrivateTexel
++%97 = OpBitcast %9 %79
++%98 = OpCompositeConstruct %50 %97 %97 %97 %97
++OpImageWrite %14 %96 %98 NonPrivateTexel
++%100 = OpBitcast %9 %80
++%101 = OpCompositeConstruct %50 %100 %100 %100 %100
++OpImageWrite %14 %99 %101 NonPrivateTexel
++OpRayQueryTerminateKHR %23
++%102 = OpRayQueryProceedKHR %38 %23
++OpLoopMerge %161 %160 None
++OpBranch %160
++%160 = OpLabel
++OpBranchConditional %102 %159 %161
++%161 = OpLabel
++OpBranch %162
++%162 = OpLabel
++%103 = OpRayQueryGetIntersectionTypeKHR %9 %23 %44
++%104 = OpIEqual %38 %103 %42
++OpSelectionMerge %164 None
++OpBranchConditional %104 %164 %163
++%163 = OpLabel
++%105 = OpRayQueryGetRayFlagsKHR %9 %23
++%106 = OpRayQueryIsLSSHitNV %38 %23 %44
++%107 = OpSelect %9 %106 %44 %42
++%108 = OpINotEqual %38 %107 %42
++%109 = OpShiftLeftLogical %9 %20 %44
++%110 = OpBitwiseOr %9 %109 %44
++%111 = OpSelect %9 %108 %44 %42
++%112 = OpIMul %9 %20 %49
++%113 = OpIAdd %9 %112 %44
++%114 = OpCompositeConstruct %50 %111 %111 %111 %111
++OpImageWrite %15 %113 %114 NonPrivateTexel
++%115 = OpRayQueryGetRayFlagsKHR %9 %23
++%116 = OpRayQueryGetIntersectionLSSPositionsNV %53 %23 %44
++%117 = OpRayQueryGetIntersectionLSSRadiiNV %54 %23 %44
++%118 = OpCompositeExtract %26 %116 0 0
++%119 = OpBitcast %9 %118
++%120 = OpCompositeExtract %26 %116 0 1
++%121 = OpBitcast %9 %120
++%122 = OpCompositeExtract %26 %116 0 2
++%123 = OpBitcast %9 %122
++%124 = OpCompositeExtract %26 %117 0
++%125 = OpBitcast %9 %124
++%126 = OpCompositeExtract %26 %116 1 0
++%127 = OpBitcast %9 %126
++%128 = OpCompositeExtract %26 %116 1 1
++%129 = OpBitcast %9 %128
++%130 = OpCompositeExtract %26 %116 1 2
++%131 = OpBitcast %9 %130
++%132 = OpCompositeExtract %26 %117 1
++%133 = OpBitcast %9 %132
++%134 = OpBitcast %26 %119
++%135 = OpBitcast %26 %121
++%136 = OpBitcast %26 %123
++%137 = OpBitcast %26 %125
++%138 = OpBitcast %26 %127
++%139 = OpBitcast %26 %129
++%140 = OpBitcast %26 %131
++%141 = OpBitcast %26 %133
++%142 = OpBitcast %9 %134
++%143 = OpCompositeConstruct %50 %142 %142 %142 %142
++OpImageWrite %14 %42 %143 NonPrivateTexel
++%144 = OpBitcast %9 %135
++%145 = OpCompositeConstruct %50 %144 %144 %144 %144
++OpImageWrite %14 %44 %145 NonPrivateTexel
++%146 = OpBitcast %9 %136
++%147 = OpCompositeConstruct %50 %146 %146 %146 %146
++OpImageWrite %14 %49 %147 NonPrivateTexel
++%148 = OpBitcast %9 %137
++%149 = OpCompositeConstruct %50 %148 %148 %148 %148
++OpImageWrite %14 %87 %149 NonPrivateTexel
++%150 = OpBitcast %9 %138
++%151 = OpCompositeConstruct %50 %150 %150 %150 %150
++OpImageWrite %14 %90 %151 NonPrivateTexel
++%152 = OpBitcast %9 %139
++%153 = OpCompositeConstruct %50 %152 %152 %152 %152
++OpImageWrite %14 %93 %153 NonPrivateTexel
++%154 = OpBitcast %9 %140
++%155 = OpCompositeConstruct %50 %154 %154 %154 %154
++OpImageWrite %14 %96 %155 NonPrivateTexel
++%156 = OpBitcast %9 %141
++%157 = OpCompositeConstruct %50 %156 %156 %156 %156
++OpImageWrite %14 %99 %157 NonPrivateTexel
++OpBranch %164
++%164 = OpLabel
++OpBranch %165
++%165 = OpLabel
++OpReturn
++OpFunctionEnd
++
+diff --git a/reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany b/reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+new file mode 100644
+index 00000000..abf29a5f
+--- /dev/null
++++ b/reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+@@ -0,0 +1,110 @@
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 74
++; Schema: 0
++OpCapability Shader
++OpCapability UniformBufferArrayDynamicIndexing
++OpCapability SampledImageArrayDynamicIndexing
++OpCapability StorageBufferArrayDynamicIndexing
++OpCapability StorageImageArrayDynamicIndexing
++OpCapability RayTracingKHR
++OpCapability RuntimeDescriptorArray
++OpCapability UniformBufferArrayNonUniformIndexing
++OpCapability SampledImageArrayNonUniformIndexing
++OpCapability StorageBufferArrayNonUniformIndexing
++OpCapability StorageImageArrayNonUniformIndexing
++OpCapability VulkanMemoryModel
++OpCapability RayTracingLinearSweptSpheresGeometryNV
++OpExtension "SPV_EXT_descriptor_indexing"
++OpExtension "SPV_KHR_ray_tracing"
++OpExtension "SPV_NV_linear_swept_spheres"
++OpMemoryModel Logical Vulkan
++OpEntryPoint AnyHitKHR %3 "main" %10 %14 %18 %30 %33
++OpName %3 "main"
++OpName %8 ""
++OpName %10 "payload"
++OpName %12 ""
++OpName %14 "hit"
++OpDecorate %18 BuiltIn HitIsLSSNV
++OpDecorate %30 BuiltIn HitLSSPositionsNV
++OpDecorate %33 BuiltIn HitLSSRadiiNV
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeFloat 32
++%7 = OpTypeVector %6 4
++%8 = OpTypeStruct %5 %7 %7
++%9 = OpTypePointer IncomingRayPayloadKHR %8
++%10 = OpVariable %9 IncomingRayPayloadKHR
++%11 = OpTypeVector %6 2
++%12 = OpTypeStruct %11
++%13 = OpTypePointer HitAttributeKHR %12
++%14 = OpVariable %13 HitAttributeKHR
++%16 = OpTypeBool
++%17 = OpTypePointer Input %16
++%18 = OpVariable %17 Input
++%21 = OpConstant %5 1
++%22 = OpConstant %5 0
++%25 = OpTypeVector %6 3
++%26 = OpConstant %5 2
++%27 = OpTypeArray %25 %26
++%28 = OpTypeArray %6 %26
++%29 = OpTypePointer Input %27
++%30 = OpVariable %29 Input
++%32 = OpTypePointer Input %28
++%33 = OpVariable %32 Input
++%68 = OpTypePointer IncomingRayPayloadKHR %5
++%70 = OpTypePointer IncomingRayPayloadKHR %7
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%60 = OpUndef %7
++OpBranch %73
++%73 = OpLabel
++%19 = OpLoad %16 %18
++%20 = OpSelect %5 %19 %21 %22
++%23 = OpINotEqual %16 %20 %22
++%24 = OpSelect %5 %23 %21 %22
++%31 = OpLoad %27 %30
++%34 = OpLoad %28 %33
++%35 = OpCompositeExtract %6 %31 0 0
++%36 = OpBitcast %5 %35
++%37 = OpCompositeExtract %6 %31 0 1
++%38 = OpBitcast %5 %37
++%39 = OpCompositeExtract %6 %31 0 2
++%40 = OpBitcast %5 %39
++%41 = OpCompositeExtract %6 %34 0
++%42 = OpBitcast %5 %41
++%43 = OpCompositeExtract %6 %31 1 0
++%44 = OpBitcast %5 %43
++%45 = OpCompositeExtract %6 %31 1 1
++%46 = OpBitcast %5 %45
++%47 = OpCompositeExtract %6 %31 1 2
++%48 = OpBitcast %5 %47
++%49 = OpCompositeExtract %6 %34 1
++%50 = OpBitcast %5 %49
++%51 = OpBitcast %6 %36
++%52 = OpBitcast %6 %38
++%53 = OpBitcast %6 %40
++%54 = OpBitcast %6 %42
++%55 = OpBitcast %6 %44
++%56 = OpBitcast %6 %46
++%57 = OpBitcast %6 %48
++%58 = OpBitcast %6 %50
++%59 = OpCompositeInsert %7 %51 %60 0
++%61 = OpCompositeInsert %7 %52 %59 1
++%62 = OpCompositeInsert %7 %53 %61 2
++%63 = OpCompositeInsert %7 %54 %62 3
++%64 = OpCompositeInsert %7 %55 %60 0
++%65 = OpCompositeInsert %7 %56 %64 1
++%66 = OpCompositeInsert %7 %57 %65 2
++%67 = OpCompositeInsert %7 %58 %66 3
++%69 = OpInBoundsAccessChain %68 %10 %22
++OpStore %69 %24
++%71 = OpInBoundsAccessChain %70 %10 %21
++OpStore %71 %63
++%72 = OpInBoundsAccessChain %70 %10 %26
++OpStore %72 %67
++OpReturn
++OpFunctionEnd
++
+diff --git a/shaders/nvapi/ray-query-lss.nvapi.noglsl.comp b/shaders/nvapi/ray-query-lss.nvapi.noglsl.comp
+new file mode 100644
+index 00000000..b54352b5
+--- /dev/null
++++ b/shaders/nvapi/ray-query-lss.nvapi.noglsl.comp
+@@ -0,0 +1,49 @@
++#define NV_SHADER_EXTN_SLOT u127
++#define NV_SHADER_EXTN_REGISTER_SPACE space0
++#include "nvHLSLExtns.h"
++
++RaytracingAccelerationStructure RTAS : register(t0);
++RWStructuredBuffer<bool> RWBool : register(u1);
++RWStructuredBuffer<float> RWFloat : register(u2);
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_GroupIndex)
++{
++	RayQuery<RAY_FLAG_CULL_NON_OPAQUE> q;
++	RayDesc ray;
++	ray.Origin = float3(1, 2, 3);
++	ray.TMin = 4;
++	ray.Direction = float3(5, 6, 7);
++	ray.TMax = 8;
++	q.TraceRayInline(RTAS, RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH, 0xaa, ray);
++
++	while (q.Proceed())
++	{
++		RWBool[2 * thr + 0] = NvRtCandidateIsNonOpaqueLss(q);
++		float2x4 position_and_radii = NvRtCandidateLssObjectPositionsAndRadii(q);
++		RWFloat[0] = position_and_radii[0][0];
++		RWFloat[1] = position_and_radii[0][1];
++		RWFloat[2] = position_and_radii[0][2];
++		RWFloat[3] = position_and_radii[0][3];
++		RWFloat[4] = position_and_radii[1][0];
++		RWFloat[5] = position_and_radii[1][1];
++		RWFloat[6] = position_and_radii[1][2];
++		RWFloat[7] = position_and_radii[1][3];
++
++		q.Abort();
++	}
++
++	if (q.CommittedStatus())
++	{
++		RWBool[2 * thr + 1] = NvRtCommittedIsLss(q);
++		float2x4 position_and_radii = NvRtCommittedLssObjectPositionsAndRadii(q);
++		RWFloat[0] = position_and_radii[0][0];
++		RWFloat[1] = position_and_radii[0][1];
++		RWFloat[2] = position_and_radii[0][2];
++		RWFloat[3] = position_and_radii[0][3];
++		RWFloat[4] = position_and_radii[1][0];
++		RWFloat[5] = position_and_radii[1][1];
++		RWFloat[6] = position_and_radii[1][2];
++		RWFloat[7] = position_and_radii[1][3];
++	}
++}
+diff --git a/shaders/nvapi/rt-lss.nvapi.noglsl.rany b/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+new file mode 100644
+index 00000000..be89e800
+--- /dev/null
++++ b/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+@@ -0,0 +1,20 @@
++#define NV_SHADER_EXTN_SLOT u127
++#define NV_SHADER_EXTN_REGISTER_SPACE space0
++#include "nvHLSLExtns.h"
++
++struct Payload
++{
++	bool lss;
++	float4 sphere0;
++	float4 sphere1;
++};
++
++[shader("anyhit")]
++void RayHit(inout Payload payload, BuiltInTriangleIntersectionAttributes attr)
++{
++	payload.lss = NvRtIsLssHit();
++
++	float2x4 spheres = NvRtLssObjectPositionsAndRadii();
++	payload.sphere0 = spheres[0];
++	payload.sphere1 = spheres[1];
++}
+diff --git a/spirv_module.cpp b/spirv_module.cpp
+index 8e48b465..c5a64e74 100644
+--- a/spirv_module.cpp
++++ b/spirv_module.cpp
+@@ -276,6 +276,15 @@ spv::Id SPIRVModule::Impl::get_type_for_builtin(spv::BuiltIn builtin, bool &requ
+ 	case spv::BuiltInClusterIDNV:
+ 		return builder.makeUintType(32);
+ 
++	case spv::BuiltInHitLSSPositionsNV:
++		return builder.makeArrayType(builder.makeVectorType(builder.makeFloatType(32), 3), builder.makeUintConstant(2), 0);
++
++	case spv::BuiltInHitLSSRadiiNV:
++		return builder.makeArrayType(builder.makeFloatType(32), builder.makeUintConstant(2), 0);
++
++	case spv::BuiltInHitIsLSSNV:
++		return builder.makeBoolType();
++
+ 	default:
+ 		return 0;
+ 	}
+-- 
+2.43.0
+

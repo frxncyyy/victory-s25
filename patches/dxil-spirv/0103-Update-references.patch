@@ -1,0 +1,112 @@
+From 80970d31a7881c1352a1f25099536c94b381fee7 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Tue, 24 Nov 2026 15:38:38 +0100
+Subject: [PATCH 103/117] Update references
+
+---
+ reference/shaders/rov/rov-branch-early-return.frag | 4 ++--
+ reference/shaders/rov/rov-branch.frag              | 2 +-
+ reference/shaders/rov/rov-inloop-2.frag            | 2 +-
+ reference/shaders/rov/rov-inloop.frag              | 2 +-
+ reference/shaders/rov/rov-undef.frag               | 2 +-
+ 5 files changed, 6 insertions(+), 6 deletions(-)
+
+diff --git a/reference/shaders/rov/rov-branch-early-return.frag b/reference/shaders/rov/rov-branch-early-return.frag
+index b4d56868..66f6f553 100644
+--- a/reference/shaders/rov/rov-branch-early-return.frag
++++ b/reference/shaders/rov/rov-branch-early-return.frag
+@@ -48,6 +48,7 @@ void main()
+         imageStore(_9, ivec2(uvec2(_25, _26)), vec4(_47.x + 1.0, _47.y + 2.0, _47.z + 3.0, _47.w + 4.0));
+         _94 = true;
+     }
++    SPIRV_Cross_endInvocationInterlock();
+     if (_94)
+     {
+         uint _77 = _25 ^ 1u;
+@@ -55,7 +56,6 @@ void main()
+         vec4 _79 = imageLoad(_10, ivec2(uvec2(_77, _78)));
+         imageStore(_10, ivec2(uvec2(_77, _78)), vec4(_79.x + 1.0, _79.y + 2.0, _79.z + 3.0, _79.w + 4.0));
+     }
+-    SPIRV_Cross_endInvocationInterlock();
+ }
+ 
+ 
+@@ -184,6 +184,7 @@ OpBranch %101
+ OpBranch %102
+ %102 = OpLabel
+ %94 = OpPhi %44 %96 %101 %95 %98
++OpEndInvocationInterlockEXT
+ OpSelectionMerge %104 None
+ OpBranchConditional %94 %103 %104
+ %103 = OpLabel
+@@ -206,7 +207,6 @@ OpBranch %104
+ %104 = OpLabel
+ OpBranch %105
+ %105 = OpLabel
+-OpEndInvocationInterlockEXT
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/rov/rov-branch.frag b/reference/shaders/rov/rov-branch.frag
+index 91450d5a..dca0badf 100644
+--- a/reference/shaders/rov/rov-branch.frag
++++ b/reference/shaders/rov/rov-branch.frag
+@@ -150,9 +150,9 @@ OpBranch %75
+ OpImageWrite %16 %70 %71 MakeTexelAvailable|NonPrivateTexel %49
+ OpBranch %75
+ %75 = OpLabel
++OpEndInvocationInterlockEXT
+ OpBranch %76
+ %76 = OpLabel
+-OpEndInvocationInterlockEXT
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/rov/rov-inloop-2.frag b/reference/shaders/rov/rov-inloop-2.frag
+index 46504594..2a6b5997 100644
+--- a/reference/shaders/rov/rov-inloop-2.frag
++++ b/reference/shaders/rov/rov-inloop-2.frag
+@@ -157,9 +157,9 @@ OpBranchConditional %63 %68 %70
+ %70 = OpLabel
+ OpBranch %71
+ %71 = OpLabel
++OpEndInvocationInterlockEXT
+ OpBranch %72
+ %72 = OpLabel
+-OpEndInvocationInterlockEXT
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/rov/rov-inloop.frag b/reference/shaders/rov/rov-inloop.frag
+index 50a0926b..4d7d9fb5 100644
+--- a/reference/shaders/rov/rov-inloop.frag
++++ b/reference/shaders/rov/rov-inloop.frag
+@@ -195,9 +195,9 @@ OpBranch %98
+ %98 = OpLabel
+ OpBranchConditional %86 %99 %97
+ %99 = OpLabel
++OpEndInvocationInterlockEXT
+ OpBranch %100
+ %100 = OpLabel
+-OpEndInvocationInterlockEXT
+ %87 = OpAccessChain %17 %12 %40
+ %88 = OpLoad %5 %87
+ %89 = OpFDiv %5 %35 %88
+diff --git a/reference/shaders/rov/rov-undef.frag b/reference/shaders/rov/rov-undef.frag
+index 8b7dafd7..e426320c 100644
+--- a/reference/shaders/rov/rov-undef.frag
++++ b/reference/shaders/rov/rov-undef.frag
+@@ -188,9 +188,9 @@ OpImageWrite %13 %83 %82 MakeTexelAvailable|NonPrivateTexel %25
+ OpImageWrite %13 %85 %84 MakeTexelAvailable|NonPrivateTexel %25
+ OpBranch %94
+ %94 = OpLabel
++OpEndInvocationInterlockEXT
+ OpBranch %95
+ %95 = OpLabel
+-OpEndInvocationInterlockEXT
+ OpReturn
+ OpFunctionEnd
+ %49 = OpFunction %5 None %46
+-- 
+2.43.0
+

@@ -1,0 +1,72 @@
+From 694cc674380a47767b56d63b9dec196aec963115 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Tue, 24 Nov 2026 22:41:14 +0100
+Subject: [PATCH 106/117] Only run fixup passes after structurizer has run.
+
+---
+ dxil_converter.cpp | 16 +++-------------
+ dxil_converter.hpp |  2 ++
+ dxil_spirv_c.cpp   |  5 +++++
+ 3 files changed, 10 insertions(+), 13 deletions(-)
+
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index 65b4e14e..9ef03a6a 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -9426,21 +9426,11 @@ ConvertedFunction Converter::Impl::convert_entry_point()
+ 	{
+ 		result.entry.entry = convert_function(visit_order, true);
+ 
+-		// These passes can be run before structurization.
+-		if (shader_analysis.require_subgroup_shuffles)
+-		{
+-			CFGStructurizer cfg{result.entry.entry, pool, spirv_module};
+-			cfg.flatten_subgroup_shuffles();
+-		}
+-
+-		if (options.quirks.fixup_loop_header_undef_phis)
+-		{
+-			CFGStructurizer cfg{result.entry.entry, pool, spirv_module};
+-			cfg.fixup_loop_header_undef_phis();
+-		}
+-
+ 		result.entry.func = spirv_module.get_entry_function();
+ 
++		result.entry.fixup_passes.flatten_subgroup_shuffles = shader_analysis.require_subgroup_shuffles;
++		result.entry.fixup_passes.fixup_loop_header_undef_phis = options.quirks.fixup_loop_header_undef_phis;
++
+ 		// These passes cannot and should not be run before structurizer.
+ 		result.entry.fixup_passes.stage_io_analysis =
+ 			execution_model == spv::ExecutionModelVertex ||
+diff --git a/dxil_converter.hpp b/dxil_converter.hpp
+index 1c8b96f1..3b388dec 100644
+--- a/dxil_converter.hpp
++++ b/dxil_converter.hpp
+@@ -48,6 +48,8 @@ struct ConvertedFunction
+ 
+ 		struct
+ 		{
++			bool flatten_subgroup_shuffles;
++			bool fixup_loop_header_undef_phis;
+ 			bool stage_io_analysis;
+ 			bool rov_analysis;
+ 			bool rewrite_auto_group_shared_barrier;
+diff --git a/dxil_spirv_c.cpp b/dxil_spirv_c.cpp
+index f2e9060f..1382ada9 100644
+--- a/dxil_spirv_c.cpp
++++ b/dxil_spirv_c.cpp
+@@ -818,6 +818,11 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
+ 		else
+ 			structurizer.run_structurizer();
+ 
++		if (entry_point.entry.fixup_passes.fixup_loop_header_undef_phis)
++			structurizer.fixup_loop_header_undef_phis();
++		if (entry_point.entry.fixup_passes.flatten_subgroup_shuffles)
++			structurizer.flatten_subgroup_shuffles();
++
+ 		if (entry_point.entry.fixup_passes.rewrite_auto_group_shared_barrier)
+ 			structurizer.rewrite_auto_group_shared_barrier();
+ 
+-- 
+2.43.0
+

@@ -1,0 +1,34 @@
+From a781dce9b5f2dd076f419d7f98dcc2dcf5f011d5 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Tue, 17 Nov 2026 13:02:38 +0100
+Subject: [PATCH 087/117] Only consider helpers when traversing to merged
+ back-edge.
+
+---
+ cfg_structurizer_new.cpp | 7 +++++--
+ 1 file changed, 5 insertions(+), 2 deletions(-)
+
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index e51312b8..dfdee878 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -129,11 +129,14 @@ bool CFGStructurizer::ensure_valid_phi_rewrites(CFGNode *node)
+ 			else if (has_existing_interposing)
+ 			{
+ 				// Need to figure out which succ is the correct path and rewrite in that direction.
+-				// If we have interposers it's all direct branches.
++				// If we have interposers it's all direct branches through helper blocks.
+ 				for (auto *succ : ib->succ)
+ 				{
+ 					auto *scan = succ;
+-					while (scan != node && scan->succ.size() == 1)
++
++					// Do not traverse through user blocks. Multiple paths could lead to node, but only one path
++					// can lead there through helpers only.
++					while (scan != node && scan->succ.size() == 1 && scan->helper)
+ 						scan = scan->succ.front();
+ 
+ 					if (scan == node || scan->succ_back_edge == node)
+-- 
+2.43.0
+

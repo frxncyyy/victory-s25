@@ -1,0 +1,149 @@
+From 21412a9158b5fa760c26bc365aeb90f1d5b83ce3 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 2 Nov 2026 17:21:55 +0100
+Subject: [PATCH 028/117] Do not crash on GetDimensions == BDA.
+
+---
+ opcodes/dxil/dxil_sampling.cpp                |  8 ++
+ .../bda-getdimensions.root-descriptor.comp    | 90 +++++++++++++++++++
+ .../bda-getdimensions.root-descriptor.comp    | 12 +++
+ 3 files changed, 110 insertions(+)
+ create mode 100644 reference/shaders/resources/bda-getdimensions.root-descriptor.comp
+ create mode 100644 shaders/resources/bda-getdimensions.root-descriptor.comp
+
+diff --git a/opcodes/dxil/dxil_sampling.cpp b/opcodes/dxil/dxil_sampling.cpp
+index 98505cba..3120e3c8 100644
+--- a/opcodes/dxil/dxil_sampling.cpp
++++ b/opcodes/dxil/dxil_sampling.cpp
+@@ -996,6 +996,14 @@ bool emit_get_dimensions_instruction(Converter::Impl &impl, const llvm::CallInst
+ 	bool has_samples = false;
+ 	bool has_lod = false;
+ 
++	if (meta.storage == spv::StorageClassPhysicalStorageBuffer)
++	{
++		// Undefined what happens, but we must not crash.
++		access_meta.forced_composite = false;
++		impl.rewrite_value(instruction, builder.makeUintConstant(UINT32_MAX));
++		return true;
++	}
++
+ 	if (meta.storage == spv::StorageClassStorageBuffer)
+ 	{
+ 		if (meta.index_offset_id)
+diff --git a/reference/shaders/resources/bda-getdimensions.root-descriptor.comp b/reference/shaders/resources/bda-getdimensions.root-descriptor.comp
+new file mode 100644
+index 00000000..4c98a39b
+--- /dev/null
++++ b/reference/shaders/resources/bda-getdimensions.root-descriptor.comp
+@@ -0,0 +1,90 @@
++#version 460
++#extension GL_EXT_buffer_reference2 : require
++#extension GL_EXT_buffer_reference_uvec2 : require
++layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
++
++layout(buffer_reference) buffer PhysicalPointerUintArray;
++
++uint _25;
++
++layout(buffer_reference, buffer_reference_align = 4, std430) buffer PhysicalPointerUintArray
++{
++    uint value[];
++};
++
++layout(push_constant, std430) uniform RootConstants
++{
++    uvec2 _m0;
++    uvec2 _m1;
++    uvec2 _m2;
++    uvec2 _m3;
++} registers;
++
++void main()
++{
++    PhysicalPointerUintArray(registers._m2).value[0u] = 4294967295u;
++    PhysicalPointerUintArray(registers._m2).value[1u] = 4294967295u;
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 29
++; Schema: 0
++OpCapability Shader
++OpCapability VulkanMemoryModel
++OpCapability PhysicalStorageBufferAddresses
++OpExtension "SPV_KHR_physical_storage_buffer"
++OpMemoryModel PhysicalStorageBuffer64 Vulkan
++OpEntryPoint GLCompute %3 "main" %9
++OpExecutionMode %3 LocalSize 1 1 1
++OpName %3 "main"
++OpName %7 "RootConstants"
++OpName %9 "registers"
++OpName %20 "PhysicalPointerUintArray"
++OpMemberName %20 0 "value"
++OpDecorate %7 Block
++OpMemberDecorate %7 0 Offset 0
++OpMemberDecorate %7 1 Offset 8
++OpMemberDecorate %7 2 Offset 16
++OpMemberDecorate %7 3 Offset 24
++OpDecorate %19 ArrayStride 4
++OpMemberDecorate %20 0 Offset 0
++OpDecorate %20 Block
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeVector %5 2
++%7 = OpTypeStruct %6 %6 %6 %6
++%8 = OpTypePointer PushConstant %7
++%9 = OpVariable %8 PushConstant
++%10 = OpTypePointer PushConstant %6
++%12 = OpConstant %5 2
++%15 = OpConstant %5 1
++%17 = OpConstant %5 4294967295
++%18 = OpConstant %5 0
++%19 = OpTypeRuntimeArray %5
++%20 = OpTypeStruct %19
++%21 = OpTypePointer PhysicalStorageBuffer %20
++%23 = OpTypePointer PhysicalStorageBuffer %5
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%25 = OpUndef %5
++OpBranch %28
++%28 = OpLabel
++%11 = OpAccessChain %10 %9 %12
++%13 = OpLoad %6 %11
++%14 = OpAccessChain %10 %9 %15
++%16 = OpLoad %6 %14
++%22 = OpBitcast %21 %13
++%24 = OpInBoundsAccessChain %23 %22 %18 %18
++OpStore %24 %17 Aligned|NonPrivatePointer 4
++%26 = OpBitcast %21 %13
++%27 = OpInBoundsAccessChain %23 %26 %18 %15
++OpStore %27 %17 Aligned|NonPrivatePointer 4
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/shaders/resources/bda-getdimensions.root-descriptor.comp b/shaders/resources/bda-getdimensions.root-descriptor.comp
+new file mode 100644
+index 00000000..14dd2a23
+--- /dev/null
++++ b/shaders/resources/bda-getdimensions.root-descriptor.comp
+@@ -0,0 +1,12 @@
++RWStructuredBuffer<uint> B : register(u0);
++ByteAddressBuffer BAB : register(t0);
++
++[numthreads(1, 1, 1)]
++void main()
++{
++	uint count, stride;
++	B.GetDimensions(count, stride);
++	B[0] = count;
++	BAB.GetDimensions(count);
++	B[1] = count;
++}
+-- 
+2.43.0
+

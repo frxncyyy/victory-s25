@@ -1,0 +1,34 @@
+From fc14ca26aa7e06bdf49757301c3cb1118edb4615 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 25 Nov 2026 14:27:46 +0100
+Subject: [PATCH 112/117] Fixup idom_children in retarget_succ.
+
+Shouldn't be needed, but ...
+---
+ cfg_structurizer_operations.cpp | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/cfg_structurizer_operations.cpp b/cfg_structurizer_operations.cpp
+index 339a4633..64c70a85 100644
+--- a/cfg_structurizer_operations.cpp
++++ b/cfg_structurizer_operations.cpp
+@@ -473,6 +473,7 @@ CFGNode *CFGStructurizer::create_helper_succ_block(CFGNode *node)
+ 	succ_node->backward_post_visit_order = node->backward_post_visit_order;
+ 
+ 	std::swap(succ_node->succ, node->succ);
++	std::swap(succ_node->idom_children, node->idom_children);
+ 	// Do not swap back edges, only forward edges.
+ 
+ 	succ_node->immediate_post_dominator = node->immediate_post_dominator;
+@@ -489,6 +490,7 @@ CFGNode *CFGStructurizer::create_helper_succ_block(CFGNode *node)
+ 	retarget_succ_from(succ_node, node);
+ 
+ 	node->add_branch(succ_node);
++	node->idom_children.push_back(succ_node);
+ 	return succ_node;
+ }
+ }
+\ No newline at end of file
+-- 
+2.43.0
+

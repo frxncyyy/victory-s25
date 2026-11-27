@@ -1,0 +1,141 @@
+From 8582d3d9a381bb9f99a2617edc794a17963aacd0 Mon Sep 17 00:00:00 2001
+From: Afnan Mojumder <afnan.mojumder@gmail.com>
+Date: Sun, 1 Nov 2026 01:51:33 +0600
+Subject: [PATCH 022/117] dxil: Constant-fold IsHelperLane to false outside
+ Fragment shaders.
+
+SM 6.6 permits calling IsHelperLane() across all shader execution models,
+with the HLSL specification defining the result as false outside pixel
+shaders. In unoptimized builds (-Od), DXC retains the intrinsic call
+in non-fragment stages. Emitting OpIsHelperInvocationEXT produces invalid
+SPIR-V as the instruction requires the Fragment execution model.
+
+Check Converter::Impl::execution_model and rewrite the instruction to a
+constant false when called outside Fragment execution models.
+
+Fixes #338.
+---
+ opcodes/dxil/dxil_pixel_ops.cpp               |  6 ++
+ .../helperlane-nonfragment.sm66.Od.vert       | 67 +++++++++++++++++++
+ .../helperlane-nonfragment.sm66.Od.vert       |  4 ++
+ test_shaders.py                               |  2 +
+ 4 files changed, 79 insertions(+)
+ create mode 100644 reference/shaders/stages/helperlane-nonfragment.sm66.Od.vert
+ create mode 100644 shaders/stages/helperlane-nonfragment.sm66.Od.vert
+
+diff --git a/opcodes/dxil/dxil_pixel_ops.cpp b/opcodes/dxil/dxil_pixel_ops.cpp
+index 54137b36..6b5b412f 100644
+--- a/opcodes/dxil/dxil_pixel_ops.cpp
++++ b/opcodes/dxil/dxil_pixel_ops.cpp
+@@ -354,6 +354,12 @@ bool emit_inner_coverage_instruction(Converter::Impl &impl, const llvm::CallInst
+ 
+ bool emit_is_helper_lane_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+ {
++	if (impl.execution_model != spv::ExecutionModelFragment)
++	{
++		impl.rewrite_value(instruction, impl.builder().makeBoolConstant(false));
++		return true;
++	}
++
+ 	auto *op = impl.allocate(spv::OpIsHelperInvocationEXT, instruction);
+ 	impl.add(op);
+ 	return true;
+diff --git a/reference/shaders/stages/helperlane-nonfragment.sm66.Od.vert b/reference/shaders/stages/helperlane-nonfragment.sm66.Od.vert
+new file mode 100644
+index 00000000..a3cca95f
+--- /dev/null
++++ b/reference/shaders/stages/helperlane-nonfragment.sm66.Od.vert
+@@ -0,0 +1,67 @@
++#version 460
++
++const uint _12[1] = uint[](0u);
++
++void main()
++{
++    float _17 = float(false);
++    gl_Position.x = _17;
++    gl_Position.y = _17;
++    gl_Position.z = _17;
++    gl_Position.w = _17;
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 32
++; Schema: 0
++OpCapability Shader
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint Vertex %3 "main" %8 %14
++OpName %3 "main"
++OpName %8 "SV_Position"
++OpDecorate %8 BuiltIn Position
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeFloat 32
++%6 = OpTypeVector %5 4
++%7 = OpTypePointer Output %6
++%8 = OpVariable %7 Output
++%9 = OpTypeInt 32 0
++%10 = OpConstant %9 1
++%11 = OpTypeArray %9 %10
++%12 = OpConstantNull %11
++%13 = OpTypePointer Private %11
++%14 = OpVariable %13 Private %12
++%15 = OpTypeBool
++%16 = OpConstantFalse %15
++%18 = OpConstant %5 1
++%19 = OpConstant %5 0
++%20 = OpTypePointer Private %9
++%22 = OpConstant %9 0
++%24 = OpTypePointer Output %5
++%28 = OpConstant %9 2
++%30 = OpConstant %9 3
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %31
++%31 = OpLabel
++%17 = OpSelect %5 %16 %18 %19
++%21 = OpAccessChain %20 %14 %22
++%23 = OpLoad %9 %21
++%25 = OpAccessChain %24 %8 %22
++OpStore %25 %17
++%26 = OpAccessChain %24 %8 %10
++OpStore %26 %17
++%27 = OpAccessChain %24 %8 %28
++OpStore %27 %17
++%29 = OpAccessChain %24 %8 %30
++OpStore %29 %17
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/shaders/stages/helperlane-nonfragment.sm66.Od.vert b/shaders/stages/helperlane-nonfragment.sm66.Od.vert
+new file mode 100644
+index 00000000..744296bb
+--- /dev/null
++++ b/shaders/stages/helperlane-nonfragment.sm66.Od.vert
+@@ -0,0 +1,4 @@
++float4 main() : SV_Position
++{
++	return IsHelperLane() ? 1.0 : 0.0;
++}
+diff --git a/test_shaders.py b/test_shaders.py
+index a659f89c..20d5bf05 100755
+--- a/test_shaders.py
++++ b/test_shaders.py
+@@ -114,6 +114,8 @@ def cross_compile_dxil(shader, args, paths, is_asm):
+             dxil_cmd += ['-denorm', 'preserve']
+         if '.no-legacy-cbuf-layout.' in shader:
+             dxil_cmd += ['-no-legacy-cbuf-layout']
++        if '.Od.' in shader:
++            dxil_cmd += ['-Od']
+         subprocess.check_call(dxil_cmd)
+     else:
+         dxil_path = shader
+-- 
+2.43.0
+

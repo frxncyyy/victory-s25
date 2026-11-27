@@ -1,0 +1,40 @@
+From 54dbb2cb708df2bfe8ccd6df602738123c7b680b Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 26 Oct 2026 17:45:30 +0100
+Subject: [PATCH 015/117] Allow fuzzing Mesa outputs too.
+
+---
+ misc/fuzzer.cpp | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
+
+diff --git a/misc/fuzzer.cpp b/misc/fuzzer.cpp
+index 2e5c82ea..001ee54d 100644
+--- a/misc/fuzzer.cpp
++++ b/misc/fuzzer.cpp
+@@ -208,7 +208,11 @@ static bool validate_fuzzing_result(Device &device, FuzzState &state)
+ 			continue;
+ 		}
+ 
+-		if (state.simulated[i] != structured[i])
++		if (state.simulated[i] != structured[i]
++#ifdef TEST_UNSTRUCTURED
++			|| state.simulated[i] != unstructured[i]
++#endif
++			)
+ 		{
+ 			LOGE("Fuzzing failed at word %zu, expected %u, got %u.\n", i, state.simulated[i], structured[i]);
+ 
+@@ -227,8 +231,8 @@ static bool validate_fuzzing_result(Device &device, FuzzState &state)
+ 				auto ours = decode_feedback(structured[start_index + j]);
+ 				auto sim = decode_feedback(state.simulated[start_index + j]);
+ #ifdef TEST_UNSTRUCTURED
+-				auto ref = decode_feedback(unstructured[start_index + j]);
+-				LOGI("Feedback[%u] = ref [%s] | ours [%s] | sim [%s]\n", j, ref.c_str(), ours.c_str(), sim.c_str());
++				auto mesa = decode_feedback(unstructured[start_index + j]);
++				LOGI("Feedback[%u] = mesa [%s] | ours [%s] | sim [%s]\n", j, mesa.c_str(), ours.c_str(), sim.c_str());
+ #else
+ 				LOGI("Feedback[%u] = ours [%s] | sim [%s]\n", j, ours.c_str(), sim.c_str());
+ #endif
+-- 
+2.43.0
+

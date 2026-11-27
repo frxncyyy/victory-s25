@@ -1,0 +1,25 @@
+From e406f7ff4d0114b2b2cded6fa86852e334cf4bde Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 16 Nov 2026 13:21:51 +0100
+Subject: [PATCH 068/117] Fix switch goof.
+
+---
+ cfg_structurizer_new.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index 202e42ee..a6b4d2b4 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -1150,7 +1150,7 @@ void CFGStructurizer::route_branches(CFGNode *node,
+ 		Vector<CFGNode *> handled;
+ 		for (auto &c : node->ir.terminator.cases)
+ 		{
+-			if (has_element(handled, c.node))
++			if (has_element(handled, c.node) || c.node == merge_node)
+ 				continue;
+ 			handled.push_back(c.node);
+ 			enter_succ(node, c.node, break_levels, merge_node);
+-- 
+2.43.0
+

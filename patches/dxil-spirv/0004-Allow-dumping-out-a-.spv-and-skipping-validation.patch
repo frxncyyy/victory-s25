@@ -1,0 +1,182 @@
+From c7ac15e540ad7185228a8a1b0b77d6eb6b37ccd9 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 12 Oct 2026 18:16:02 +0200
+Subject: [PATCH 004/117] Allow dumping out a .spv and skipping validation.
+
+---
+ CMakeLists.txt            |  9 +++--
+ misc/structurize_test.cpp | 80 +++++++++++++++++++++++++++++++++------
+ 2 files changed, 74 insertions(+), 15 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index d04c0b85..d8323047 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -33,6 +33,7 @@ set_target_properties(dxil-debug PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ 
+ option(DXIL_SPIRV_CLI "Enable CLI support." ON)
+ option(DXIL_SPIRV_NATIVE_LLVM "Enable native LLVM support." OFF)
++option(DXIL_SPV_MISC_CLI "Enable misc CLI apps." OFF)
+ 
+ include(GNUInstallDirs)
+ 
+@@ -129,14 +130,16 @@ target_compile_options(dxil-spirv-c-static PRIVATE ${DXIL_SPV_CXX_FLAGS})
+ set_target_properties(dxil-spirv-c-static PROPERTIES PUBLIC_HEADERS dxil_spirv_c.h)
+ set_target_properties(dxil-spirv-c-static PROPERTIES POSITION_INDEPENDENT_CODE ON)
+ 
+-if (DXIL_SPIRV_CLI)
++if (DXIL_SPIRV_CLI OR DXIL_SPIRV_MISC_CLI)
+     add_library(cli-parser STATIC
+             third_party/cli_parser/cli_parser.hpp
+             third_party/cli_parser/cli_parser.cpp)
+     target_include_directories(cli-parser PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/third_party/cli_parser)
+     target_link_libraries(cli-parser PUBLIC dxil-debug)
+     target_compile_options(cli-parser PRIVATE ${DXIL_SPV_CXX_FLAGS})
++endif()
+ 
++if (DXIL_SPIRV_CLI)
+     add_executable(dxil-spirv dxil_spirv.cpp)
+     add_executable(dxil-extract dxil_extract.cpp)
+     target_link_libraries(dxil-spirv PRIVATE dxil-spirv-c-shared cli-parser SPIRV-Tools-static spirv-cross-c dxil-debug)
+@@ -185,11 +188,9 @@ install(TARGETS dxil-spirv-c-shared
+         PUBLIC_HEADER DESTINATION ${CMAKE_INSTALL_INCLUDEDIR}/dxil-spirv)
+ install(EXPORT dxil_spirv_c_sharedConfig DESTINATION ${CMAKE_INSTALL_DATAROOTDIR}/dxil_spirv_c_shared/cmake)
+ 
+-option(DXIL_SPV_MISC_CLI "Enable misc CLI apps." OFF)
+-
+ if (DXIL_SPV_MISC_CLI)
+     add_executable(structurize-test misc/structurize_test.cpp)
+-    target_link_libraries(structurize-test PRIVATE dxil-converter SPIRV-Tools-static spirv-cross-c dxil-debug dxil-utils)
++    target_link_libraries(structurize-test PRIVATE dxil-converter SPIRV-Tools-static spirv-cross-c dxil-debug dxil-utils cli-parser)
+     target_compile_options(structurize-test PRIVATE ${DXIL_SPV_CXX_FLAGS})
+     target_compile_definitions(dxil-converter PUBLIC DXIL_SPIRV_DEBUG_DUMPING)
+     target_compile_definitions(spirv-module PRIVATE DXIL_SPIRV_DEBUG_DUMPING)
+diff --git a/misc/structurize_test.cpp b/misc/structurize_test.cpp
+index c058e69f..049f331a 100644
+--- a/misc/structurize_test.cpp
++++ b/misc/structurize_test.cpp
+@@ -35,6 +35,8 @@
+ #include "logging.hpp"
+ #include "spirv-tools/libspirv.hpp"
+ #include "spirv_cross_c.h"
++#include "cli_parser.hpp"
++#include "thread_local_allocator.hpp"
+ 
+ using namespace dxil_spv;
+ 
+@@ -270,6 +272,7 @@ static bool validate_spirv(const Vector<uint32_t> &code)
+ 	tools.SetMessageConsumer([](spv_message_level_t, const char *, const spv_position_t &, const char *message) {
+ 		LOGE("Message: %s\n", message);
+ 	});
++
+ 	if (!tools.Validate(code.data(), code.size()))
+ 	{
+ 		LOGE("Validation error.\n");
+@@ -277,7 +280,6 @@ static bool validate_spirv(const Vector<uint32_t> &code)
+ 	}
+ 	else
+ 	{
+-		LOGE("Validated successfully!\n");
+ 		return true;
+ 	}
+ }
+@@ -396,11 +398,39 @@ CFGNode *Emitter::get(const String &name)
+ 	return itr->second;
+ }
+ 
++static void print_help()
++{
++	LOGE("Usage: structurize-test [input] [--output out.spv] [--skip-validation] [--help]\n");
++}
++
+ int main(int argc, char **argv)
+ {
+-	if (argc != 2)
++	begin_thread_allocator_context();
++
++	String input_path;
++	String output_path;
++	bool skip_validation = false;
++	CLICallbacks cbs;
++	cbs.default_handler = [&](const char *path) { input_path = path; };
++	cbs.add("--help", [&](CLIParser &parser) { parser.end(); });
++	cbs.add("--output", [&](CLIParser &parser) { output_path = parser.next_string(); });
++	cbs.add("--skip-validation", [&](CLIParser &) { skip_validation = true; });
++
++	CLIParser parser(std::move(cbs), argc - 1, argv + 1);
++	if (!parser.parse())
+ 	{
+-		fprintf(stderr, "Usage: structurize-test <input test>\n");
++		print_help();
++		return EXIT_FAILURE;
++	}
++	else if (parser.is_ended_state())
++	{
++		print_help();
++		return EXIT_SUCCESS;
++	}
++
++	if (input_path.empty())
++	{
++		LOGE("Need at least input path.\n");
+ 		return EXIT_FAILURE;
+ 	}
+ 
+@@ -472,18 +502,46 @@ int main(int argc, char **argv)
+ 
+ 	CFGStructurizer traverser(emitter.get("entry"), emitter.pool, emitter.module);
+ 	traverser.run();
+-	traverser.traverse(emitter);
+ 
+-	emitter.pool.for_each_node([](CFGNode &node) {
+-		node.userdata = nullptr;
+-		node.id = 0;
+-	});
++	if (output_path.empty())
++	{
++		traverser.traverse(emitter);
++		emitter.pool.for_each_node([](CFGNode &node) {
++			node.userdata = nullptr;
++			node.id = 0;
++		});
++	}
+ 
+ 	emitter.module.emit_entry_point_function_body(traverser);
+ 	Vector<uint32_t> code;
+ 	emitter.module.finalize_spirv(code);
+ 
+-	print_glsl(code);
+-	print_spirv_assembly(code);
+-	return validate_spirv(code) ? EXIT_SUCCESS : EXIT_FAILURE;
++	if (output_path.empty())
++	{
++		print_glsl(code);
++		print_spirv_assembly(code);
++	}
++	else
++	{
++		FILE *f = fopen(output_path.c_str(), "wb");
++		if (!f)
++		{
++			LOGE("Failed to open file %s for writing.\n", output_path.c_str());
++			return EXIT_FAILURE;
++		}
++
++		if (fwrite(code.data(), sizeof(uint32_t), code.size(), f) != code.size())
++		{
++			LOGE("Failed to write file %s.\n", output_path.c_str());
++			return EXIT_FAILURE;
++		}
++
++		fclose(f);
++	}
++
++	bool success = true;
++	if (!skip_validation)
++		success = validate_spirv(code);
++
++	return success ? EXIT_SUCCESS : EXIT_FAILURE;
+ }
+-- 
+2.43.0
+

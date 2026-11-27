@@ -1,0 +1,240 @@
+From 8c4477f6ab98cb5c8cd745274448a3ff0855c3d4 Mon Sep 17 00:00:00 2001
+From: Krzysztof Bogacki <krzysztof.bogacki@leancode.pl>
+Date: Thu, 22 Oct 2026 21:37:18 +0200
+Subject: [PATCH 037/117] Support NVAPI sphere position and radius.
+
+---
+ opcodes/dxil/dxil_nvapi.cpp                   | 55 ++++++++++++++++++-
+ .../shaders/nvapi/rt-lss.nvapi.noglsl.rany    | 53 +++++++++++++-----
+ shaders/nvapi/rt-lss.nvapi.noglsl.rany        |  2 +
+ spirv_module.cpp                              |  2 +
+ 4 files changed, 98 insertions(+), 14 deletions(-)
+
+diff --git a/opcodes/dxil/dxil_nvapi.cpp b/opcodes/dxil/dxil_nvapi.cpp
+index 21105edb..9e8dbb35 100644
+--- a/opcodes/dxil/dxil_nvapi.cpp
++++ b/opcodes/dxil/dxil_nvapi.cpp
+@@ -1148,6 +1148,51 @@ static bool emit_nvapi_extn_op_rt_get_intersection_cluster_id(Converter::Impl &i
+ 	return false;
+ }
+ 
++static void emit_nvapi_sphere_position_and_radius(Converter::Impl &impl, spv::Id position, spv::Id radius)
++{
++	auto &builder = impl.builder();
++	auto float32 = builder.makeFloatType(32);
++	auto uint32 = builder.makeUintType(32);
++
++	for (uint32_t i = 0; i < 3; i++)
++	{
++		auto *extract_op = impl.allocate(spv::OpCompositeExtract, float32);
++		extract_op->add_id(position);
++		extract_op->add_literal(i);
++		impl.add(extract_op);
++
++		auto *cast_op = impl.allocate(spv::OpBitcast, uint32);
++		cast_op->add_id(extract_op->id);
++		impl.add(cast_op);
++		impl.nvapi.fake_doorbell_outputs[i] = cast_op->id;
++	}
++
++	auto *cast_op = impl.allocate(spv::OpBitcast, uint32);
++	cast_op->add_id(radius);
++	impl.add(cast_op);
++	impl.nvapi.fake_doorbell_outputs[3] = cast_op->id;
++}
++
++static bool emit_nvapi_extn_op_rt_sphere_position_and_radius(Converter::Impl &impl)
++{
++	auto &builder = impl.builder();
++	auto float32 = builder.makeFloatType(32);
++
++	builder.addExtension("SPV_NV_linear_swept_spheres");
++	builder.addCapability(spv::CapabilityRayTracingSpheresGeometryNV);
++
++	auto *position = impl.allocate(spv::OpLoad, builder.makeVectorType(float32, 3));
++	position->add_id(impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitSpherePositionNV));
++	impl.add(position);
++
++	auto *radius = impl.allocate(spv::OpLoad, float32);
++	radius->add_id(impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitSphereRadiusNV));
++	impl.add(radius);
++
++	emit_nvapi_sphere_position_and_radius(impl, position->id, radius->id);
++	return true;
++}
++
+ static bool emit_nvapi_extn_op_hit_object_get_position_and_radii(Converter::Impl &impl)
+ {
+ 	auto &builder = impl.builder();
+@@ -1413,6 +1458,7 @@ bool NVAPIState::can_commit_opcode()
+ 		case NV_EXTN_OP_RT_GET_COMMITTED_CLUSTER_ID:
+ 			return fake_doorbell_inputs[NVAPI_ARGUMENT_SRC0U + 0] != nullptr;
+ 
++		case NV_EXTN_OP_RT_SPHERE_OBJECT_POSITION_AND_RADIUS:
+ 		case NV_EXTN_OP_RT_LSS_OBJECT_POSITIONS_AND_RADII:
+ 			return true;
+ 
+@@ -1565,6 +1611,13 @@ bool NVAPIState::commit_opcode(Converter::Impl &impl, bool analysis)
+ 				return false;
+ 			break;
+ 
++		case NV_EXTN_OP_RT_SPHERE_OBJECT_POSITION_AND_RADIUS:
++			impl.spirv_module.set_override_spirv_version(0x10400);
++			impl.nvapi.num_expected_clock_outputs = 4;
++			if (!analysis && !emit_nvapi_extn_op_rt_sphere_position_and_radius(impl))
++				return false;
++			break;
++
+ 		case NV_EXTN_OP_RT_LSS_OBJECT_POSITIONS_AND_RADII:
+ 			impl.spirv_module.set_override_spirv_version(0x10400);
+ 			impl.nvapi.num_expected_clock_outputs = 8;
+@@ -1985,4 +2038,4 @@ bool emit_nvapi_buffer_store(Converter::Impl &impl, const llvm::CallInst *instru
+ 
+ 	return false;
+ }
+-}
+\ No newline at end of file
++}
+diff --git a/reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany b/reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+index abf29a5f..8102e936 100644
+--- a/reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany
++++ b/reference/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+@@ -1,7 +1,7 @@
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 74
++; Bound: 97
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability UniformBufferArrayDynamicIndexing
+@@ -15,12 +15,13 @@ OpCapability SampledImageArrayNonUniformIndexing
+ OpCapability StorageBufferArrayNonUniformIndexing
+ OpCapability StorageImageArrayNonUniformIndexing
+ OpCapability VulkanMemoryModel
++OpCapability RayTracingSpheresGeometryNV
+ OpCapability RayTracingLinearSweptSpheresGeometryNV
+ OpExtension "SPV_EXT_descriptor_indexing"
+ OpExtension "SPV_KHR_ray_tracing"
+ OpExtension "SPV_NV_linear_swept_spheres"
+ OpMemoryModel Logical Vulkan
+-OpEntryPoint AnyHitKHR %3 "main" %10 %14 %18 %30 %33
++OpEntryPoint AnyHitKHR %3 "main" %10 %14 %18 %30 %33 %70 %73
+ OpName %3 "main"
+ OpName %8 ""
+ OpName %10 "payload"
+@@ -29,12 +30,14 @@ OpName %14 "hit"
+ OpDecorate %18 BuiltIn HitIsLSSNV
+ OpDecorate %30 BuiltIn HitLSSPositionsNV
+ OpDecorate %33 BuiltIn HitLSSRadiiNV
++OpDecorate %70 BuiltIn HitSpherePositionNV
++OpDecorate %73 BuiltIn HitSphereRadiusNV
+ %1 = OpTypeVoid
+ %2 = OpTypeFunction %1
+ %5 = OpTypeInt 32 0
+ %6 = OpTypeFloat 32
+ %7 = OpTypeVector %6 4
+-%8 = OpTypeStruct %5 %7 %7
++%8 = OpTypeStruct %5 %7 %7 %7
+ %9 = OpTypePointer IncomingRayPayloadKHR %8
+ %10 = OpVariable %9 IncomingRayPayloadKHR
+ %11 = OpTypeVector %6 2
+@@ -54,13 +57,18 @@ OpDecorate %33 BuiltIn HitLSSRadiiNV
+ %30 = OpVariable %29 Input
+ %32 = OpTypePointer Input %28
+ %33 = OpVariable %32 Input
+-%68 = OpTypePointer IncomingRayPayloadKHR %5
+-%70 = OpTypePointer IncomingRayPayloadKHR %7
++%69 = OpTypePointer Input %25
++%70 = OpVariable %69 Input
++%72 = OpTypePointer Input %6
++%73 = OpVariable %72 Input
++%89 = OpTypePointer IncomingRayPayloadKHR %5
++%91 = OpTypePointer IncomingRayPayloadKHR %7
++%95 = OpConstant %5 3
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %60 = OpUndef %7
+-OpBranch %73
+-%73 = OpLabel
++OpBranch %96
++%96 = OpLabel
+ %19 = OpLoad %16 %18
+ %20 = OpSelect %5 %19 %21 %22
+ %23 = OpINotEqual %16 %20 %22
+@@ -99,12 +107,31 @@ OpBranch %73
+ %65 = OpCompositeInsert %7 %56 %64 1
+ %66 = OpCompositeInsert %7 %57 %65 2
+ %67 = OpCompositeInsert %7 %58 %66 3
+-%69 = OpInBoundsAccessChain %68 %10 %22
+-OpStore %69 %24
+-%71 = OpInBoundsAccessChain %70 %10 %21
+-OpStore %71 %63
+-%72 = OpInBoundsAccessChain %70 %10 %26
+-OpStore %72 %67
++%68 = OpLoad %25 %70
++%71 = OpLoad %6 %73
++%74 = OpCompositeExtract %6 %68 0
++%75 = OpBitcast %5 %74
++%76 = OpCompositeExtract %6 %68 1
++%77 = OpBitcast %5 %76
++%78 = OpCompositeExtract %6 %68 2
++%79 = OpBitcast %5 %78
++%80 = OpBitcast %5 %71
++%81 = OpBitcast %6 %75
++%82 = OpCompositeInsert %7 %81 %60 0
++%83 = OpBitcast %6 %77
++%84 = OpCompositeInsert %7 %83 %82 1
++%85 = OpBitcast %6 %79
++%86 = OpCompositeInsert %7 %85 %84 2
++%87 = OpBitcast %6 %80
++%88 = OpCompositeInsert %7 %87 %86 3
++%90 = OpInBoundsAccessChain %89 %10 %22
++OpStore %90 %24
++%92 = OpInBoundsAccessChain %91 %10 %21
++OpStore %92 %63
++%93 = OpInBoundsAccessChain %91 %10 %26
++OpStore %93 %67
++%94 = OpInBoundsAccessChain %91 %10 %95
++OpStore %94 %88
+ OpReturn
+ OpFunctionEnd
+ 
+diff --git a/shaders/nvapi/rt-lss.nvapi.noglsl.rany b/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+index be89e800..800deb6f 100644
+--- a/shaders/nvapi/rt-lss.nvapi.noglsl.rany
++++ b/shaders/nvapi/rt-lss.nvapi.noglsl.rany
+@@ -7,6 +7,7 @@ struct Payload
+ 	bool lss;
+ 	float4 sphere0;
+ 	float4 sphere1;
++	float4 sphere;
+ };
+ 
+ [shader("anyhit")]
+@@ -17,4 +18,5 @@ void RayHit(inout Payload payload, BuiltInTriangleIntersectionAttributes attr)
+ 	float2x4 spheres = NvRtLssObjectPositionsAndRadii();
+ 	payload.sphere0 = spheres[0];
+ 	payload.sphere1 = spheres[1];
++	payload.sphere = NvRtSphereObjectPositionAndRadius();
+ }
+diff --git a/spirv_module.cpp b/spirv_module.cpp
+index c5a64e74..c5adb875 100644
+--- a/spirv_module.cpp
++++ b/spirv_module.cpp
+@@ -251,10 +251,12 @@ spv::Id SPIRVModule::Impl::get_type_for_builtin(spv::BuiltIn builtin, bool &requ
+ 	case spv::BuiltInWorldRayOriginKHR:
+ 	case spv::BuiltInObjectRayDirectionKHR:
+ 	case spv::BuiltInWorldRayDirectionKHR:
++	case spv::BuiltInHitSpherePositionNV:
+ 		return builder.makeVectorType(builder.makeFloatType(32), 3);
+ 
+ 	case spv::BuiltInRayTminKHR:
+ 	case spv::BuiltInRayTmaxKHR:
++	case spv::BuiltInHitSphereRadiusNV:
+ 		return builder.makeFloatType(32);
+ 
+ 	case spv::BuiltInWorldToObjectKHR:
+-- 
+2.43.0
+

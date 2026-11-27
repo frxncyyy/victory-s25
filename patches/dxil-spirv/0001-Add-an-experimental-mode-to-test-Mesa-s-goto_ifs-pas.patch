@@ -1,0 +1,129 @@
+From 7dcc66d66e7d5f7f9bcb7fc1899ed48cccf8c217 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 12 Oct 2026 11:50:17 +0200
+Subject: [PATCH 001/117] Add an experimental mode to test Mesa's goto_ifs
+ pass.
+
+---
+ cfg_structurizer.cpp       | 9 +++++++--
+ cfg_structurizer.hpp       | 2 ++
+ dxil_converter.cpp         | 5 +++++
+ dxil_spirv_c.cpp           | 5 +++++
+ opcodes/converter_impl.hpp | 1 +
+ 5 files changed, 20 insertions(+), 2 deletions(-)
+
+diff --git a/cfg_structurizer.cpp b/cfg_structurizer.cpp
+index 7fcea7b7..e350376c 100644
+--- a/cfg_structurizer.cpp
++++ b/cfg_structurizer.cpp
+@@ -1338,6 +1338,12 @@ bool CFGStructurizer::run_trivial()
+ 	return true;
+ }
+ 
++bool CFGStructurizer::run_experimental_unstructured()
++{
++	experimental_unstructured_flow = true;
++	return run_trivial();
++}
++
+ bool CFGStructurizer::run()
+ {
+ #ifdef DXIL_SPIRV_DEBUG_DUMPING
+@@ -3443,8 +3449,7 @@ void CFGStructurizer::visit(CFGNode &entry)
+ 		if (succ->traversing)
+ 		{
+ 			// For now, only support one back edge.
+-			// DXIL seems to obey this.
+-			assert(!entry.succ_back_edge || entry.succ_back_edge == succ);
++			assert(experimental_unstructured_flow || !entry.succ_back_edge || entry.succ_back_edge == succ);
+ 			entry.succ_back_edge = succ;
+ 
+ 			// For now, only support one back edge.
+diff --git a/cfg_structurizer.hpp b/cfg_structurizer.hpp
+index e8611298..50c9cac8 100644
+--- a/cfg_structurizer.hpp
++++ b/cfg_structurizer.hpp
+@@ -50,6 +50,7 @@ class CFGStructurizer
+ public:
+ 	CFGStructurizer(CFGNode *entry, CFGNodePool &pool, SPIRVModule &module);
+ 	bool run();
++	bool run_experimental_unstructured();
+ 	bool run_trivial();
+ 	void traverse(BlockEmissionInterface &iface);
+ 	CFGNode *get_entry_block() const;
+@@ -74,6 +75,7 @@ private:
+ 
+ 	Vector<uint32_t> reachability_bitset;
+ 	unsigned reachability_stride = 0;
++	bool experimental_unstructured_flow = false;
+ 
+ 	UnorderedSet<const CFGNode *> reachable_nodes;
+ 	UnorderedSet<const CFGNode *> structured_loop_merge_targets;
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index 90f963ec..57bd25dd 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -9070,6 +9070,9 @@ ConvertedFunction Converter::Impl::convert_entry_point()
+ 		spirv_module.enable_min16float_min_spec_simulation(true);
+ 	}
+ 
++	if (GlobalConfiguration::get().experimental_unstructured_control_flow)
++		builder().addExtension("SPV_FROG_unstructured_control_flow");
++
+ 	if (module_is_dxbc_spirv(module))
+ 	{
+ 		backend.skip_non_uniform_promotion = true;
+@@ -10010,6 +10013,8 @@ GlobalConfiguration::GlobalConfiguration()
+ 			wmma_conv_hack = true;
+ 		else if (strcmp(env, "debug_simulate_min16float_min_spec") == 0)
+ 			simulate_min16float_min_spec = true;
++		else if (strcmp(env, "experimental_unstructured_cfg") == 0)
++			experimental_unstructured_control_flow = true;
+ 	}
+ }
+ } // namespace dxil_spv
+diff --git a/dxil_spirv_c.cpp b/dxil_spirv_c.cpp
+index cfc4f021..e453d359 100644
+--- a/dxil_spirv_c.cpp
++++ b/dxil_spirv_c.cpp
+@@ -31,6 +31,7 @@
+ #include "llvm_bitcode_parser.hpp"
+ #include "logging.hpp"
+ #include "spirv_module.hpp"
++#include "opcodes/converter_impl.hpp"
+ #include <string.h>
+ #include <new>
+ 
+@@ -810,6 +811,8 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
+ 
+ 		if (entry_point.entry.is_structured)
+ 			structurizer.run_trivial();
++		else if (GlobalConfiguration::get().experimental_unstructured_control_flow)
++			structurizer.run_experimental_unstructured();
+ 		else
+ 			structurizer.run();
+ 
+@@ -831,6 +834,8 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
+ 
+ 		if (leaf.is_structured)
+ 			structurizer.run_trivial();
++		else if (GlobalConfiguration::get().experimental_unstructured_control_flow)
++			structurizer.run_experimental_unstructured();
+ 		else
+ 			structurizer.run();
+ 
+diff --git a/opcodes/converter_impl.hpp b/opcodes/converter_impl.hpp
+index b16dc421..89fd0f19 100644
+--- a/opcodes/converter_impl.hpp
++++ b/opcodes/converter_impl.hpp
+@@ -171,6 +171,7 @@ public:
+ 	bool wmma_rdna3_workaround = false;
+ 	bool wmma_conv_hack = false;
+ 	bool simulate_min16float_min_spec = false;
++	bool experimental_unstructured_control_flow = false;
+ 
+ private:
+ 	GlobalConfiguration();
+-- 
+2.43.0
+

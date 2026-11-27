@@ -1,0 +1,31 @@
+From 4d58d1e94aac7b6c84c35b0b025a7a1c30d5621e Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Fri, 23 Oct 2026 10:28:46 +0200
+Subject: [PATCH 009/117] Leave undef phi as unwritten.
+
+---
+ cfg_structurizer_new.cpp | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index cf48a8ab..1a98281e 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -184,6 +184,14 @@ void CFGStructurizer::convert_phi_to_variables()
+ 
+ 			for (auto &incoming : phi.incoming)
+ 			{
++				// If the incoming is undefined, it's more idiomatic to simply leave the variable uninitialized.
++				// It accomplishes the same thing and less likely to confuse compilers.
++				// For loops, it's possible the variable is already initialized by a previous iteration somehow,
++				// but that's okay. Undef is undef.
++				if (auto *inst = module.get_builder().getInstruction(incoming.id))
++					if (inst->getOpCode() == spv::OpUndef)
++						continue;
++
+ 				assert(incoming.block->ir.terminator.type == Terminator::Type::Branch);
+ 				auto *store_op = module.allocate_op(spv::OpStore);
+ 				store_op->add_id(alloca_id);
+-- 
+2.43.0
+

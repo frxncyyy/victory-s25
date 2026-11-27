@@ -1,0 +1,38 @@
+From 483b3f98d65eaf98e600bcc77ead12651dd2133b Mon Sep 17 00:00:00 2001
+From: Vic Lee <llyzs.vic@gmail.com>
+Date: Sun, 1 Nov 2026 14:19:18 +0800
+Subject: [PATCH 026/117] Fix unhandled DEBUG_LOC instructions.
+
+---
+ bc/module.cpp | 15 +++++++++++++++
+ 1 file changed, 15 insertions(+)
+
+diff --git a/bc/module.cpp b/bc/module.cpp
+index 0f5d52c3..ed34b36a 100644
+--- a/bc/module.cpp
++++ b/bc/module.cpp
+@@ -1819,6 +1819,21 @@ bool ModuleParseContext::parse_record(const BlockOrRecord &entry)
+ 		break;
+ 	}
+ 
++	case FunctionRecord::DEBUG_LOC:
++	{
++		// No instruction added; just check the number of ops matched: [line, col, scope, ia]
++		if (entry.ops.size() != 4)
++			return false;
++		break;
++	}
++
++	case FunctionRecord::DEBUG_LOC_AGAIN:
++	{
++		if (entry.ops.size() != 0)
++			return false;
++		break;
++	}
++
+ 	default:
+ 		LOGE("Unhandled instruction!\n");
+ 		return false;
+-- 
+2.43.0
+

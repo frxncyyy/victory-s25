@@ -1,0 +1,38 @@
+From 42537c68a8eaf46737113329d6eda6e97a3f027a Mon Sep 17 00:00:00 2001
+From: ExCorvus <73470689+ExCorvus@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 01:21:47 +0100
+Subject: [PATCH 116/117] Do not read a missing composite meta entry in
+ extractvalue.
+
+emit_extract_value_instruction() looks up the aggregate operand in
+llvm_composite_meta. The use right before is guarded with itr != end(),
+but the computation of effective_access_mask right after it dereferences
+itr unconditionally. For an extractvalue whose aggregate has no meta entry
+(an aggregate that is not a dx.op composite return, e.g. a struct built
+with insertvalue) this dereferences the end() iterator. The result was
+only used behind the same guard afterwards, so it is a read of invalid
+memory rather than a wrong result, but it is undefined behaviour.
+
+Compute the mask only when the entry exists.
+---
+ opcodes/opcodes_llvm_builtins.cpp | 4 +++-
+ 1 file changed, 3 insertions(+), 1 deletion(-)
+
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index 24c44f97..452f2aab 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -2275,7 +2275,9 @@ bool emit_extract_value_instruction(Converter::Impl &impl, const llvm::ExtractVa
+ 		return true;
+ 	}
+ 
+-	uint32_t effective_access_mask = itr->second.access_mask & ~itr->second.access_mask_is_undef;
++	uint32_t effective_access_mask = 0;
++	if (itr != impl.llvm_composite_meta.end())
++		effective_access_mask = itr->second.access_mask & ~itr->second.access_mask_is_undef;
+ 
+ 	if (itr != impl.llvm_composite_meta.end() &&
+ 	    (effective_access_mask == 0x1 || itr->second.components == 1) &&
+-- 
+2.43.0
+

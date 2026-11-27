@@ -1,0 +1,5241 @@
+From 1d41a99a20a2225d90f4fbfa9c859000d25e4759 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Sat, 14 Nov 2026 12:55:57 +0100
+Subject: [PATCH 079/117] Clamp lifetimes for OpVariables used for SSA.
+
+Tactically writing undef to the variables can aid compiler analysis.
+We will try to use PHI as much as possible after this, but this is a
+fallback for when there is no easy way out.
+---
+ cfg_structurizer.cpp                          |   2 +
+ cfg_structurizer.hpp                          |   2 +
+ cfg_structurizer_new.cpp                      |  85 ++++++
+ ir.hpp                                        |   3 +-
+ node.cpp                                      |   2 +-
+ ...cs_wmma_store_phi.full-wmma.sm66.ssbo.comp |  68 ++---
+ .../ags/cs_wmma_store_phi.sm66.ssbo.comp      |  68 ++---
+ ...multi-break-with-non-idom-loop-header.dxil |  83 +++---
+ .../dual-inner-loop-early-return.comp         |  93 ++++---
+ .../control-flow/inner-loop-early-return.comp |  83 +++---
+ .../shaders/control-flow/loop-break-2.comp    |  79 +++---
+ .../shaders/control-flow/loop-continue-2.comp |  86 +++---
+ .../shaders/control-flow/loop-continue-3.comp |  86 +++---
+ .../shaders/control-flow/loop-continue.comp   |  83 +++---
+ .../loop-inside-infinite-loop-2.frag          | 165 +++++------
+ .../loop-inside-infinite-loop.frag            |  94 ++++---
+ .../shaders/control-flow/loop-return.comp     | 263 ++++++++++--------
+ .../control-flow/nested-loop-break-2.comp     | 126 +++++----
+ .../control-flow/nested-loop-break.comp       | 201 +++++++------
+ .../shaders/control-flow/nested-loop.comp     | 131 +++++----
+ .../shaders/control-flow/switch-continue.frag |  45 +--
+ .../dxil-builtin/ray-query-flags.sm69.comp    | 123 ++++----
+ reference/shaders/dxil-builtin/ray-query.comp | 124 +++++----
+ .../dxil-builtin/ray-query.rq-omm.comp        | 124 +++++----
+ .../dxil-builtin/ray-query.rq-omm.sm69.comp   | 123 ++++----
+ .../shaders/dxil-builtin/ray-query.sm69.comp  | 123 ++++----
+ ...raygen-hitobject-rayquery.sm69.noglsl.rgen | 116 ++++----
+ 27 files changed, 1417 insertions(+), 1164 deletions(-)
+
+diff --git a/cfg_structurizer.cpp b/cfg_structurizer.cpp
+index bfe2c0ad..92e5c2a0 100644
+--- a/cfg_structurizer.cpp
++++ b/cfg_structurizer.cpp
+@@ -2491,6 +2491,7 @@ void CFGStructurizer::fixup_broken_value_dominance()
+ 			spv::Id alloca_var_id = module.create_variable(spv::StorageClassFunction, orig.type_id);
+ 
+ 			auto *store_op = module.allocate_op(spv::OpStore);
++			store_op->flags |= Operation::SSALoadStore;
+ 			store_op->add_id(alloca_var_id);
+ 			store_op->add_id(rewrite.id);
+ 			orig.node->ir.operations.push_back(store_op);
+@@ -2501,6 +2502,7 @@ void CFGStructurizer::fixup_broken_value_dominance()
+ 			{
+ 				spv::Id loaded_id = module.allocate_id();
+ 				auto *load_op = module.allocate_op(spv::OpLoad, loaded_id, orig.type_id);
++				load_op->flags |= Operation::SSALoadStore;
+ 				load_op->add_id(alloca_var_id);
+ 
+ 				rewrite_consumed_ids(consumer->ir, rewrite.id, loaded_id);
+diff --git a/cfg_structurizer.hpp b/cfg_structurizer.hpp
+index 43228311..64ab612e 100644
+--- a/cfg_structurizer.hpp
++++ b/cfg_structurizer.hpp
+@@ -426,6 +426,8 @@ private:
+ 	void cleanup_degenerate_blocks();
+ 	void rewrite_degenerate_phi_constructs();
+ 	void rewrite_degenerate_interposing_frontiers();
++
++	void clamp_ssa_variable_lifetimes();
+ };
+ 
+ template <typename Container, typename T>
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index 23d2e1a8..12e886d5 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -242,6 +242,7 @@ void CFGStructurizer::convert_phi_to_variables()
+ 			{
+ 				assert(incoming.block->ir.terminator.type == Terminator::Type::Branch);
+ 				auto *store_op = module.allocate_op(spv::OpStore);
++				store_op->flags |= Operation::SSALoadStore;
+ 				store_op->add_id(alloca_id);
+ 				store_op->add_id(incoming.id);
+ 				incoming.block->ir.operations.push_back(store_op);
+@@ -249,6 +250,7 @@ void CFGStructurizer::convert_phi_to_variables()
+ 
+ 			// Back to SSA since future opcodes depend on it.
+ 			auto *load_phi = module.allocate_op(spv::OpLoad, phi.id, phi.type_id);
++			load_phi->flags |= Operation::SSALoadStore;
+ 			load_phi->add_id(alloca_id);
+ 			node->ir.operations.insert(node->ir.operations.begin(), load_phi);
+ 		}
+@@ -777,6 +779,74 @@ void CFGStructurizer::filter_outer_idom_candidates(Vector<CFGNode *> &outer_idom
+ 	}
+ }
+ 
++void CFGStructurizer::clamp_ssa_variable_lifetimes()
++{
++	UnorderedMap<uint32_t, Vector<CFGNode *>> ssa_variable_to_writers;
++
++	for (auto *node : forward_post_visit_order)
++		for (auto &op : node->ir.operations)
++			if (op->op == spv::OpStore && (op->flags & Operation::SSALoadStore) != 0)
++				push_back_unique(ssa_variable_to_writers[op->argument(0)], node);
++
++	for (auto *node : forward_post_visit_order)
++	{
++		for (auto &op : node->ir.operations)
++		{
++			if (op->op == spv::OpLoad && (op->flags & Operation::SSALoadStore) != 0)
++			{
++				// This is a PHI variable we couldn't (easily) turn back into SSA form again.
++				// If the variable partly lives inside a loop, this has a tendency to confuse compilers
++				// w.r.t. liveness if we're not very careful since if the PHI variable is not written
++				// at the loop header, there is a risk the value may have to survive through a loop iteration,
++				// which bloats register allocation.
++				// That is never the intent for SSALoadStore flagged load-stores since they were originally meant to be SSA values.
++				// Their effective lifetime starts at the innermost loop header.
++				auto *idom = node->immediate_dominator;
++				if (!idom)
++					break;
++
++				auto &access = ssa_variable_access[op->argument(0)];
++
++				assert(!access.readers.empty());
++
++				// If there are multiple readers (for e.g. SSA value dominance break),
++				// only handle this once.
++				if (access.readers.front() != node)
++					continue;
++
++				// Ensure that any undef we write dominates all uses of it.
++				for (auto *reader : access.readers)
++					if (reader != node)
++						idom = CFGNode::find_common_dominator(idom, reader);
++				for (auto *writer : access.writers)
++					idom = CFGNode::find_common_dominator(idom, writer);
++
++				auto *header = idom;
++				if (!header->pred_back_edge)
++					header = header->get_immediate_dominator_loop_header();
++
++				// Avoid false positive loop analysis. If we're dominated by a loop, but dominated by the merge block,
++				// we keep going up. We need to find the innermost loop header where we can potentially reach the back-edge.
++				while (header && header->pred_back_edge && header->ir.merge_info.merge_block->dominates(idom))
++					header = header->get_immediate_dominator_loop_header();
++
++				if (!header)
++					continue;
++
++				// It's possible the dominator already writes a PHI variable.
++				// In that case, we just skip this.
++				if (!has_store_to_variable(header->ir.operations, op->argument(0)))
++				{
++					auto *store_undef = module.allocate_op(spv::OpStore);
++					store_undef->add_id(op->argument(0));
++					store_undef->add_id(module.get_builder().createUndefinedConstant(op->type_id));
++					header->ir.operations.push_back(store_undef);
++				}
++			}
++		}
++	}
++}
++
+ void CFGStructurizer::analyze_levels_skippability(CFGNode *node,
+                                                   const Vector<SerializationLevel> &outer_levels,
+                                                   Vector<SerializationLevel> &levels)
+@@ -850,6 +920,7 @@ void CFGStructurizer::analyze_levels_skippability(CFGNode *node,
+ 			{
+ 				// Unless we explicitly branch to a level, consider it skipped by default.
+ 				auto *store_op = module.allocate_op(spv::OpStore);
++				store_op->flags |= Operation::SSALoadStore;
+ 				store_op->add_id(level.path_selector_id);
+ 				store_op->add_id(module.get_builder().makeIntConstant(-1));
+ 				node->ir.operations.push_back(store_op);
+@@ -864,6 +935,7 @@ void CFGStructurizer::analyze_levels_skippability(CFGNode *node,
+ 			{
+ 				// Unless we explicitly branch to a level, consider it skipped by default.
+ 				auto *store_op = module.allocate_op(spv::OpStore);
++				store_op->flags |= Operation::SSALoadStore;
+ 				store_op->add_id(level.path_selector_id);
+ 				store_op->add_id(module.get_builder().makeBoolConstant(false));
+ 				node->ir.operations.push_back(store_op);
+@@ -900,6 +972,7 @@ void CFGStructurizer::analyze_levels_skippability(CFGNode *node,
+ 
+ 				auto *load_op = module.allocate_op(
+ 					spv::OpLoad, module.allocate_id(), module.get_builder().makeIntType(32));
++				load_op->flags |= Operation::SSALoadStore;
+ 				load_op->add_id(level.path_selector_id);
+ 				level.input_node->ir.operations.push_back(load_op);
+ 				level.input_node->ir.terminator.conditional_id = load_op->id;
+@@ -923,6 +996,7 @@ void CFGStructurizer::analyze_levels_skippability(CFGNode *node,
+ 
+ 				auto *load_op = module.allocate_op(
+ 					spv::OpLoad, module.allocate_id(), module.get_builder().makeBoolType());
++				load_op->flags |= Operation::SSALoadStore;
+ 				load_op->add_id(level.path_selector_id);
+ 				level.input_node->ir.operations.push_back(load_op);
+ 				level.input_node->ir.terminator.conditional_id = load_op->id;
+@@ -1408,6 +1482,7 @@ CFGNode *CFGStructurizer::route_conditional_break(CFGNode *node, spv::Id var_id,
+ 	assert(var_id != 0);
+ 
+ 	auto *load_op = module.allocate_op(spv::OpLoad, module.allocate_id(), module.get_builder().makeBoolType());
++	load_op->flags |= Operation::SSALoadStore;
+ 	load_op->add_id(var_id);
+ 	node->ir.operations.push_back(load_op);
+ 
+@@ -1434,6 +1509,7 @@ CFGNode *CFGStructurizer::route_loop_bypass(CFGNode *header, CFGNode *merge,
+ 	if (bypass_break_id != 0)
+ 	{
+ 		auto *store_op = module.allocate_op(spv::OpStore);
++		store_op->flags |= Operation::SSALoadStore;
+ 		store_op->add_id(bypass_break_id);
+ 		store_op->add_id(module.get_builder().makeBoolConstant(false));
+ 		header->ir.operations.push_back(store_op);
+@@ -1444,6 +1520,7 @@ CFGNode *CFGStructurizer::route_loop_bypass(CFGNode *header, CFGNode *merge,
+ 	if (bypass_continue_id != 0)
+ 	{
+ 		auto *store_op = module.allocate_op(spv::OpStore);
++		store_op->flags |= Operation::SSALoadStore;
+ 		store_op->add_id(bypass_continue_id);
+ 		store_op->add_id(module.get_builder().makeBoolConstant(false));
+ 		header->ir.operations.push_back(store_op);
+@@ -1518,6 +1595,7 @@ bool CFGStructurizer::resolve_complex_breaks(CFGNode *from, CFGNode *rerouted_su
+ 				scope->bypass_continue_id = module.create_variable(spv::StorageClassFunction, module.get_builder().makeBoolType());
+ 
+ 			auto *store_op = module.allocate_op(spv::OpStore);
++			store_op->flags |= Operation::SSALoadStore;
+ 			store_op->add_id(scope->bypass_continue_id);
+ 			store_op->add_id(cond_id);
+ 			from->ir.operations.push_back(store_op);
+@@ -1532,6 +1610,7 @@ bool CFGStructurizer::resolve_complex_breaks(CFGNode *from, CFGNode *rerouted_su
+ 				scope->bypass_break_id = module.create_variable(spv::StorageClassFunction, module.get_builder().makeBoolType());
+ 
+ 			auto *store_op = module.allocate_op(spv::OpStore);
++			store_op->flags |= Operation::SSALoadStore;
+ 			store_op->add_id(scope->bypass_break_id);
+ 			store_op->add_id(cond_id);
+ 			from->ir.operations.push_back(store_op);
+@@ -1562,6 +1641,7 @@ bool CFGStructurizer::resolve_direct_path(CFGNode *from, CFGNode *succ, const Se
+ 		if (num_paths >= 3)
+ 		{
+ 			auto *store_op = module.allocate_op(spv::OpStore);
++			store_op->flags |= Operation::SSALoadStore;
+ 			store_op->add_id(level->path_selector_id);
+ 
+ 			// If the level is not skippable, we can write garbage. It must be overwritten by someone else on the way.
+@@ -1598,6 +1678,7 @@ bool CFGStructurizer::resolve_direct_path(CFGNode *from, CFGNode *succ, const Se
+ 		else if (num_paths == 2)
+ 		{
+ 			auto *store_op = module.allocate_op(spv::OpStore);
++			store_op->flags |= Operation::SSALoadStore;
+ 			store_op->add_id(level->path_selector_id);
+ 
+ 			bool path_is_true = bool(i) || level->skippable;
+@@ -1703,6 +1784,7 @@ void CFGStructurizer::enter_succ(CFGNode *node, CFGNode *true_path, CFGNode *fal
+ 			node->ir.operations.push_back(sel);
+ 
+ 			auto *store_op = module.allocate_op(spv::OpStore);
++			store_op->flags |= Operation::SSALoadStore;
+ 			store_op->add_id(level.path_selector_id);
+ 			store_op->add_id(sel->id);
+ 			node->ir.operations.push_back(store_op);
+@@ -1723,6 +1805,7 @@ void CFGStructurizer::enter_succ(CFGNode *node, CFGNode *true_path, CFGNode *fal
+ 			}
+ 
+ 			auto *store_op = module.allocate_op(spv::OpStore);
++			store_op->flags |= Operation::SSALoadStore;
+ 			store_op->add_id(level.path_selector_id);
+ 			store_op->add_id(cond);
+ 			node->ir.operations.push_back(store_op);
+@@ -2005,6 +2088,8 @@ bool CFGStructurizer::run_structurizer()
+ 	// Fix this up now.
+ 	fixup_broken_value_dominance();
+ 
++	clamp_ssa_variable_lifetimes();
++
+ 	return true;
+ }
+ }
+\ No newline at end of file
+diff --git a/ir.hpp b/ir.hpp
+index 378fb767..59ebe177 100644
+--- a/ir.hpp
++++ b/ir.hpp
+@@ -231,7 +231,8 @@ struct Operation
+ 		SubgroupSyncPost = 1 << 4,
+ 		// Used for analysis if a stage output is only conditionally written to.
+ 		// First arguments holds the output OpVariable in question.
+-		StageOutputWriteAnalysis = 1 << 5
++		StageOutputWriteAnalysis = 1 << 5,
++		SSALoadStore = 1 << 6
+ 	};
+ 	uint8_t flags = 0;
+ 
+diff --git a/node.cpp b/node.cpp
+index 51139379..f0ae44af 100644
+--- a/node.cpp
++++ b/node.cpp
+@@ -448,7 +448,7 @@ CFGNode *CFGNode::find_common_dominator(CFGNode *a, CFGNode *b)
+ CFGNode *CFGNode::get_immediate_dominator_loop_header()
+ {
+ 	assert(immediate_dominator);
+-	auto *node = this;
++	auto *node = immediate_dominator;
+ 	while (!node->pred_back_edge)
+ 	{
+ 		if (node->pred.empty())
+diff --git a/reference/shaders/ags/cs_wmma_store_phi.full-wmma.sm66.ssbo.comp b/reference/shaders/ags/cs_wmma_store_phi.full-wmma.sm66.ssbo.comp
+index 0bb9832b..adfdd8de 100644
+--- a/reference/shaders/ags/cs_wmma_store_phi.full-wmma.sm66.ssbo.comp
++++ b/reference/shaders/ags/cs_wmma_store_phi.full-wmma.sm66.ssbo.comp
+@@ -6,6 +6,8 @@
+ #extension GL_EXT_float_e4m3 : require
+ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+ 
++coopmat<floate4m3_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _195;
++
+ layout(set = 0, binding = 0, std430) restrict readonly buffer SSBO
+ {
+     uint8_t _m0[];
+@@ -26,7 +28,6 @@ void main()
+     uint _38;
+     coopmat<floate4m3_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _33[2];
+     coopmat<floate4m3_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseA> _36[2];
+-    coopmat<floate4m3_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _193;
+     uint _194 = 0u;
+     uint _37;
+     uint _39;
+@@ -39,6 +40,7 @@ void main()
+         coopMatLoad(_45, _20._m0, _39, 64u, gl_CooperativeMatrixLayoutRowMajor);
+         _36[_37] = _45;
+         _82 = floatBitsToUint(_29._m0[0u]).x == 1u;
++        coopmat<floate4m3_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _193 = _195;
+         if (_82)
+         {
+             coopmat<floate4m3_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _88;
+@@ -92,7 +94,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 210
++; Bound: 211
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability Int8
+@@ -180,6 +182,7 @@ OpDecorate %29 Binding 0
+ %117 = OpConstantComposite %11 %116
+ %189 = OpTypePointer Function %11
+ %191 = OpTypePointer Function %2
++%195 = OpUndef %8
+ %14 = OpFunction %12 None %13
+ %15 = OpLabel
+ %33 = OpVariable %32 Function
+@@ -188,11 +191,11 @@ OpDecorate %29 Binding 0
+ %192 = OpVariable %191 Function
+ %193 = OpVariable %92 Function
+ %194 = OpVariable %191 Function
+-OpBranch %195
+-%195 = OpLabel
+-OpStore %194 %3
+ OpBranch %196
+ %196 = OpLabel
++OpStore %194 %3
++OpBranch %197
++%197 = OpLabel
+ %37 = OpLoad %2 %194
+ %39 = OpShiftLeftLogical %2 %37 %40
+ %43 = OpAccessChain %42 %20 %3 %39
+@@ -220,21 +223,22 @@ OpStore %50 %45
+ %79 = OpBitcast %78 %77
+ %80 = OpCompositeExtract %2 %79 0
+ %82 = OpIEqual %81 %80 %7
+-OpLoopMerge %202 %201 None
+-OpBranch %197
+-%197 = OpLabel
+-OpSelectionMerge %200 None
+-OpBranchConditional %82 %199 %198
++OpLoopMerge %203 %202 None
++OpBranch %198
+ %198 = OpLabel
+-OpStore %193 %84
+-OpBranch %200
++OpStore %193 %195
++OpSelectionMerge %201 None
++OpBranchConditional %82 %200 %199
+ %199 = OpLabel
++OpStore %193 %84
++OpBranch %201
++%200 = OpLabel
+ %85 = OpIAdd %2 %39 %86
+ %87 = OpAccessChain %42 %20 %3 %85
+ %88 = OpCooperativeMatrixLoadKHR %8 %87 %7 %44 NonPrivatePointer
+ OpStore %193 %88
+-OpBranch %200
+-%200 = OpLabel
++OpBranch %201
++%201 = OpLabel
+ %89 = OpLoad %8 %193
+ %90 = OpIMul %2 %37 %47
+ %91 = OpIAdd %2 %3 %90
+@@ -256,18 +260,18 @@ OpStore %93 %89
+ %113 = OpIAdd %2 %73 %112
+ %38 = OpIAdd %2 %37 %7
+ %115 = OpIEqual %81 %38 %10
+-OpSelectionMerge %208 None
+-OpBranchConditional %115 %202 %201
+-%208 = OpLabel
++OpSelectionMerge %209 None
++OpBranchConditional %115 %203 %202
++%209 = OpLabel
+ OpUnreachable
+-%201 = OpLabel
+-OpStore %194 %38
+-OpBranch %196
+ %202 = OpLabel
++OpStore %194 %38
++OpBranch %197
++%203 = OpLabel
+ OpStore %190 %117
+ OpStore %192 %3
+-OpBranch %203
+-%203 = OpLabel
++OpBranch %204
++%204 = OpLabel
+ %120 = OpLoad %2 %192
+ %118 = OpLoad %11 %190
+ %122 = OpIMul %2 %120 %47
+@@ -309,20 +313,20 @@ OpBranch %203
+ %186 = OpCooperativeMatrixMulAddKHR %11 %129 %161 %118
+ %121 = OpIAdd %2 %120 %7
+ %187 = OpIEqual %81 %121 %10
+-OpLoopMerge %206 %205 None
+-OpBranch %204
+-%204 = OpLabel
+-OpSelectionMerge %209 None
+-OpBranchConditional %187 %206 %205
+-%209 = OpLabel
+-OpUnreachable
++OpLoopMerge %207 %206 None
++OpBranch %205
+ %205 = OpLabel
++OpSelectionMerge %210 None
++OpBranchConditional %187 %207 %206
++%210 = OpLabel
++OpUnreachable
++%206 = OpLabel
+ OpStore %190 %186
+ OpStore %192 %121
+-OpBranch %203
+-%206 = OpLabel
+-OpBranch %207
++OpBranch %204
+ %207 = OpLabel
++OpBranch %208
++%208 = OpLabel
+ %188 = OpAccessChain %42 %24 %3 %3
+ OpCooperativeMatrixStoreKHR %188 %186 %7 %44 NonPrivatePointer
+ OpReturn
+diff --git a/reference/shaders/ags/cs_wmma_store_phi.sm66.ssbo.comp b/reference/shaders/ags/cs_wmma_store_phi.sm66.ssbo.comp
+index ed9284a0..17a11a70 100644
+--- a/reference/shaders/ags/cs_wmma_store_phi.sm66.ssbo.comp
++++ b/reference/shaders/ags/cs_wmma_store_phi.sm66.ssbo.comp
+@@ -14,6 +14,8 @@
+ #extension GL_KHR_memory_scope_semantics : require
+ layout(local_size_x = 32, local_size_y = 1, local_size_z = 1) in;
+ 
++coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _249;
++
+ layout(set = 0, binding = 0, std430) restrict readonly buffer SSBO
+ {
+     uint8_t _m0[];
+@@ -77,7 +79,6 @@ void main()
+     coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _33[2];
+     coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseA> _36[2];
+     coopmat<uint8_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseA> _76;
+-    coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _247;
+     uint _248 = 0u;
+     uint _37;
+     uint _39;
+@@ -91,6 +92,7 @@ void main()
+         _76 = _46;
+         _36[_37] = CoopMatFP8toFP16(_76);
+         _112 = floatBitsToUint(_29._m0[0u]).x == 1u;
++        coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _247 = _249;
+         if (_112)
+         {
+             coopmat<uint8_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _119;
+@@ -145,7 +147,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 264
++; Bound: 265
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability Float16
+@@ -251,6 +253,7 @@ OpDecorate %29 Binding 0
+ %171 = OpConstantComposite %11 %170
+ %243 = OpTypePointer Function %11
+ %245 = OpTypePointer Function %2
++%249 = OpUndef %8
+ %14 = OpFunction %12 None %13
+ %15 = OpLabel
+ %33 = OpVariable %32 Function
+@@ -261,11 +264,11 @@ OpDecorate %29 Binding 0
+ %246 = OpVariable %245 Function
+ %247 = OpVariable %125 Function
+ %248 = OpVariable %245 Function
+-OpBranch %249
+-%249 = OpLabel
+-OpStore %248 %3
+ OpBranch %250
+ %250 = OpLabel
++OpStore %248 %3
++OpBranch %251
++%251 = OpLabel
+ %37 = OpLoad %2 %248
+ %39 = OpShiftLeftLogical %2 %37 %40
+ %44 = OpAccessChain %43 %20 %3 %39
+@@ -295,23 +298,24 @@ OpStore %81 %77
+ %110 = OpBitcast %109 %108
+ %111 = OpCompositeExtract %2 %110 0
+ %112 = OpIEqual %47 %111 %7
+-OpLoopMerge %256 %255 None
+-OpBranch %251
+-%251 = OpLabel
+-OpSelectionMerge %254 None
+-OpBranchConditional %112 %253 %252
++OpLoopMerge %257 %256 None
++OpBranch %252
+ %252 = OpLabel
+-OpStore %247 %114
+-OpBranch %254
++OpStore %247 %249
++OpSelectionMerge %255 None
++OpBranchConditional %112 %254 %253
+ %253 = OpLabel
++OpStore %247 %114
++OpBranch %255
++%254 = OpLabel
+ %115 = OpIAdd %2 %39 %116
+ %118 = OpAccessChain %43 %20 %3 %115
+ %119 = OpCooperativeMatrixLoadKHR %117 %118 %7 %45 NonPrivatePointer
+ OpStore %142 %119
+ %143 = OpFunctionCall %8 %123 %142
+ OpStore %247 %143
+-OpBranch %254
+-%254 = OpLabel
++OpBranch %255
++%255 = OpLabel
+ %144 = OpLoad %8 %247
+ %145 = OpIMul %2 %37 %79
+ %146 = OpIAdd %2 %3 %145
+@@ -333,18 +337,18 @@ OpStore %147 %144
+ %167 = OpIAdd %2 %104 %166
+ %38 = OpIAdd %2 %37 %7
+ %169 = OpIEqual %47 %38 %10
+-OpSelectionMerge %262 None
+-OpBranchConditional %169 %256 %255
+-%262 = OpLabel
++OpSelectionMerge %263 None
++OpBranchConditional %169 %257 %256
++%263 = OpLabel
+ OpUnreachable
+-%255 = OpLabel
+-OpStore %248 %38
+-OpBranch %250
+ %256 = OpLabel
++OpStore %248 %38
++OpBranch %251
++%257 = OpLabel
+ OpStore %244 %171
+ OpStore %246 %3
+-OpBranch %257
+-%257 = OpLabel
++OpBranch %258
++%258 = OpLabel
+ %174 = OpLoad %2 %246
+ %172 = OpLoad %11 %244
+ %176 = OpIMul %2 %174 %79
+@@ -386,20 +390,20 @@ OpBranch %257
+ %240 = OpCooperativeMatrixMulAddKHR %11 %183 %215 %172
+ %175 = OpIAdd %2 %174 %7
+ %241 = OpIEqual %47 %175 %10
+-OpLoopMerge %260 %259 None
+-OpBranch %258
+-%258 = OpLabel
+-OpSelectionMerge %263 None
+-OpBranchConditional %241 %260 %259
+-%263 = OpLabel
+-OpUnreachable
++OpLoopMerge %261 %260 None
++OpBranch %259
+ %259 = OpLabel
++OpSelectionMerge %264 None
++OpBranchConditional %241 %261 %260
++%264 = OpLabel
++OpUnreachable
++%260 = OpLabel
+ OpStore %244 %240
+ OpStore %246 %175
+-OpBranch %257
+-%260 = OpLabel
+-OpBranch %261
++OpBranch %258
+ %261 = OpLabel
++OpBranch %262
++%262 = OpLabel
+ %242 = OpAccessChain %43 %24 %3 %3
+ OpCooperativeMatrixStoreKHR %242 %240 %7 %45 NonPrivatePointer
+ OpReturn
+diff --git a/reference/shaders/asm/control-flow-multi-break-with-non-idom-loop-header.dxil b/reference/shaders/asm/control-flow-multi-break-with-non-idom-loop-header.dxil
+index 6f73252f..f35f7379 100644
+--- a/reference/shaders/asm/control-flow-multi-break-with-non-idom-loop-header.dxil
++++ b/reference/shaders/asm/control-flow-multi-break-with-non-idom-loop-header.dxil
+@@ -1,6 +1,8 @@
+ #version 460
+ layout(local_size_x = 8, local_size_y = 1, local_size_z = 1) in;
+ 
++bool _84;
++
+ layout(set = 0, binding = 0, std430) buffer SSBO
+ {
+     uint _m0[];
+@@ -34,6 +36,7 @@ void main()
+         _32++;
+         _33 = 18u;
+         _someFn_YAXI_Z(_33);
++        _80 = _84;
+         if (_getBranchTarget_YAII_Z(_33) == 20u)
+         {
+             _80 = false;
+@@ -90,7 +93,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 103
++; Bound: 104
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability VulkanMemoryModel
+@@ -145,98 +148,100 @@ OpDecorate %13 NonWritable
+ %79 = OpTypePointer Function %44
+ %82 = OpConstantFalse %44
+ %83 = OpConstantTrue %44
++%84 = OpUndef %44
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %32 = OpVariable %31 Function
+ %33 = OpVariable %31 Function
+ %80 = OpVariable %79 Function
+-OpBranch %84
+-%84 = OpLabel
+-OpStore %32 %18
+ OpBranch %85
+ %85 = OpLabel
++OpStore %32 %18
++OpBranch %86
++%86 = OpLabel
+ OpStore %33 %34
+ %35 = OpLoad %5 %33
+ %36 = OpFunctionCall %1 %16 %35
+ %37 = OpLoad %5 %32
+ %38 = OpIAdd %5 %37 %23
+ OpStore %32 %38
+-OpLoopMerge %96 %94 None
+-OpBranch %86
+-%86 = OpLabel
++OpLoopMerge %97 %95 None
++OpBranch %87
++%87 = OpLabel
+ OpStore %33 %39
+ %40 = OpLoad %5 %33
+ %41 = OpFunctionCall %1 %16 %40
+ %42 = OpLoad %5 %33
+ %43 = OpFunctionCall %5 %27 %42
+ %45 = OpIEqual %44 %43 %46
+-OpSelectionMerge %87 None
+-OpBranchConditional %45 %95 %87
+-%87 = OpLabel
++OpStore %80 %84
++OpSelectionMerge %88 None
++OpBranchConditional %45 %96 %88
++%88 = OpLabel
+ OpStore %33 %47
+ %48 = OpLoad %5 %33
+ %49 = OpFunctionCall %1 %16 %48
+ %50 = OpLoad %5 %33
+ %51 = OpFunctionCall %5 %27 %50
+ %52 = OpIEqual %44 %51 %53
+-OpSelectionMerge %93 None
+-OpBranchConditional %52 %93 %88
+-%88 = OpLabel
++OpSelectionMerge %94 None
++OpBranchConditional %52 %94 %89
++%89 = OpLabel
+ OpStore %33 %54
+ %55 = OpLoad %5 %33
+ %56 = OpFunctionCall %1 %16 %55
+ %57 = OpLoad %5 %33
+ %58 = OpFunctionCall %5 %27 %57
+ %59 = OpIEqual %44 %58 %60
+-OpSelectionMerge %89 None
+-OpBranchConditional %59 %92 %89
+-%89 = OpLabel
++OpSelectionMerge %90 None
++OpBranchConditional %59 %93 %90
++%90 = OpLabel
+ OpStore %33 %61
+ %62 = OpLoad %5 %33
+ %63 = OpFunctionCall %1 %16 %62
+ %64 = OpLoad %5 %33
+ %65 = OpFunctionCall %5 %27 %64
+ %66 = OpIEqual %44 %65 %60
+-OpSelectionMerge %90 None
+-OpBranchConditional %66 %91 %90
+-%90 = OpLabel
+-OpBranch %93
++OpSelectionMerge %91 None
++OpBranchConditional %66 %92 %91
+ %91 = OpLabel
+-OpStore %80 %83
+-OpBranch %96
++OpBranch %94
+ %92 = OpLabel
+ OpStore %80 %83
+-OpBranch %96
++OpBranch %97
+ %93 = OpLabel
+-OpBranch %94
++OpStore %80 %83
++OpBranch %97
+ %94 = OpLabel
++OpBranch %95
++%95 = OpLabel
+ OpStore %33 %53
+ %69 = OpLoad %5 %33
+ %70 = OpFunctionCall %1 %16 %69
+ %71 = OpLoad %5 %32
+ %72 = OpSLessThan %44 %71 %73
+ OpStore %80 %82
+-OpBranchConditional %72 %85 %96
+-%95 = OpLabel
+-OpStore %80 %82
+-OpBranch %96
++OpBranchConditional %72 %86 %97
+ %96 = OpLabel
+-%81 = OpLoad %44 %80
+-OpSelectionMerge %99 None
+-OpBranchConditional %81 %97 %98
++OpStore %80 %82
++OpBranch %97
+ %97 = OpLabel
++%81 = OpLoad %44 %80
++OpSelectionMerge %100 None
++OpBranchConditional %81 %98 %99
++%98 = OpLabel
+ OpStore %33 %60
+ %67 = OpLoad %5 %33
+ %68 = OpFunctionCall %1 %16 %67
+-OpBranch %99
+-%98 = OpLabel
++OpBranch %100
++%99 = OpLabel
+ OpStore %33 %46
+ %74 = OpLoad %5 %33
+ %75 = OpFunctionCall %1 %16 %74
+-OpBranch %99
+-%99 = OpLabel
+ OpBranch %100
+ %100 = OpLabel
++OpBranch %101
++%101 = OpLabel
+ OpStore %33 %76
+ %77 = OpLoad %5 %33
+ %78 = OpFunctionCall %1 %16 %77
+@@ -245,8 +250,8 @@ OpFunctionEnd
+ %16 = OpFunction %1 None %14
+ %15 = OpFunctionParameter %5
+ %17 = OpLabel
+-OpBranch %101
+-%101 = OpLabel
++OpBranch %102
++%102 = OpLabel
+ %20 = OpAccessChain %19 %9 %18 %18
+ %21 = OpAtomicIAdd %5 %20 %22 %18 %23
+ %24 = OpAccessChain %19 %9 %18 %21
+@@ -256,8 +261,8 @@ OpFunctionEnd
+ %27 = OpFunction %5 None %25
+ %26 = OpFunctionParameter %5
+ %28 = OpLabel
+-OpBranch %102
+-%102 = OpLabel
++OpBranch %103
++%103 = OpLabel
+ %29 = OpAccessChain %19 %13 %18 %26
+ %30 = OpLoad %5 %29 NonPrivatePointer
+ OpReturnValue %30
+diff --git a/reference/shaders/control-flow/dual-inner-loop-early-return.comp b/reference/shaders/control-flow/dual-inner-loop-early-return.comp
+index 657ff559..ef22a45f 100644
+--- a/reference/shaders/control-flow/dual-inner-loop-early-return.comp
++++ b/reference/shaders/control-flow/dual-inner-loop-early-return.comp
+@@ -1,6 +1,8 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _59;
++
+ layout(set = 0, binding = 0, r32ui) uniform writeonly uimageBuffer _8;
+ 
+ void main()
+@@ -32,6 +34,8 @@ void main()
+             _27 = _46;
+             _31 = _29 < 10u;
+             _55 = false;
++            _45 = _59;
++            _57 = _59;
+             if (_31)
+             {
+                 _45 = 50u;
+@@ -94,7 +98,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 80
++; Bound: 81
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -131,6 +135,7 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %50 = OpTypePointer Function %30
+ %52 = OpConstantFalse %30
+ %54 = OpConstantTrue %30
++%59 = OpUndef %5
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %45 = OpVariable %44 Function
+@@ -141,8 +146,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %51 = OpVariable %50 Function
+ %55 = OpVariable %50 Function
+ %57 = OpVariable %44 Function
+-OpBranch %59
+-%59 = OpLabel
++OpBranch %60
++%60 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+@@ -152,83 +157,85 @@ OpBranch %59
+ %22 = OpLoad %5 %20
+ OpStore %48 %15
+ OpStore %49 %19
+-OpBranch %60
+-%60 = OpLabel
++OpBranch %61
++%61 = OpLabel
+ %25 = OpLoad %5 %49
+ %23 = OpLoad %5 %48
+ OpStore %46 %15
+ OpStore %47 %25
+ OpStore %51 %52
+-OpLoopMerge %72 %70 None
+-OpBranch %61
+-%61 = OpLabel
++OpLoopMerge %73 %71 None
++OpBranch %62
++%62 = OpLabel
+ %29 = OpLoad %5 %47
+ %27 = OpLoad %5 %46
+ %31 = OpULessThan %30 %29 %32
+ OpStore %55 %52
+-OpLoopMerge %68 %65 None
+-OpBranch %62
+-%62 = OpLabel
+-OpSelectionMerge %76 None
+-OpBranchConditional %31 %67 %63
+-%76 = OpLabel
+-OpUnreachable
++OpLoopMerge %69 %66 None
++OpBranch %63
+ %63 = OpLabel
+-%33 = OpULessThan %30 %22 %32
++OpStore %45 %59
++OpStore %57 %59
+ OpSelectionMerge %77 None
+-OpBranchConditional %33 %66 %64
++OpBranchConditional %31 %68 %64
+ %77 = OpLabel
+ OpUnreachable
+ %64 = OpLabel
++%33 = OpULessThan %30 %22 %32
++OpSelectionMerge %78 None
++OpBranchConditional %33 %67 %65
++%78 = OpLabel
++OpUnreachable
++%65 = OpLabel
+ %26 = OpIAdd %5 %29 %18
+ %28 = OpIAdd %5 %27 %18
+ %34 = OpSLessThan %30 %28 %35
+ OpStore %57 %26
+-OpSelectionMerge %78 None
+-OpBranchConditional %34 %65 %68
+-%78 = OpLabel
++OpSelectionMerge %79 None
++OpBranchConditional %34 %66 %69
++%79 = OpLabel
+ OpUnreachable
+-%65 = OpLabel
++%66 = OpLabel
+ OpStore %46 %28
+ OpStore %47 %26
+-OpBranch %61
+-%66 = OpLabel
++OpBranch %62
++%67 = OpLabel
+ OpStore %45 %38
+ OpStore %55 %54
+-OpBranch %68
+-%67 = OpLabel
++OpBranch %69
++%68 = OpLabel
+ OpStore %45 %39
+ OpStore %55 %54
+-OpBranch %68
+-%68 = OpLabel
+-%56 = OpLoad %30 %55
+-OpSelectionMerge %69 None
+-OpBranchConditional %56 %72 %69
++OpBranch %69
+ %69 = OpLabel
++%56 = OpLoad %30 %55
++OpSelectionMerge %70 None
++OpBranchConditional %56 %73 %70
++%70 = OpLabel
+ %24 = OpIAdd %5 %23 %18
+ %36 = OpSLessThan %30 %24 %32
+-OpSelectionMerge %79 None
+-OpBranchConditional %36 %70 %71
+-%79 = OpLabel
++OpSelectionMerge %80 None
++OpBranchConditional %36 %71 %72
++%80 = OpLabel
+ OpUnreachable
+-%70 = OpLabel
++%71 = OpLabel
+ %58 = OpLoad %5 %57
+ OpStore %48 %24
+ OpStore %49 %58
+-OpBranch %60
+-%71 = OpLabel
+-OpStore %51 %54
+-OpBranch %72
++OpBranch %61
+ %72 = OpLabel
+-%53 = OpLoad %30 %51
+-OpSelectionMerge %74 None
+-OpBranchConditional %53 %73 %74
++OpStore %51 %54
++OpBranch %73
+ %73 = OpLabel
+-OpStore %45 %41
+-OpBranch %74
++%53 = OpLoad %30 %51
++OpSelectionMerge %75 None
++OpBranchConditional %53 %74 %75
+ %74 = OpLabel
++OpStore %45 %41
+ OpBranch %75
+ %75 = OpLabel
++OpBranch %76
++%76 = OpLabel
+ %40 = OpLoad %5 %45
+ %43 = OpCompositeConstruct %42 %40 %40 %40 %40
+ OpImageWrite %9 %16 %43 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/inner-loop-early-return.comp b/reference/shaders/control-flow/inner-loop-early-return.comp
+index 0bd6b982..cdd7a9ae 100644
+--- a/reference/shaders/control-flow/inner-loop-early-return.comp
++++ b/reference/shaders/control-flow/inner-loop-early-return.comp
+@@ -1,6 +1,8 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++bool _47;
++
+ layout(set = 0, binding = 0, r32ui) uniform writeonly uimageBuffer _8;
+ 
+ void main()
+@@ -23,6 +25,7 @@ void main()
+             _22 = _38;
+             _25 = gl_GlobalInvocationID.z < 10u;
+             _44 = false;
++            _41 = _47;
+             if (_25)
+             {
+                 _44 = true;
+@@ -74,7 +77,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 65
++; Bound: 66
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -110,6 +113,7 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %40 = OpTypePointer Function %24
+ %43 = OpConstantTrue %24
+ %45 = OpConstantFalse %24
++%47 = OpUndef %24
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %37 = OpVariable %36 Function
+@@ -117,73 +121,74 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %39 = OpVariable %36 Function
+ %41 = OpVariable %40 Function
+ %44 = OpVariable %40 Function
+-OpBranch %47
+-%47 = OpLabel
++OpBranch %48
++%48 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+ %17 = OpAccessChain %13 %12 %18
+ %19 = OpLoad %5 %17
+ OpStore %39 %15
+-OpBranch %48
+-%48 = OpLabel
+-%20 = OpLoad %5 %39
+-OpStore %38 %15
+-OpLoopMerge %58 %56 None
+ OpBranch %49
+ %49 = OpLabel
++%20 = OpLoad %5 %39
++OpStore %38 %15
++OpLoopMerge %59 %57 None
++OpBranch %50
++%50 = OpLabel
+ %22 = OpLoad %5 %38
+ %25 = OpULessThan %24 %19 %26
+ OpStore %44 %45
+-OpLoopMerge %54 %52 None
+-OpBranch %50
+-%50 = OpLabel
+-OpSelectionMerge %51 None
+-OpBranchConditional %25 %53 %51
++OpLoopMerge %55 %53 None
++OpBranch %51
+ %51 = OpLabel
++OpStore %41 %47
++OpSelectionMerge %52 None
++OpBranchConditional %25 %54 %52
++%52 = OpLabel
+ %23 = OpIAdd %5 %22 %27
+ %28 = OpSLessThan %24 %23 %29
+-OpSelectionMerge %63 None
+-OpBranchConditional %28 %52 %54
+-%63 = OpLabel
++OpSelectionMerge %64 None
++OpBranchConditional %28 %53 %55
++%64 = OpLabel
+ OpUnreachable
+-%52 = OpLabel
+-OpStore %38 %23
+-OpBranch %49
+ %53 = OpLabel
++OpStore %38 %23
++OpBranch %50
++%54 = OpLabel
+ OpStore %44 %43
+ OpStore %41 %45
+-OpBranch %54
+-%54 = OpLabel
+-%46 = OpLoad %24 %44
+-OpSelectionMerge %55 None
+-OpBranchConditional %46 %58 %55
++OpBranch %55
+ %55 = OpLabel
++%46 = OpLoad %24 %44
++OpSelectionMerge %56 None
++OpBranchConditional %46 %59 %56
++%56 = OpLabel
+ %21 = OpIAdd %5 %20 %27
+ %30 = OpSLessThan %24 %21 %26
+-OpSelectionMerge %64 None
+-OpBranchConditional %30 %56 %57
+-%64 = OpLabel
++OpSelectionMerge %65 None
++OpBranchConditional %30 %57 %58
++%65 = OpLabel
+ OpUnreachable
+-%56 = OpLabel
+-OpStore %39 %21
+-OpBranch %48
+ %57 = OpLabel
+-OpStore %41 %43
+-OpBranch %58
++OpStore %39 %21
++OpBranch %49
+ %58 = OpLabel
+-%42 = OpLoad %24 %41
+-OpSelectionMerge %61 None
+-OpBranchConditional %42 %59 %60
++OpStore %41 %43
++OpBranch %59
+ %59 = OpLabel
+-OpStore %37 %33
+-OpBranch %61
++%42 = OpLoad %24 %41
++OpSelectionMerge %62 None
++OpBranchConditional %42 %60 %61
+ %60 = OpLabel
+-OpStore %37 %32
+-OpBranch %61
++OpStore %37 %33
++OpBranch %62
+ %61 = OpLabel
++OpStore %37 %32
+ OpBranch %62
+ %62 = OpLabel
++OpBranch %63
++%63 = OpLabel
+ %31 = OpLoad %5 %37
+ %35 = OpCompositeConstruct %34 %31 %31 %31 %31
+ OpImageWrite %9 %16 %35 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/loop-break-2.comp b/reference/shaders/control-flow/loop-break-2.comp
+index acb22252..c08cab71 100644
+--- a/reference/shaders/control-flow/loop-break-2.comp
++++ b/reference/shaders/control-flow/loop-break-2.comp
+@@ -1,6 +1,9 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _59;
++bool _60;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -33,6 +36,8 @@ void main()
+             _20 = _50;
+             _37 = imageLoad(_8, int(ByteAddressMask(_22, 4u))).x;
+             _38 = _37 == 30u;
++            _57 = _59;
++            _53 = _60;
+             if (_38)
+             {
+                 _53 = false;
+@@ -71,7 +76,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 75
++; Bound: 77
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -110,6 +115,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %52 = OpTypePointer Function %17
+ %55 = OpConstantFalse %17
+ %56 = OpConstantTrue %17
++%59 = OpUndef %5
++%60 = OpUndef %17
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %49 = OpVariable %48 Function
+@@ -117,19 +124,19 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %51 = OpVariable %48 Function
+ %53 = OpVariable %52 Function
+ %57 = OpVariable %48 Function
+-OpBranch %59
+-%59 = OpLabel
++OpBranch %61
++%61 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+ %18 = OpIEqual %17 %16 %19
+-OpSelectionMerge %72 None
+-OpBranchConditional %18 %71 %60
+-%60 = OpLabel
++OpSelectionMerge %74 None
++OpBranchConditional %18 %73 %62
++%62 = OpLabel
+ OpStore %50 %19
+ OpStore %51 %19
+-OpBranch %61
+-%61 = OpLabel
++OpBranch %63
++%63 = OpLabel
+ %22 = OpLoad %5 %51
+ %20 = OpLoad %5 %50
+ %24 = OpShiftLeftLogical %5 %22 %15
+@@ -137,52 +144,54 @@ OpBranch %61
+ %36 = OpImageRead %35 %9 %33 NonPrivateTexel
+ %37 = OpCompositeExtract %5 %36 0
+ %38 = OpIEqual %17 %37 %39
+-OpLoopMerge %67 %64 None
+-OpBranch %62
+-%62 = OpLabel
+-OpSelectionMerge %63 None
+-OpBranchConditional %38 %66 %63
+-%63 = OpLabel
++OpLoopMerge %69 %66 None
++OpBranch %64
++%64 = OpLabel
++OpStore %57 %59
++OpStore %53 %60
++OpSelectionMerge %65 None
++OpBranchConditional %38 %68 %65
++%65 = OpLabel
+ %21 = OpIAdd %5 %37 %20
+ %23 = OpIAdd %5 %22 %40
+ %41 = OpULessThan %17 %23 %16
+ OpStore %57 %21
+-OpSelectionMerge %74 None
+-OpBranchConditional %41 %64 %65
+-%74 = OpLabel
++OpSelectionMerge %76 None
++OpBranchConditional %41 %66 %67
++%76 = OpLabel
+ OpUnreachable
+-%64 = OpLabel
++%66 = OpLabel
+ OpStore %50 %21
+ OpStore %51 %23
+-OpBranch %61
+-%65 = OpLabel
++OpBranch %63
++%67 = OpLabel
+ OpStore %53 %56
+-OpBranch %67
+-%66 = OpLabel
++OpBranch %69
++%68 = OpLabel
+ OpStore %53 %55
+-OpBranch %67
+-%67 = OpLabel
++OpBranch %69
++%69 = OpLabel
+ %54 = OpLoad %17 %53
+-OpSelectionMerge %70 None
+-OpBranchConditional %54 %68 %69
+-%68 = OpLabel
++OpSelectionMerge %72 None
++OpBranchConditional %54 %70 %71
++%70 = OpLabel
+ %58 = OpLoad %5 %57
+ OpStore %49 %58
+-OpBranch %70
+-%69 = OpLabel
++OpBranch %72
++%71 = OpLabel
+ %43 = OpImageRead %35 %9 %42 NonPrivateTexel
+ %44 = OpCompositeExtract %5 %43 0
+ %45 = OpIAdd %5 %44 %20
+ OpStore %49 %45
+-OpBranch %70
+-%70 = OpLabel
+-OpBranch %72
+-%71 = OpLabel
+-OpStore %49 %19
+ OpBranch %72
+ %72 = OpLabel
+-OpBranch %73
++OpBranch %74
+ %73 = OpLabel
++OpStore %49 %19
++OpBranch %74
++%74 = OpLabel
++OpBranch %75
++%75 = OpLabel
+ %46 = OpLoad %5 %49
+ %47 = OpCompositeConstruct %35 %46 %46 %46 %46
+ OpImageWrite %9 %19 %47 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/loop-continue-2.comp b/reference/shaders/control-flow/loop-continue-2.comp
+index a5050149..44d301cd 100644
+--- a/reference/shaders/control-flow/loop-continue-2.comp
++++ b/reference/shaders/control-flow/loop-continue-2.comp
+@@ -1,6 +1,8 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _81;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -19,9 +21,6 @@ void main()
+     {
+         uint _23;
+         uint _25;
+-        uint _71;
+-        uint _72;
+-        uint _73;
+         bool _77;
+         uint _74 = 0u;
+         uint _75 = 0u;
+@@ -34,6 +33,9 @@ void main()
+             _22 = _74;
+             _41 = imageLoad(_8, int(ByteAddressMask(_24, 4u))).x == 40u;
+             _77 = false;
++            uint _72 = _81;
++            uint _71 = _81;
++            uint _73 = _81;
+             if (_41)
+             {
+                 if (_24 == 10u)
+@@ -81,7 +83,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 99
++; Bound: 100
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -122,6 +124,7 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %76 = OpTypePointer Function %20
+ %78 = OpConstantFalse %20
+ %80 = OpConstantTrue %20
++%81 = OpUndef %5
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %70 = OpVariable %69 Function
+@@ -131,21 +134,21 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %74 = OpVariable %69 Function
+ %75 = OpVariable %69 Function
+ %77 = OpVariable %76 Function
+-OpBranch %81
+-%81 = OpLabel
++OpBranch %82
++%82 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+ %17 = OpAccessChain %13 %12 %18
+ %19 = OpLoad %5 %17
+ %21 = OpIEqual %20 %16 %15
+-OpSelectionMerge %96 None
+-OpBranchConditional %21 %95 %82
+-%82 = OpLabel
++OpSelectionMerge %97 None
++OpBranchConditional %21 %96 %83
++%83 = OpLabel
+ OpStore %74 %15
+ OpStore %75 %15
+-OpBranch %83
+-%83 = OpLabel
++OpBranch %84
++%84 = OpLabel
+ %24 = OpLoad %5 %75
+ %22 = OpLoad %5 %74
+ %26 = OpShiftLeftLogical %5 %24 %27
+@@ -154,12 +157,15 @@ OpBranch %83
+ %40 = OpCompositeExtract %5 %39 0
+ %41 = OpIEqual %20 %40 %42
+ OpStore %77 %78
+-OpLoopMerge %94 %93 None
+-OpBranch %84
+-%84 = OpLabel
+-OpSelectionMerge %90 None
+-OpBranchConditional %41 %86 %85
++OpLoopMerge %95 %94 None
++OpBranch %85
+ %85 = OpLabel
++OpStore %72 %81
++OpStore %71 %81
++OpStore %73 %81
++OpSelectionMerge %91 None
++OpBranchConditional %41 %87 %86
++%86 = OpLabel
+ %43 = OpIMul %5 %24 %44
+ %45 = OpIMul %5 %24 %46
+ %47 = OpFunctionCall %5 %31 %45 %37
+@@ -167,12 +173,12 @@ OpBranchConditional %41 %86 %85
+ %49 = OpCompositeExtract %5 %48 0
+ OpStore %73 %49
+ OpStore %77 %80
+-OpBranch %90
+-%86 = OpLabel
+-%50 = OpIEqual %20 %24 %51
+-OpSelectionMerge %89 None
+-OpBranchConditional %50 %88 %87
++OpBranch %91
+ %87 = OpLabel
++%50 = OpIEqual %20 %24 %51
++OpSelectionMerge %90 None
++OpBranchConditional %50 %89 %88
++%88 = OpLabel
+ %52 = OpShiftLeftLogical %5 %24 %37
+ %53 = OpIMul %5 %24 %37
+ %54 = OpFunctionCall %5 %31 %53 %37
+@@ -180,18 +186,18 @@ OpBranchConditional %50 %88 %87
+ %56 = OpCompositeExtract %5 %55 0
+ OpStore %73 %56
+ OpStore %77 %80
+-OpBranch %89
+-%88 = OpLabel
++OpBranch %90
++%89 = OpLabel
+ OpStore %71 %22
+ OpStore %72 %19
+-OpBranch %89
+-%89 = OpLabel
+ OpBranch %90
+ %90 = OpLabel
+-%79 = OpLoad %20 %77
+-OpSelectionMerge %92 None
+-OpBranchConditional %79 %91 %92
++OpBranch %91
+ %91 = OpLabel
++%79 = OpLoad %20 %77
++OpSelectionMerge %93 None
++OpBranchConditional %79 %92 %93
++%92 = OpLabel
+ %57 = OpLoad %5 %73
+ %58 = OpIAdd %5 %57 %22
+ %59 = OpShiftLeftLogical %5 %24 %46
+@@ -202,29 +208,29 @@ OpBranchConditional %79 %91 %92
+ %64 = OpIAdd %5 %58 %63
+ OpStore %71 %64
+ OpStore %72 %18
+-OpBranch %92
+-%92 = OpLabel
++OpBranch %93
++%93 = OpLabel
+ %65 = OpLoad %5 %72
+ %23 = OpLoad %5 %71
+ %25 = OpIAdd %5 %65 %24
+ %66 = OpULessThan %20 %25 %16
+-OpSelectionMerge %98 None
+-OpBranchConditional %66 %93 %94
+-%98 = OpLabel
++OpSelectionMerge %99 None
++OpBranchConditional %66 %94 %95
++%99 = OpLabel
+ OpUnreachable
+-%93 = OpLabel
++%94 = OpLabel
+ OpStore %74 %23
+ OpStore %75 %25
+-OpBranch %83
+-%94 = OpLabel
+-OpStore %70 %23
+-OpBranch %96
++OpBranch %84
+ %95 = OpLabel
+-OpStore %70 %15
+-OpBranch %96
++OpStore %70 %23
++OpBranch %97
+ %96 = OpLabel
++OpStore %70 %15
+ OpBranch %97
+ %97 = OpLabel
++OpBranch %98
++%98 = OpLabel
+ %67 = OpLoad %5 %70
+ %68 = OpCompositeConstruct %38 %67 %67 %67 %67
+ OpImageWrite %9 %15 %68 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/loop-continue-3.comp b/reference/shaders/control-flow/loop-continue-3.comp
+index df754243..16fb9ffe 100644
+--- a/reference/shaders/control-flow/loop-continue-3.comp
++++ b/reference/shaders/control-flow/loop-continue-3.comp
+@@ -1,6 +1,8 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _84;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -19,9 +21,6 @@ void main()
+     {
+         uint _23;
+         uint _25;
+-        uint _74;
+-        uint _75;
+-        uint _76;
+         bool _80;
+         uint _77 = 0u;
+         uint _78 = 0u;
+@@ -34,6 +33,9 @@ void main()
+             _22 = _77;
+             _41 = imageLoad(_8, int(ByteAddressMask(_24, 4u))).x == 40u;
+             _80 = false;
++            uint _75 = _84;
++            uint _74 = _84;
++            uint _76 = _84;
+             if (_41)
+             {
+                 if (_24 == 10u)
+@@ -82,7 +84,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 102
++; Bound: 103
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -124,6 +126,7 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %79 = OpTypePointer Function %20
+ %81 = OpConstantFalse %20
+ %83 = OpConstantTrue %20
++%84 = OpUndef %5
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %73 = OpVariable %72 Function
+@@ -133,21 +136,21 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %77 = OpVariable %72 Function
+ %78 = OpVariable %72 Function
+ %80 = OpVariable %79 Function
+-OpBranch %84
+-%84 = OpLabel
++OpBranch %85
++%85 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+ %17 = OpAccessChain %13 %12 %18
+ %19 = OpLoad %5 %17
+ %21 = OpIEqual %20 %16 %15
+-OpSelectionMerge %99 None
+-OpBranchConditional %21 %98 %85
+-%85 = OpLabel
++OpSelectionMerge %100 None
++OpBranchConditional %21 %99 %86
++%86 = OpLabel
+ OpStore %77 %15
+ OpStore %78 %15
+-OpBranch %86
+-%86 = OpLabel
++OpBranch %87
++%87 = OpLabel
+ %24 = OpLoad %5 %78
+ %22 = OpLoad %5 %77
+ %26 = OpShiftLeftLogical %5 %24 %27
+@@ -156,12 +159,15 @@ OpBranch %86
+ %40 = OpCompositeExtract %5 %39 0
+ %41 = OpIEqual %20 %40 %42
+ OpStore %80 %81
+-OpLoopMerge %97 %96 None
+-OpBranch %87
+-%87 = OpLabel
+-OpSelectionMerge %93 None
+-OpBranchConditional %41 %89 %88
++OpLoopMerge %98 %97 None
++OpBranch %88
+ %88 = OpLabel
++OpStore %75 %84
++OpStore %74 %84
++OpStore %76 %84
++OpSelectionMerge %94 None
++OpBranchConditional %41 %90 %89
++%89 = OpLabel
+ %43 = OpIMul %5 %24 %44
+ %45 = OpIMul %5 %24 %46
+ %47 = OpFunctionCall %5 %31 %45 %37
+@@ -169,12 +175,12 @@ OpBranchConditional %41 %89 %88
+ %49 = OpCompositeExtract %5 %48 0
+ OpStore %76 %49
+ OpStore %80 %83
+-OpBranch %93
+-%89 = OpLabel
+-%50 = OpIEqual %20 %24 %51
+-OpSelectionMerge %92 None
+-OpBranchConditional %50 %91 %90
++OpBranch %94
+ %90 = OpLabel
++%50 = OpIEqual %20 %24 %51
++OpSelectionMerge %93 None
++OpBranchConditional %50 %92 %91
++%91 = OpLabel
+ %52 = OpShiftLeftLogical %5 %24 %37
+ %53 = OpIMul %5 %24 %37
+ %54 = OpFunctionCall %5 %31 %53 %37
+@@ -182,21 +188,21 @@ OpBranchConditional %50 %91 %90
+ %56 = OpCompositeExtract %5 %55 0
+ OpStore %76 %56
+ OpStore %80 %83
+-OpBranch %92
+-%91 = OpLabel
++OpBranch %93
++%92 = OpLabel
+ %67 = OpCompositeConstruct %38 %51 %51 %51 %51
+ OpImageWrite %9 %66 %67 NonPrivateTexel
+ %68 = OpIMul %5 %19 %51
+ OpStore %74 %22
+ OpStore %75 %68
+-OpBranch %92
+-%92 = OpLabel
+ OpBranch %93
+ %93 = OpLabel
+-%82 = OpLoad %20 %80
+-OpSelectionMerge %95 None
+-OpBranchConditional %82 %94 %95
++OpBranch %94
+ %94 = OpLabel
++%82 = OpLoad %20 %80
++OpSelectionMerge %96 None
++OpBranchConditional %82 %95 %96
++%95 = OpLabel
+ %57 = OpLoad %5 %76
+ %58 = OpIAdd %5 %57 %22
+ %59 = OpShiftLeftLogical %5 %24 %46
+@@ -208,28 +214,28 @@ OpBranchConditional %82 %94 %95
+ %65 = OpIAdd %5 %24 %18
+ OpStore %74 %64
+ OpStore %75 %65
+-OpBranch %95
+-%95 = OpLabel
++OpBranch %96
++%96 = OpLabel
+ %25 = OpLoad %5 %75
+ %23 = OpLoad %5 %74
+ %69 = OpULessThan %20 %25 %16
+-OpSelectionMerge %101 None
+-OpBranchConditional %69 %96 %97
+-%101 = OpLabel
++OpSelectionMerge %102 None
++OpBranchConditional %69 %97 %98
++%102 = OpLabel
+ OpUnreachable
+-%96 = OpLabel
++%97 = OpLabel
+ OpStore %77 %23
+ OpStore %78 %25
+-OpBranch %86
+-%97 = OpLabel
+-OpStore %73 %23
+-OpBranch %99
++OpBranch %87
+ %98 = OpLabel
+-OpStore %73 %15
+-OpBranch %99
++OpStore %73 %23
++OpBranch %100
+ %99 = OpLabel
++OpStore %73 %15
+ OpBranch %100
+ %100 = OpLabel
++OpBranch %101
++%101 = OpLabel
+ %70 = OpLoad %5 %73
+ %71 = OpCompositeConstruct %38 %70 %70 %70 %70
+ OpImageWrite %9 %15 %71 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/loop-continue.comp b/reference/shaders/control-flow/loop-continue.comp
+index 95dfae4a..87f53606 100644
+--- a/reference/shaders/control-flow/loop-continue.comp
++++ b/reference/shaders/control-flow/loop-continue.comp
+@@ -1,6 +1,8 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _77;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -19,8 +21,6 @@ void main()
+     {
+         uint _20;
+         uint _22;
+-        uint _68;
+-        uint _69;
+         bool _73;
+         uint _70 = 0u;
+         uint _71 = 0u;
+@@ -33,6 +33,8 @@ void main()
+             _19 = _70;
+             _38 = imageLoad(_8, int(ByteAddressMask(_21, 4u))).x == 40u;
+             _73 = false;
++            uint _68 = _77;
++            uint _69 = _77;
+             if (_38)
+             {
+                 if (_21 == 10u)
+@@ -78,7 +80,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 95
++; Bound: 96
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -119,6 +121,7 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %72 = OpTypePointer Function %17
+ %74 = OpConstantFalse %17
+ %76 = OpConstantTrue %17
++%77 = OpUndef %5
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %67 = OpVariable %66 Function
+@@ -127,19 +130,19 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %70 = OpVariable %66 Function
+ %71 = OpVariable %66 Function
+ %73 = OpVariable %72 Function
+-OpBranch %77
+-%77 = OpLabel
++OpBranch %78
++%78 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+ %18 = OpIEqual %17 %16 %15
+-OpSelectionMerge %92 None
+-OpBranchConditional %18 %91 %78
+-%78 = OpLabel
++OpSelectionMerge %93 None
++OpBranchConditional %18 %92 %79
++%79 = OpLabel
+ OpStore %70 %15
+ OpStore %71 %15
+-OpBranch %79
+-%79 = OpLabel
++OpBranch %80
++%80 = OpLabel
+ %21 = OpLoad %5 %71
+ %19 = OpLoad %5 %70
+ %23 = OpShiftLeftLogical %5 %21 %24
+@@ -148,12 +151,14 @@ OpBranch %79
+ %37 = OpCompositeExtract %5 %36 0
+ %38 = OpIEqual %17 %37 %39
+ OpStore %73 %74
+-OpLoopMerge %90 %89 None
+-OpBranch %80
+-%80 = OpLabel
+-OpSelectionMerge %86 None
+-OpBranchConditional %38 %82 %81
++OpLoopMerge %91 %90 None
++OpBranch %81
+ %81 = OpLabel
++OpStore %68 %77
++OpStore %69 %77
++OpSelectionMerge %87 None
++OpBranchConditional %38 %83 %82
++%82 = OpLabel
+ %40 = OpIMul %5 %21 %41
+ %42 = OpIMul %5 %21 %43
+ %44 = OpFunctionCall %5 %28 %42 %34
+@@ -161,12 +166,12 @@ OpBranchConditional %38 %82 %81
+ %46 = OpCompositeExtract %5 %45 0
+ OpStore %69 %46
+ OpStore %73 %76
+-OpBranch %86
+-%82 = OpLabel
+-%47 = OpIEqual %17 %21 %48
+-OpSelectionMerge %85 None
+-OpBranchConditional %47 %84 %83
++OpBranch %87
+ %83 = OpLabel
++%47 = OpIEqual %17 %21 %48
++OpSelectionMerge %86 None
++OpBranchConditional %47 %85 %84
++%84 = OpLabel
+ %49 = OpShiftLeftLogical %5 %21 %34
+ %50 = OpIMul %5 %21 %34
+ %51 = OpFunctionCall %5 %28 %50 %34
+@@ -174,17 +179,17 @@ OpBranchConditional %47 %84 %83
+ %53 = OpCompositeExtract %5 %52 0
+ OpStore %69 %53
+ OpStore %73 %76
+-OpBranch %85
+-%84 = OpLabel
+-OpStore %68 %19
+-OpBranch %85
++OpBranch %86
+ %85 = OpLabel
++OpStore %68 %19
+ OpBranch %86
+ %86 = OpLabel
+-%75 = OpLoad %17 %73
+-OpSelectionMerge %88 None
+-OpBranchConditional %75 %87 %88
++OpBranch %87
+ %87 = OpLabel
++%75 = OpLoad %17 %73
++OpSelectionMerge %89 None
++OpBranchConditional %75 %88 %89
++%88 = OpLabel
+ %54 = OpLoad %5 %69
+ %55 = OpIAdd %5 %54 %19
+ %56 = OpShiftLeftLogical %5 %21 %43
+@@ -194,28 +199,28 @@ OpBranchConditional %75 %87 %88
+ %60 = OpCompositeExtract %5 %59 0
+ %61 = OpIAdd %5 %55 %60
+ OpStore %68 %61
+-OpBranch %88
+-%88 = OpLabel
++OpBranch %89
++%89 = OpLabel
+ %20 = OpLoad %5 %68
+ %22 = OpIAdd %5 %21 %62
+ %63 = OpIEqual %17 %22 %16
+-OpSelectionMerge %94 None
+-OpBranchConditional %63 %90 %89
+-%94 = OpLabel
++OpSelectionMerge %95 None
++OpBranchConditional %63 %91 %90
++%95 = OpLabel
+ OpUnreachable
+-%89 = OpLabel
++%90 = OpLabel
+ OpStore %70 %20
+ OpStore %71 %22
+-OpBranch %79
+-%90 = OpLabel
+-OpStore %67 %20
+-OpBranch %92
++OpBranch %80
+ %91 = OpLabel
+-OpStore %67 %15
+-OpBranch %92
++OpStore %67 %20
++OpBranch %93
+ %92 = OpLabel
++OpStore %67 %15
+ OpBranch %93
+ %93 = OpLabel
++OpBranch %94
++%94 = OpLabel
+ %64 = OpLoad %5 %67
+ %65 = OpCompositeConstruct %35 %64 %64 %64 %64
+ OpImageWrite %9 %15 %65 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/loop-inside-infinite-loop-2.frag b/reference/shaders/control-flow/loop-inside-infinite-loop-2.frag
+index f7badd3d..f1a118ea 100644
+--- a/reference/shaders/control-flow/loop-inside-infinite-loop-2.frag
++++ b/reference/shaders/control-flow/loop-inside-infinite-loop-2.frag
+@@ -1,5 +1,7 @@
+ #version 460
+ 
++uint _106;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ layout(location = 0) flat in uvec4 V;
+@@ -23,11 +25,10 @@ void main()
+             _62 = V.y == 0u;
+             if (!_62)
+             {
+-                uint _63 = _58 & 3u;
+                 uint _66;
+                 bool _101;
+-                uint _93 = _63;
+-                uint _94 = 0u;
++                uint _93;
++                uint _94;
+                 uint _65;
+                 bool _67;
+                 for (;;)
+@@ -85,11 +86,10 @@ void main()
+             _42 = V.y == 4294967295u;
+             if (!_42)
+             {
+-                uint _44 = _36 & 3u;
+                 uint _47;
+                 bool _104;
+-                uint _96 = _44;
+-                uint _97 = 0u;
++                uint _96;
++                uint _97;
+                 uint _46;
+                 bool _48;
+                 for (;;)
+@@ -145,7 +145,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 141
++; Bound: 142
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -190,6 +190,7 @@ OpDecorate %15 Location 0
+ %99 = OpConstantTrue %30
+ %100 = OpTypePointer Function %30
+ %102 = OpConstantFalse %30
++%106 = OpUndef %5
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %89 = OpVariable %88 Function
+@@ -204,8 +205,8 @@ OpDecorate %15 Location 0
+ %98 = OpVariable %88 Function
+ %101 = OpVariable %100 Function
+ %104 = OpVariable %100 Function
+-OpBranch %106
+-%106 = OpLabel
++OpBranch %107
++%107 = OpLabel
+ %16 = OpLoad %6 %8
+ %18 = OpAccessChain %17 %11 %19
+ %20 = OpLoad %5 %18
+@@ -216,145 +217,149 @@ OpBranch %106
+ %27 = OpAccessChain %17 %11 %28
+ %29 = OpLoad %5 %27
+ %31 = OpULessThan %30 %20 %32
+-OpSelectionMerge %135 None
+-OpBranchConditional %31 %122 %107
+-%107 = OpLabel
++OpSelectionMerge %136 None
++OpBranchConditional %31 %123 %108
++%108 = OpLabel
+ %33 = OpNot %5 %20
+ %34 = OpNot %5 %23
+ %35 = OpNot %5 %26
+ OpStore %98 %33
+-OpBranch %108
+-%108 = OpLabel
++OpBranch %109
++%109 = OpLabel
+ %36 = OpLoad %5 %98
+ %39 = OpImageTexelPointer %38 %8 %19 %19
+ %40 = OpAtomicIAdd %5 %39 %41 %19 %36
+ %42 = OpIEqual %30 %23 %43
+-OpLoopMerge %119 %121 None
+-OpBranch %109
+-%109 = OpLabel
+-OpSelectionMerge %120 None
+-OpBranchConditional %42 %120 %110
++OpLoopMerge %120 %122 None
++OpBranch %110
+ %110 = OpLabel
++OpSelectionMerge %121 None
++OpBranchConditional %42 %121 %111
++%111 = OpLabel
+ %44 = OpBitwiseAnd %5 %36 %28
+ OpStore %96 %44
+ OpStore %97 %19
+-OpBranch %111
+-%111 = OpLabel
++OpStore %97 %106
++OpStore %96 %106
++OpBranch %112
++%112 = OpLabel
+ %46 = OpLoad %5 %97
+ %45 = OpLoad %5 %96
+ %48 = OpIEqual %30 %45 %19
+ OpStore %104 %102
+-OpLoopMerge %117 %116 None
+-OpBranch %112
+-%112 = OpLabel
+-OpSelectionMerge %114 None
+-OpBranchConditional %48 %114 %113
++OpLoopMerge %118 %117 None
++OpBranch %113
+ %113 = OpLabel
+-OpStore %104 %99
+-OpBranch %117
++OpSelectionMerge %115 None
++OpBranchConditional %48 %115 %114
+ %114 = OpLabel
++OpStore %104 %99
++OpBranch %118
++%115 = OpLabel
+ %50 = OpBitwiseAnd %5 %36 %51
+ %52 = OpIEqual %30 %50 %19
+-OpSelectionMerge %115 None
+-OpBranchConditional %52 %115 %117
+-%115 = OpLabel
++OpSelectionMerge %116 None
++OpBranchConditional %52 %116 %118
++%116 = OpLabel
+ %53 = OpImageTexelPointer %38 %8 %19 %19
+ %54 = OpAtomicIAdd %5 %53 %41 %19 %36
+ %47 = OpIAdd %5 %46 %22
+ %55 = OpULessThan %30 %47 %34
+-OpSelectionMerge %139 None
+-OpBranchConditional %55 %116 %117
+-%139 = OpLabel
++OpSelectionMerge %140 None
++OpBranchConditional %55 %117 %118
++%140 = OpLabel
+ OpUnreachable
+-%116 = OpLabel
++%117 = OpLabel
+ OpStore %96 %19
+ OpStore %97 %47
+-OpBranch %111
+-%117 = OpLabel
+-%105 = OpLoad %30 %104
+-OpSelectionMerge %118 None
+-OpBranchConditional %105 %119 %118
++OpBranch %112
+ %118 = OpLabel
+-OpBranch %120
++%105 = OpLoad %30 %104
++OpSelectionMerge %119 None
++OpBranchConditional %105 %120 %119
+ %119 = OpLabel
++OpBranch %121
++%120 = OpLabel
+ %49 = OpNot %5 %29
+ OpStore %89 %36
+ OpStore %90 %34
+ OpStore %91 %35
+ OpStore %92 %49
+-OpBranch %135
+-%120 = OpLabel
+-OpBranch %121
++OpBranch %136
+ %121 = OpLabel
++OpBranch %122
++%122 = OpLabel
+ %56 = OpImageTexelPointer %38 %8 %19 %19
+ %57 = OpAtomicIAdd %5 %56 %41 %19 %36
+ %37 = OpIAdd %5 %36 %22
+ OpStore %98 %37
+-OpBranch %108
+-%122 = OpLabel
+-OpStore %95 %20
+-OpBranch %123
++OpBranch %109
+ %123 = OpLabel
++OpStore %95 %20
++OpBranch %124
++%124 = OpLabel
+ %58 = OpLoad %5 %95
+ %60 = OpImageTexelPointer %38 %8 %19 %19
+ %61 = OpAtomicIAdd %5 %60 %41 %19 %58
+ %62 = OpIEqual %30 %23 %19
+-OpLoopMerge %134 %138 None
+-OpBranch %124
+-%124 = OpLabel
+-OpSelectionMerge %137 None
+-OpBranchConditional %62 %137 %125
++OpLoopMerge %135 %139 None
++OpBranch %125
+ %125 = OpLabel
++OpSelectionMerge %138 None
++OpBranchConditional %62 %138 %126
++%126 = OpLabel
+ %63 = OpBitwiseAnd %5 %58 %28
+ OpStore %93 %63
+ OpStore %94 %19
+-OpBranch %126
+-%126 = OpLabel
++OpStore %94 %106
++OpStore %93 %106
++OpBranch %127
++%127 = OpLabel
+ %65 = OpLoad %5 %94
+ %64 = OpLoad %5 %93
+ %67 = OpIEqual %30 %64 %19
+ OpStore %101 %102
+-OpLoopMerge %132 %131 None
+-OpBranch %127
+-%127 = OpLabel
+-OpSelectionMerge %129 None
+-OpBranchConditional %67 %129 %128
++OpLoopMerge %133 %132 None
++OpBranch %128
+ %128 = OpLabel
+-OpStore %101 %99
+-OpBranch %132
++OpSelectionMerge %130 None
++OpBranchConditional %67 %130 %129
+ %129 = OpLabel
++OpStore %101 %99
++OpBranch %133
++%130 = OpLabel
+ %81 = OpBitwiseAnd %5 %58 %51
+ %82 = OpIEqual %30 %81 %19
+-OpSelectionMerge %130 None
+-OpBranchConditional %82 %130 %132
+-%130 = OpLabel
++OpSelectionMerge %131 None
++OpBranchConditional %82 %131 %133
++%131 = OpLabel
+ %83 = OpImageTexelPointer %38 %8 %19 %19
+ %84 = OpAtomicIAdd %5 %83 %41 %19 %58
+ %66 = OpIAdd %5 %65 %22
+ %85 = OpULessThan %30 %66 %23
+-OpSelectionMerge %140 None
+-OpBranchConditional %85 %131 %132
+-%140 = OpLabel
++OpSelectionMerge %141 None
++OpBranchConditional %85 %132 %133
++%141 = OpLabel
+ OpUnreachable
+-%131 = OpLabel
++%132 = OpLabel
+ OpStore %93 %19
+ OpStore %94 %66
+-OpBranch %126
+-%132 = OpLabel
+-%103 = OpLoad %30 %101
+-OpSelectionMerge %133 None
+-OpBranchConditional %103 %134 %133
++OpBranch %127
+ %133 = OpLabel
+-OpBranch %137
++%103 = OpLoad %30 %101
++OpSelectionMerge %134 None
++OpBranchConditional %103 %135 %134
+ %134 = OpLabel
++OpBranch %138
++%135 = OpLabel
+ OpStore %89 %58
+ OpStore %90 %23
+ OpStore %91 %26
+ OpStore %92 %29
+-OpBranch %135
+-%135 = OpLabel
+ OpBranch %136
+ %136 = OpLabel
++OpBranch %137
++%137 = OpLabel
+ %71 = OpLoad %5 %92
+ %70 = OpLoad %5 %91
+ %69 = OpLoad %5 %90
+@@ -372,13 +377,13 @@ OpStore %79 %74
+ %80 = OpAccessChain %76 %15 %28
+ OpStore %80 %75
+ OpReturn
+-%137 = OpLabel
+-OpBranch %138
+ %138 = OpLabel
++OpBranch %139
++%139 = OpLabel
+ %86 = OpImageTexelPointer %38 %8 %19 %19
+ %87 = OpAtomicIAdd %5 %86 %41 %19 %58
+ %59 = OpIAdd %5 %58 %22
+ OpStore %95 %59
+-OpBranch %123
++OpBranch %124
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/control-flow/loop-inside-infinite-loop.frag b/reference/shaders/control-flow/loop-inside-infinite-loop.frag
+index 81eea972..8a9c88da 100644
+--- a/reference/shaders/control-flow/loop-inside-infinite-loop.frag
++++ b/reference/shaders/control-flow/loop-inside-infinite-loop.frag
+@@ -1,5 +1,7 @@
+ #version 460
+ 
++uint _81;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ layout(location = 0) flat in uvec4 V;
+@@ -23,11 +25,10 @@ void main()
+             _39 = V.y == 0u;
+             if (!_39)
+             {
+-                uint _40 = _33 & 3u;
+                 uint _43;
+                 bool _78;
+-                uint _73 = _40;
+-                uint _74 = 0u;
++                uint _73;
++                uint _74;
+                 uint _42;
+                 bool _44;
+                 for (;;)
+@@ -90,7 +91,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 101
++; Bound: 102
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -136,6 +137,7 @@ OpDecorate %15 Location 0
+ %76 = OpConstantTrue %30
+ %77 = OpTypePointer Function %30
+ %79 = OpConstantFalse %30
++%81 = OpUndef %5
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %68 = OpVariable %67 Function
+@@ -146,8 +148,8 @@ OpDecorate %15 Location 0
+ %74 = OpVariable %72 Function
+ %75 = OpVariable %72 Function
+ %78 = OpVariable %77 Function
+-OpBranch %81
+-%81 = OpLabel
++OpBranch %82
++%82 = OpLabel
+ %16 = OpLoad %6 %8
+ %18 = OpAccessChain %17 %11 %19
+ %20 = OpLoad %5 %18
+@@ -158,70 +160,72 @@ OpBranch %81
+ %27 = OpAccessChain %17 %11 %28
+ %29 = OpLoad %5 %27
+ %31 = OpULessThan %30 %20 %32
+-OpSelectionMerge %96 None
+-OpBranchConditional %31 %83 %82
+-%82 = OpLabel
++OpSelectionMerge %97 None
++OpBranchConditional %31 %84 %83
++%83 = OpLabel
+ OpStore %68 %50
+ OpStore %69 %50
+ OpStore %70 %50
+ OpStore %71 %50
+-OpBranch %96
+-%83 = OpLabel
+-OpStore %75 %20
+-OpBranch %84
++OpBranch %97
+ %84 = OpLabel
++OpStore %75 %20
++OpBranch %85
++%85 = OpLabel
+ %33 = OpLoad %5 %75
+ %36 = OpImageTexelPointer %35 %8 %19 %19
+ %37 = OpAtomicIAdd %5 %36 %38 %19 %33
+ %39 = OpIEqual %30 %23 %19
+-OpLoopMerge %95 %99 None
+-OpBranch %85
+-%85 = OpLabel
+-OpSelectionMerge %98 None
+-OpBranchConditional %39 %98 %86
++OpLoopMerge %96 %100 None
++OpBranch %86
+ %86 = OpLabel
++OpSelectionMerge %99 None
++OpBranchConditional %39 %99 %87
++%87 = OpLabel
+ %40 = OpBitwiseAnd %5 %33 %28
+ OpStore %73 %40
+ OpStore %74 %19
+-OpBranch %87
+-%87 = OpLabel
++OpStore %74 %81
++OpStore %73 %81
++OpBranch %88
++%88 = OpLabel
+ %42 = OpLoad %5 %74
+ %41 = OpLoad %5 %73
+ %44 = OpIEqual %30 %41 %19
+ OpStore %78 %79
+-OpLoopMerge %93 %92 None
+-OpBranch %88
+-%88 = OpLabel
+-OpSelectionMerge %90 None
+-OpBranchConditional %44 %90 %89
++OpLoopMerge %94 %93 None
++OpBranch %89
+ %89 = OpLabel
+-OpStore %78 %76
+-OpBranch %93
++OpSelectionMerge %91 None
++OpBranchConditional %44 %91 %90
+ %90 = OpLabel
++OpStore %78 %76
++OpBranch %94
++%91 = OpLabel
+ %59 = OpBitwiseAnd %5 %33 %60
+ %61 = OpIEqual %30 %59 %19
+-OpSelectionMerge %91 None
+-OpBranchConditional %61 %91 %93
+-%91 = OpLabel
++OpSelectionMerge %92 None
++OpBranchConditional %61 %92 %94
++%92 = OpLabel
+ %62 = OpImageTexelPointer %35 %8 %19 %19
+ %63 = OpAtomicIAdd %5 %62 %38 %19 %33
+ %43 = OpIAdd %5 %42 %22
+ %64 = OpULessThan %30 %43 %23
+-OpSelectionMerge %100 None
+-OpBranchConditional %64 %92 %93
+-%100 = OpLabel
++OpSelectionMerge %101 None
++OpBranchConditional %64 %93 %94
++%101 = OpLabel
+ OpUnreachable
+-%92 = OpLabel
++%93 = OpLabel
+ OpStore %73 %19
+ OpStore %74 %43
+-OpBranch %87
+-%93 = OpLabel
+-%80 = OpLoad %30 %78
+-OpSelectionMerge %94 None
+-OpBranchConditional %80 %95 %94
++OpBranch %88
+ %94 = OpLabel
+-OpBranch %98
++%80 = OpLoad %30 %78
++OpSelectionMerge %95 None
++OpBranchConditional %80 %96 %95
+ %95 = OpLabel
++OpBranch %99
++%96 = OpLabel
+ %45 = OpConvertUToF %12 %33
+ %46 = OpConvertUToF %12 %23
+ %47 = OpConvertUToF %12 %26
+@@ -230,10 +234,10 @@ OpStore %68 %45
+ OpStore %69 %46
+ OpStore %70 %47
+ OpStore %71 %48
+-OpBranch %96
+-%96 = OpLabel
+ OpBranch %97
+ %97 = OpLabel
++OpBranch %98
++%98 = OpLabel
+ %53 = OpLoad %12 %71
+ %52 = OpLoad %12 %70
+ %51 = OpLoad %12 %69
+@@ -247,13 +251,13 @@ OpStore %57 %52
+ %58 = OpAccessChain %54 %15 %28
+ OpStore %58 %53
+ OpReturn
+-%98 = OpLabel
+-OpBranch %99
+ %99 = OpLabel
++OpBranch %100
++%100 = OpLabel
+ %65 = OpImageTexelPointer %35 %8 %19 %19
+ %66 = OpAtomicIAdd %5 %65 %38 %19 %33
+ %34 = OpIAdd %5 %33 %22
+ OpStore %75 %34
+-OpBranch %84
++OpBranch %85
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/control-flow/loop-return.comp b/reference/shaders/control-flow/loop-return.comp
+index 1e7f5fde..676ccb03 100644
+--- a/reference/shaders/control-flow/loop-return.comp
++++ b/reference/shaders/control-flow/loop-return.comp
+@@ -1,6 +1,9 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _126;
++bool _127;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -21,7 +24,6 @@ void main()
+         {
+             uint _65;
+             uint _67;
+-            uint _93;
+             bool _104;
+             uint _120;
+             uint _122;
+@@ -36,6 +38,10 @@ void main()
+                 _66 = _97;
+                 _64 = _96;
+                 _68 = gl_GlobalInvocationID.y == 0u;
++                _120 = _126;
++                _122 = _126;
++                _104 = _127;
++                uint _93 = _126;
+                 if (_68)
+                 {
+                     _93 = _66;
+@@ -45,8 +51,8 @@ void main()
+                     uint _70;
+                     uint _72;
+                     bool _107;
+-                    uint _94 = _66;
+-                    uint _95 = 0u;
++                    uint _94;
++                    uint _95;
+                     uint _69;
+                     uint _71;
+                     bool _78;
+@@ -58,6 +64,7 @@ void main()
+                         _78 = imageLoad(_8, int(ByteAddressMask(_73, 4u))).x == 100u;
+                         _107 = false;
+                         _122 = _69;
++                        _124 = _126;
+                         if (_78)
+                         {
+                             _107 = true;
+@@ -119,7 +126,6 @@ void main()
+         {
+             uint _28;
+             uint _30;
+-            uint _98;
+             bool _110;
+             uint _114;
+             uint _116;
+@@ -134,6 +140,10 @@ void main()
+                 _29 = _102;
+                 _27 = _101;
+                 _31 = gl_GlobalInvocationID.y == 0u;
++                _114 = _126;
++                _116 = _126;
++                _110 = _127;
++                uint _98 = _126;
+                 if (_31)
+                 {
+                     _98 = _29;
+@@ -143,8 +153,8 @@ void main()
+                     uint _33;
+                     uint _35;
+                     bool _112;
+-                    uint _99 = 0u;
+-                    uint _100 = _29;
++                    uint _99;
++                    uint _100;
+                     uint _32;
+                     uint _34;
+                     bool _51;
+@@ -156,6 +166,7 @@ void main()
+                         _51 = imageLoad(_8, int(ByteAddressMask(_36, 4u))).x == 100u;
+                         _112 = false;
+                         _116 = _34;
++                        _118 = _126;
+                         if (_51)
+                         {
+                             _112 = true;
+@@ -216,7 +227,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 177
++; Bound: 179
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -255,6 +266,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %103 = OpTypePointer Function %23
+ %106 = OpConstantTrue %23
+ %108 = OpConstantFalse %23
++%126 = OpUndef %5
++%127 = OpUndef %23
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %92 = OpVariable %91 Function
+@@ -278,8 +291,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %120 = OpVariable %91 Function
+ %122 = OpVariable %91 Function
+ %124 = OpVariable %91 Function
+-OpBranch %126
+-%126 = OpLabel
++OpBranch %128
++%128 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+@@ -288,30 +301,36 @@ OpBranch %126
+ %20 = OpAccessChain %13 %12 %21
+ %22 = OpLoad %5 %20
+ %24 = OpULessThan %23 %16 %25
+-OpSelectionMerge %171 None
+-OpBranchConditional %24 %149 %127
+-%127 = OpLabel
++OpSelectionMerge %173 None
++OpBranchConditional %24 %151 %129
++%129 = OpLabel
+ %26 = OpIEqual %23 %22 %15
+-OpSelectionMerge %148 None
+-OpBranchConditional %26 %147 %128
+-%128 = OpLabel
++OpSelectionMerge %150 None
++OpBranchConditional %26 %149 %130
++%130 = OpLabel
+ OpStore %101 %15
+ OpStore %102 %15
+-OpBranch %129
+-%129 = OpLabel
++OpBranch %131
++%131 = OpLabel
+ %29 = OpLoad %5 %102
+ %27 = OpLoad %5 %101
+ %31 = OpIEqual %23 %19 %15
+-OpLoopMerge %143 %141 None
+-OpBranch %130
+-%130 = OpLabel
+-OpSelectionMerge %140 None
+-OpBranchConditional %31 %139 %131
+-%131 = OpLabel
+-OpStore %99 %15
+-OpStore %100 %29
++OpLoopMerge %145 %143 None
+ OpBranch %132
+ %132 = OpLabel
++OpStore %114 %126
++OpStore %116 %126
++OpStore %110 %127
++OpStore %98 %126
++OpSelectionMerge %142 None
++OpBranchConditional %31 %141 %133
++%133 = OpLabel
++OpStore %99 %15
++OpStore %100 %29
++OpStore %100 %126
++OpStore %99 %126
++OpBranch %134
++%134 = OpLabel
+ %34 = OpLoad %5 %100
+ %32 = OpLoad %5 %99
+ %36 = OpBitwiseXor %5 %32 %27
+@@ -322,12 +341,13 @@ OpBranch %132
+ %51 = OpIEqual %23 %50 %25
+ OpStore %112 %108
+ OpStore %116 %34
+-OpLoopMerge %137 %135 None
+-OpBranch %133
+-%133 = OpLabel
+-OpSelectionMerge %134 None
+-OpBranchConditional %51 %136 %134
+-%134 = OpLabel
++OpLoopMerge %139 %137 None
++OpBranch %135
++%135 = OpLabel
++OpStore %118 %126
++OpSelectionMerge %136 None
++OpBranchConditional %51 %138 %136
++%136 = OpLabel
+ %52 = OpShiftLeftLogical %5 %27 %21
+ %53 = OpIMul %5 %52 %32
+ %54 = OpShiftRightLogical %5 %53 %21
+@@ -337,89 +357,95 @@ OpBranchConditional %51 %136 %134
+ %33 = OpIAdd %5 %32 %18
+ %57 = OpULessThan %23 %33 %19
+ OpStore %118 %35
+-OpSelectionMerge %173 None
+-OpBranchConditional %57 %135 %137
+-%173 = OpLabel
++OpSelectionMerge %175 None
++OpBranchConditional %57 %137 %139
++%175 = OpLabel
+ OpUnreachable
+-%135 = OpLabel
++%137 = OpLabel
+ OpStore %99 %33
+ OpStore %100 %35
+-OpBranch %132
+-%136 = OpLabel
++OpBranch %134
++%138 = OpLabel
+ OpStore %112 %106
+ OpStore %110 %106
+-OpBranch %137
+-%137 = OpLabel
++OpBranch %139
++%139 = OpLabel
+ %113 = OpLoad %23 %112
+-OpSelectionMerge %138 None
+-OpBranchConditional %113 %143 %138
+-%138 = OpLabel
++OpSelectionMerge %140 None
++OpBranchConditional %113 %145 %140
++%140 = OpLabel
+ %119 = OpLoad %5 %118
+ OpStore %98 %119
+-OpBranch %140
+-%139 = OpLabel
++OpBranch %142
++%141 = OpLabel
+ OpStore %98 %29
+-OpBranch %140
+-%140 = OpLabel
++OpBranch %142
++%142 = OpLabel
+ %30 = OpLoad %5 %98
+ %28 = OpIAdd %5 %27 %18
+ %62 = OpULessThan %23 %28 %22
+ OpStore %114 %30
+-OpSelectionMerge %174 None
+-OpBranchConditional %62 %141 %142
+-%174 = OpLabel
++OpSelectionMerge %176 None
++OpBranchConditional %62 %143 %144
++%176 = OpLabel
+ OpUnreachable
+-%141 = OpLabel
++%143 = OpLabel
+ OpStore %101 %28
+ OpStore %102 %30
+-OpBranch %129
+-%142 = OpLabel
++OpBranch %131
++%144 = OpLabel
+ OpStore %110 %108
+-OpBranch %143
+-%143 = OpLabel
++OpBranch %145
++%145 = OpLabel
+ %111 = OpLoad %23 %110
+-OpSelectionMerge %146 None
+-OpBranchConditional %111 %144 %145
+-%144 = OpLabel
++OpSelectionMerge %148 None
++OpBranchConditional %111 %146 %147
++%146 = OpLabel
+ %117 = OpLoad %5 %116
+ %59 = OpImageRead %48 %9 %58 NonPrivateTexel
+ %60 = OpCompositeExtract %5 %59 0
+ %61 = OpIAdd %5 %60 %117
+ OpStore %92 %61
+-OpBranch %146
+-%145 = OpLabel
+-%115 = OpLoad %5 %114
+-OpStore %92 %115
+-OpBranch %146
+-%146 = OpLabel
+ OpBranch %148
+ %147 = OpLabel
+-OpStore %92 %15
++%115 = OpLoad %5 %114
++OpStore %92 %115
+ OpBranch %148
+ %148 = OpLabel
+-OpBranch %171
++OpBranch %150
+ %149 = OpLabel
+-%63 = OpIEqual %23 %16 %15
+-OpSelectionMerge %170 None
+-OpBranchConditional %63 %169 %150
++OpStore %92 %15
++OpBranch %150
+ %150 = OpLabel
++OpBranch %173
++%151 = OpLabel
++%63 = OpIEqual %23 %16 %15
++OpSelectionMerge %172 None
++OpBranchConditional %63 %171 %152
++%152 = OpLabel
+ OpStore %96 %15
+ OpStore %97 %15
+-OpBranch %151
+-%151 = OpLabel
++OpBranch %153
++%153 = OpLabel
+ %66 = OpLoad %5 %97
+ %64 = OpLoad %5 %96
+ %68 = OpIEqual %23 %19 %15
+-OpLoopMerge %165 %163 None
+-OpBranch %152
+-%152 = OpLabel
+-OpSelectionMerge %162 None
+-OpBranchConditional %68 %161 %153
+-%153 = OpLabel
+-OpStore %94 %66
+-OpStore %95 %15
++OpLoopMerge %167 %165 None
+ OpBranch %154
+ %154 = OpLabel
++OpStore %120 %126
++OpStore %122 %126
++OpStore %104 %127
++OpStore %93 %126
++OpSelectionMerge %164 None
++OpBranchConditional %68 %163 %155
++%155 = OpLabel
++OpStore %94 %66
++OpStore %95 %15
++OpStore %95 %126
++OpStore %94 %126
++OpBranch %156
++%156 = OpLabel
+ %71 = OpLoad %5 %95
+ %69 = OpLoad %5 %94
+ %73 = OpBitwiseXor %5 %71 %64
+@@ -430,12 +456,13 @@ OpBranch %154
+ %78 = OpIEqual %23 %77 %25
+ OpStore %107 %108
+ OpStore %122 %69
+-OpLoopMerge %159 %157 None
+-OpBranch %155
+-%155 = OpLabel
+-OpSelectionMerge %156 None
+-OpBranchConditional %78 %158 %156
+-%156 = OpLabel
++OpLoopMerge %161 %159 None
++OpBranch %157
++%157 = OpLabel
++OpStore %124 %126
++OpSelectionMerge %158 None
++OpBranchConditional %78 %160 %158
++%158 = OpLabel
+ %79 = OpShiftLeftLogical %5 %64 %21
+ %80 = OpIMul %5 %79 %71
+ %81 = OpShiftRightLogical %5 %80 %21
+@@ -445,70 +472,70 @@ OpBranchConditional %78 %158 %156
+ %72 = OpIAdd %5 %71 %18
+ %84 = OpULessThan %23 %72 %19
+ OpStore %124 %70
+-OpSelectionMerge %175 None
+-OpBranchConditional %84 %157 %159
+-%175 = OpLabel
++OpSelectionMerge %177 None
++OpBranchConditional %84 %159 %161
++%177 = OpLabel
+ OpUnreachable
+-%157 = OpLabel
++%159 = OpLabel
+ OpStore %94 %70
+ OpStore %95 %72
+-OpBranch %154
+-%158 = OpLabel
++OpBranch %156
++%160 = OpLabel
+ OpStore %107 %106
+ OpStore %104 %106
+-OpBranch %159
+-%159 = OpLabel
++OpBranch %161
++%161 = OpLabel
+ %109 = OpLoad %23 %107
+-OpSelectionMerge %160 None
+-OpBranchConditional %109 %165 %160
+-%160 = OpLabel
++OpSelectionMerge %162 None
++OpBranchConditional %109 %167 %162
++%162 = OpLabel
+ %125 = OpLoad %5 %124
+ OpStore %93 %125
+-OpBranch %162
+-%161 = OpLabel
++OpBranch %164
++%163 = OpLabel
+ OpStore %93 %66
+-OpBranch %162
+-%162 = OpLabel
++OpBranch %164
++%164 = OpLabel
+ %67 = OpLoad %5 %93
+ %65 = OpIAdd %5 %64 %18
+ %88 = OpULessThan %23 %65 %16
+ OpStore %120 %67
+-OpSelectionMerge %176 None
+-OpBranchConditional %88 %163 %164
+-%176 = OpLabel
++OpSelectionMerge %178 None
++OpBranchConditional %88 %165 %166
++%178 = OpLabel
+ OpUnreachable
+-%163 = OpLabel
++%165 = OpLabel
+ OpStore %96 %65
+ OpStore %97 %67
+-OpBranch %151
+-%164 = OpLabel
++OpBranch %153
++%166 = OpLabel
+ OpStore %104 %108
+-OpBranch %165
+-%165 = OpLabel
++OpBranch %167
++%167 = OpLabel
+ %105 = OpLoad %23 %104
+-OpSelectionMerge %168 None
+-OpBranchConditional %105 %166 %167
+-%166 = OpLabel
++OpSelectionMerge %170 None
++OpBranchConditional %105 %168 %169
++%168 = OpLabel
+ %123 = OpLoad %5 %122
+ %85 = OpImageRead %48 %9 %58 NonPrivateTexel
+ %86 = OpCompositeExtract %5 %85 0
+ %87 = OpIAdd %5 %86 %123
+ OpStore %92 %87
+-OpBranch %168
+-%167 = OpLabel
+-%121 = OpLoad %5 %120
+-OpStore %92 %121
+-OpBranch %168
+-%168 = OpLabel
+ OpBranch %170
+ %169 = OpLabel
+-OpStore %92 %15
++%121 = OpLoad %5 %120
++OpStore %92 %121
+ OpBranch %170
+ %170 = OpLabel
+-OpBranch %171
++OpBranch %172
+ %171 = OpLabel
++OpStore %92 %15
+ OpBranch %172
+ %172 = OpLabel
++OpBranch %173
++%173 = OpLabel
++OpBranch %174
++%174 = OpLabel
+ %89 = OpLoad %5 %92
+ %90 = OpCompositeConstruct %48 %89 %89 %89 %89
+ OpImageWrite %9 %15 %90 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/nested-loop-break-2.comp b/reference/shaders/control-flow/nested-loop-break-2.comp
+index 7cf49e17..e2d58d60 100644
+--- a/reference/shaders/control-flow/nested-loop-break-2.comp
++++ b/reference/shaders/control-flow/nested-loop-break-2.comp
+@@ -1,6 +1,9 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _77;
++bool _78;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -19,7 +22,6 @@ void main()
+     {
+         uint _24;
+         uint _26;
+-        uint _65;
+         bool _71;
+         uint _75;
+         uint _68 = 0u;
+@@ -32,6 +34,7 @@ void main()
+             _25 = _69;
+             _23 = _68;
+             _27 = gl_GlobalInvocationID.z == 0u;
++            uint _65 = _77;
+             if (_27)
+             {
+                 _65 = _25;
+@@ -40,8 +43,8 @@ void main()
+             {
+                 uint _29;
+                 uint _31;
+-                uint _66 = _25;
+-                uint _67 = 0u;
++                uint _66;
++                uint _67;
+                 uint _28;
+                 uint _30;
+                 bool _49;
+@@ -50,6 +53,8 @@ void main()
+                     _30 = _67;
+                     _28 = _66;
+                     _49 = imageLoad(_8, int(ByteAddressMask(_30 * 32u, 4u))).x == 10u;
++                    _75 = _77;
++                    _71 = _78;
+                     if (_49)
+                     {
+                         _71 = false;
+@@ -104,7 +109,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 101
++; Bound: 103
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -144,6 +149,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %70 = OpTypePointer Function %20
+ %73 = OpConstantFalse %20
+ %74 = OpConstantTrue %20
++%77 = OpUndef %5
++%78 = OpUndef %20
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %64 = OpVariable %63 Function
+@@ -154,34 +161,37 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %69 = OpVariable %63 Function
+ %71 = OpVariable %70 Function
+ %75 = OpVariable %63 Function
+-OpBranch %77
+-%77 = OpLabel
++OpBranch %79
++%79 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+ %17 = OpAccessChain %13 %12 %18
+ %19 = OpLoad %5 %17
+ %21 = OpIEqual %20 %16 %22
+-OpSelectionMerge %97 None
+-OpBranchConditional %21 %96 %78
+-%78 = OpLabel
++OpSelectionMerge %99 None
++OpBranchConditional %21 %98 %80
++%80 = OpLabel
+ OpStore %68 %22
+ OpStore %69 %22
+-OpBranch %79
+-%79 = OpLabel
++OpBranch %81
++%81 = OpLabel
+ %25 = OpLoad %5 %69
+ %23 = OpLoad %5 %68
+ %27 = OpIEqual %20 %19 %22
+-OpLoopMerge %95 %94 None
+-OpBranch %80
+-%80 = OpLabel
+-OpSelectionMerge %93 None
+-OpBranchConditional %27 %92 %81
+-%81 = OpLabel
+-OpStore %66 %25
+-OpStore %67 %22
++OpLoopMerge %97 %96 None
+ OpBranch %82
+ %82 = OpLabel
++OpStore %65 %77
++OpSelectionMerge %95 None
++OpBranchConditional %27 %94 %83
++%83 = OpLabel
++OpStore %66 %25
++OpStore %67 %22
++OpStore %67 %77
++OpStore %66 %77
++OpBranch %84
++%84 = OpLabel
+ %30 = OpLoad %5 %67
+ %28 = OpLoad %5 %66
+ %32 = OpShiftLeftLogical %5 %30 %33
+@@ -190,12 +200,14 @@ OpBranch %82
+ %47 = OpImageRead %46 %9 %44 NonPrivateTexel
+ %48 = OpCompositeExtract %5 %47 0
+ %49 = OpIEqual %20 %48 %50
+-OpLoopMerge %88 %85 None
+-OpBranch %83
+-%83 = OpLabel
+-OpSelectionMerge %84 None
+-OpBranchConditional %49 %87 %84
+-%84 = OpLabel
++OpLoopMerge %90 %87 None
++OpBranch %85
++%85 = OpLabel
++OpStore %75 %77
++OpStore %71 %78
++OpSelectionMerge %86 None
++OpBranchConditional %49 %89 %86
++%86 = OpLabel
+ %51 = OpBitwiseXor %5 %30 %23
+ %52 = OpShiftLeftLogical %5 %51 %18
+ %53 = OpFunctionCall %5 %39 %51 %45
+@@ -205,60 +217,60 @@ OpBranchConditional %49 %87 %84
+ %31 = OpIAdd %5 %30 %15
+ %56 = OpULessThan %20 %31 %19
+ OpStore %75 %29
+-OpSelectionMerge %99 None
+-OpBranchConditional %56 %85 %86
+-%99 = OpLabel
++OpSelectionMerge %101 None
++OpBranchConditional %56 %87 %88
++%101 = OpLabel
+ OpUnreachable
+-%85 = OpLabel
++%87 = OpLabel
+ OpStore %66 %29
+ OpStore %67 %31
+-OpBranch %82
+-%86 = OpLabel
++OpBranch %84
++%88 = OpLabel
+ OpStore %71 %74
+-OpBranch %88
+-%87 = OpLabel
++OpBranch %90
++%89 = OpLabel
+ OpStore %71 %73
+-OpBranch %88
+-%88 = OpLabel
++OpBranch %90
++%90 = OpLabel
+ %72 = OpLoad %20 %71
+-OpSelectionMerge %91 None
+-OpBranchConditional %72 %89 %90
+-%89 = OpLabel
++OpSelectionMerge %93 None
++OpBranchConditional %72 %91 %92
++%91 = OpLabel
+ %76 = OpLoad %5 %75
+ OpStore %65 %76
+-OpBranch %91
+-%90 = OpLabel
++OpBranch %93
++%92 = OpLabel
+ %57 = OpImageRead %46 %9 %18 NonPrivateTexel
+ %58 = OpCompositeExtract %5 %57 0
+ %59 = OpIAdd %5 %58 %28
+ OpStore %65 %59
+-OpBranch %91
+-%91 = OpLabel
+-OpBranch %93
+-%92 = OpLabel
+-OpStore %65 %25
+ OpBranch %93
+ %93 = OpLabel
++OpBranch %95
++%94 = OpLabel
++OpStore %65 %25
++OpBranch %95
++%95 = OpLabel
+ %26 = OpLoad %5 %65
+ %24 = OpIAdd %5 %23 %15
+ %60 = OpIEqual %20 %24 %16
+-OpSelectionMerge %100 None
+-OpBranchConditional %60 %95 %94
+-%100 = OpLabel
++OpSelectionMerge %102 None
++OpBranchConditional %60 %97 %96
++%102 = OpLabel
+ OpUnreachable
+-%94 = OpLabel
++%96 = OpLabel
+ OpStore %68 %24
+ OpStore %69 %26
+-OpBranch %79
+-%95 = OpLabel
+-OpStore %64 %26
+-OpBranch %97
+-%96 = OpLabel
+-OpStore %64 %22
+-OpBranch %97
++OpBranch %81
+ %97 = OpLabel
+-OpBranch %98
++OpStore %64 %26
++OpBranch %99
+ %98 = OpLabel
++OpStore %64 %22
++OpBranch %99
++%99 = OpLabel
++OpBranch %100
++%100 = OpLabel
+ %61 = OpLoad %5 %64
+ %62 = OpCompositeConstruct %46 %61 %61 %61 %61
+ OpImageWrite %9 %22 %62 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/nested-loop-break.comp b/reference/shaders/control-flow/nested-loop-break.comp
+index ce845408..fe0a70c2 100644
+--- a/reference/shaders/control-flow/nested-loop-break.comp
++++ b/reference/shaders/control-flow/nested-loop-break.comp
+@@ -1,6 +1,9 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _102;
++bool _103;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -19,8 +22,6 @@ void main()
+     {
+         uint _26;
+         uint _28;
+-        uint _83;
+-        uint _84;
+         bool _92;
+         bool _95;
+         uint _98;
+@@ -35,6 +36,7 @@ void main()
+             _27 = _90;
+             _25 = _89;
+             _29 = gl_GlobalInvocationID.y == 0u;
++            uint _83 = _102;
+             if (_29)
+             {
+                 _83 = _27;
+@@ -43,8 +45,8 @@ void main()
+             {
+                 uint _31;
+                 uint _33;
+-                uint _87 = 0u;
+-                uint _88 = _27;
++                uint _87;
++                uint _88;
+                 uint _30;
+                 uint _32;
+                 bool _51;
+@@ -53,11 +55,14 @@ void main()
+                     _32 = _88;
+                     _30 = _87;
+                     _51 = imageLoad(_8, int(ByteAddressMask(_30 * 32u, 4u))).x == 10u;
++                    _98 = _102;
++                    _92 = _103;
+                     if (_51)
+                     {
+                         _92 = false;
+                         break;
+                     }
++                    uint _84 = _102;
+                     if (gl_GlobalInvocationID.z == 0u)
+                     {
+                         _84 = _32;
+@@ -66,8 +71,8 @@ void main()
+                     {
+                         uint _55;
+                         uint _57;
+-                        uint _85 = _32;
+-                        uint _86 = 0u;
++                        uint _85;
++                        uint _86;
+                         uint _54;
+                         uint _56;
+                         bool _63;
+@@ -76,6 +81,8 @@ void main()
+                             _56 = _86;
+                             _54 = _85;
+                             _63 = imageLoad(_8, int(ByteAddressMask(_56 * 32u, 4u))).x == 10u;
++                            _100 = _102;
++                            _95 = _103;
+                             if (_63)
+                             {
+                                 _95 = false;
+@@ -154,7 +161,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 140
++; Bound: 142
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -194,6 +201,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %91 = OpTypePointer Function %23
+ %94 = OpConstantFalse %23
+ %97 = OpConstantTrue %23
++%102 = OpUndef %5
++%103 = OpUndef %23
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %82 = OpVariable %81 Function
+@@ -209,8 +218,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %95 = OpVariable %91 Function
+ %98 = OpVariable %81 Function
+ %100 = OpVariable %81 Function
+-OpBranch %102
+-%102 = OpLabel
++OpBranch %104
++%104 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+@@ -219,26 +228,29 @@ OpBranch %102
+ %20 = OpAccessChain %13 %12 %21
+ %22 = OpLoad %5 %20
+ %24 = OpIEqual %23 %16 %15
+-OpSelectionMerge %135 None
+-OpBranchConditional %24 %134 %103
+-%103 = OpLabel
++OpSelectionMerge %137 None
++OpBranchConditional %24 %136 %105
++%105 = OpLabel
+ OpStore %89 %15
+ OpStore %90 %15
+-OpBranch %104
+-%104 = OpLabel
++OpBranch %106
++%106 = OpLabel
+ %27 = OpLoad %5 %90
+ %25 = OpLoad %5 %89
+ %29 = OpIEqual %23 %19 %15
+-OpLoopMerge %133 %132 None
+-OpBranch %105
+-%105 = OpLabel
+-OpSelectionMerge %131 None
+-OpBranchConditional %29 %130 %106
+-%106 = OpLabel
+-OpStore %87 %15
+-OpStore %88 %27
++OpLoopMerge %135 %134 None
+ OpBranch %107
+ %107 = OpLabel
++OpStore %83 %102
++OpSelectionMerge %133 None
++OpBranchConditional %29 %132 %108
++%108 = OpLabel
++OpStore %87 %15
++OpStore %88 %27
++OpStore %88 %102
++OpStore %87 %102
++OpBranch %109
++%109 = OpLabel
+ %32 = OpLoad %5 %88
+ %30 = OpLoad %5 %87
+ %34 = OpShiftLeftLogical %5 %30 %35
+@@ -247,20 +259,25 @@ OpBranch %107
+ %49 = OpImageRead %48 %9 %46 NonPrivateTexel
+ %50 = OpCompositeExtract %5 %49 0
+ %51 = OpIEqual %23 %50 %52
+-OpLoopMerge %126 %123 None
+-OpBranch %108
+-%108 = OpLabel
+-OpSelectionMerge %109 None
+-OpBranchConditional %51 %125 %109
+-%109 = OpLabel
+-%53 = OpIEqual %23 %22 %15
+-OpSelectionMerge %122 None
+-OpBranchConditional %53 %121 %110
++OpLoopMerge %128 %125 None
++OpBranch %110
+ %110 = OpLabel
++OpStore %98 %102
++OpStore %92 %103
++OpSelectionMerge %111 None
++OpBranchConditional %51 %127 %111
++%111 = OpLabel
++%53 = OpIEqual %23 %22 %15
++OpStore %84 %102
++OpSelectionMerge %124 None
++OpBranchConditional %53 %123 %112
++%112 = OpLabel
+ OpStore %85 %32
+ OpStore %86 %15
+-OpBranch %111
+-%111 = OpLabel
++OpStore %86 %102
++OpStore %85 %102
++OpBranch %113
++%113 = OpLabel
+ %56 = OpLoad %5 %86
+ %54 = OpLoad %5 %85
+ %58 = OpShiftLeftLogical %5 %56 %35
+@@ -269,12 +286,14 @@ OpBranch %111
+ %61 = OpImageRead %48 %9 %60 NonPrivateTexel
+ %62 = OpCompositeExtract %5 %61 0
+ %63 = OpIEqual %23 %62 %52
+-OpLoopMerge %117 %114 None
+-OpBranch %112
+-%112 = OpLabel
+-OpSelectionMerge %113 None
+-OpBranchConditional %63 %116 %113
+-%113 = OpLabel
++OpLoopMerge %119 %116 None
++OpBranch %114
++%114 = OpLabel
++OpStore %100 %102
++OpStore %95 %103
++OpSelectionMerge %115 None
++OpBranchConditional %63 %118 %115
++%115 = OpLabel
+ %64 = OpBitwiseXor %5 %30 %25
+ %65 = OpBitwiseXor %5 %64 %56
+ %66 = OpShiftLeftLogical %5 %65 %21
+@@ -285,98 +304,98 @@ OpBranchConditional %63 %116 %113
+ %57 = OpIAdd %5 %56 %18
+ %70 = OpULessThan %23 %57 %22
+ OpStore %100 %55
+-OpSelectionMerge %137 None
+-OpBranchConditional %70 %114 %115
+-%137 = OpLabel
++OpSelectionMerge %139 None
++OpBranchConditional %70 %116 %117
++%139 = OpLabel
+ OpUnreachable
+-%114 = OpLabel
++%116 = OpLabel
+ OpStore %85 %55
+ OpStore %86 %57
+-OpBranch %111
+-%115 = OpLabel
++OpBranch %113
++%117 = OpLabel
+ OpStore %95 %97
+-OpBranch %117
+-%116 = OpLabel
++OpBranch %119
++%118 = OpLabel
+ OpStore %95 %94
+-OpBranch %117
+-%117 = OpLabel
++OpBranch %119
++%119 = OpLabel
+ %96 = OpLoad %23 %95
+-OpSelectionMerge %120 None
+-OpBranchConditional %96 %118 %119
+-%118 = OpLabel
++OpSelectionMerge %122 None
++OpBranchConditional %96 %120 %121
++%120 = OpLabel
+ %101 = OpLoad %5 %100
+ OpStore %84 %101
+-OpBranch %120
+-%119 = OpLabel
++OpBranch %122
++%121 = OpLabel
+ %71 = OpImageRead %48 %9 %21 NonPrivateTexel
+ %72 = OpCompositeExtract %5 %71 0
+ %73 = OpIAdd %5 %72 %54
+ OpStore %84 %73
+-OpBranch %120
+-%120 = OpLabel
+-OpBranch %122
+-%121 = OpLabel
+-OpStore %84 %32
+ OpBranch %122
+ %122 = OpLabel
++OpBranch %124
++%123 = OpLabel
++OpStore %84 %32
++OpBranch %124
++%124 = OpLabel
+ %33 = OpLoad %5 %84
+ %31 = OpIAdd %5 %30 %18
+ %74 = OpULessThan %23 %31 %19
+ OpStore %98 %33
+-OpSelectionMerge %138 None
+-OpBranchConditional %74 %123 %124
+-%138 = OpLabel
++OpSelectionMerge %140 None
++OpBranchConditional %74 %125 %126
++%140 = OpLabel
+ OpUnreachable
+-%123 = OpLabel
++%125 = OpLabel
+ OpStore %87 %31
+ OpStore %88 %33
+-OpBranch %107
+-%124 = OpLabel
++OpBranch %109
++%126 = OpLabel
+ OpStore %92 %97
+-OpBranch %126
+-%125 = OpLabel
++OpBranch %128
++%127 = OpLabel
+ OpStore %92 %94
+-OpBranch %126
+-%126 = OpLabel
++OpBranch %128
++%128 = OpLabel
+ %93 = OpLoad %23 %92
+-OpSelectionMerge %129 None
+-OpBranchConditional %93 %127 %128
+-%127 = OpLabel
++OpSelectionMerge %131 None
++OpBranchConditional %93 %129 %130
++%129 = OpLabel
+ %99 = OpLoad %5 %98
+ OpStore %83 %99
+-OpBranch %129
+-%128 = OpLabel
++OpBranch %131
++%130 = OpLabel
+ %75 = OpImageRead %48 %9 %18 NonPrivateTexel
+ %76 = OpCompositeExtract %5 %75 0
+ %77 = OpIAdd %5 %76 %32
+ OpStore %83 %77
+-OpBranch %129
+-%129 = OpLabel
+-OpBranch %131
+-%130 = OpLabel
+-OpStore %83 %27
+ OpBranch %131
+ %131 = OpLabel
++OpBranch %133
++%132 = OpLabel
++OpStore %83 %27
++OpBranch %133
++%133 = OpLabel
+ %28 = OpLoad %5 %83
+ %26 = OpIAdd %5 %25 %18
+ %78 = OpIEqual %23 %26 %16
+-OpSelectionMerge %139 None
+-OpBranchConditional %78 %133 %132
+-%139 = OpLabel
++OpSelectionMerge %141 None
++OpBranchConditional %78 %135 %134
++%141 = OpLabel
+ OpUnreachable
+-%132 = OpLabel
++%134 = OpLabel
+ OpStore %89 %26
+ OpStore %90 %28
+-OpBranch %104
+-%133 = OpLabel
+-OpStore %82 %28
+-OpBranch %135
+-%134 = OpLabel
+-OpStore %82 %15
+-OpBranch %135
++OpBranch %106
+ %135 = OpLabel
+-OpBranch %136
++OpStore %82 %28
++OpBranch %137
+ %136 = OpLabel
++OpStore %82 %15
++OpBranch %137
++%137 = OpLabel
++OpBranch %138
++%138 = OpLabel
+ %79 = OpLoad %5 %82
+ %80 = OpCompositeConstruct %48 %79 %79 %79 %79
+ OpImageWrite %9 %15 %80 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/nested-loop.comp b/reference/shaders/control-flow/nested-loop.comp
+index 8f23e811..14981eda 100644
+--- a/reference/shaders/control-flow/nested-loop.comp
++++ b/reference/shaders/control-flow/nested-loop.comp
+@@ -1,6 +1,8 @@
+ #version 460
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _70;
++
+ layout(set = 0, binding = 0, r32ui) uniform uimageBuffer _8;
+ 
+ uint ByteAddressMask(uint index, uint stride)
+@@ -19,8 +21,6 @@ void main()
+     {
+         uint _26;
+         uint _28;
+-        uint _62;
+-        uint _63;
+         uint _68 = 0u;
+         uint _69 = 0u;
+         uint _25;
+@@ -31,6 +31,7 @@ void main()
+             _27 = _69;
+             _25 = _68;
+             _29 = gl_GlobalInvocationID.y == 0u;
++            uint _62 = _70;
+             if (_29)
+             {
+                 _62 = _27;
+@@ -39,8 +40,8 @@ void main()
+             {
+                 uint _31;
+                 uint _33;
+-                uint _66 = 0u;
+-                uint _67 = _27;
++                uint _66;
++                uint _67;
+                 uint _30;
+                 uint _32;
+                 bool _34;
+@@ -49,14 +50,15 @@ void main()
+                     _32 = _67;
+                     _30 = _66;
+                     _34 = gl_GlobalInvocationID.z == 0u;
++                    uint _63 = _70;
+                     if (_34)
+                     {
+                         _63 = _32;
+                     }
+                     else
+                     {
+-                        uint _64 = _32;
+-                        uint _65 = 0u;
++                        uint _64;
++                        uint _65;
+                         uint _36;
+                         uint _38;
+                         bool _55;
+@@ -118,7 +120,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 96
++; Bound: 97
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -152,6 +154,7 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %51 = OpConstant %5 4
+ %52 = OpTypeVector %5 4
+ %60 = OpTypePointer Function %5
++%70 = OpUndef %5
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %61 = OpVariable %60 Function
+@@ -163,8 +166,8 @@ OpDecorate %12 BuiltIn GlobalInvocationId
+ %67 = OpVariable %60 Function
+ %68 = OpVariable %60 Function
+ %69 = OpVariable %60 Function
+-OpBranch %70
+-%70 = OpLabel
++OpBranch %71
++%71 = OpLabel
+ %9 = OpLoad %6 %8
+ %14 = OpAccessChain %13 %12 %15
+ %16 = OpLoad %5 %14
+@@ -173,39 +176,45 @@ OpBranch %70
+ %20 = OpAccessChain %13 %12 %21
+ %22 = OpLoad %5 %20
+ %24 = OpIEqual %23 %16 %15
+-OpSelectionMerge %91 None
+-OpBranchConditional %24 %90 %71
+-%71 = OpLabel
++OpSelectionMerge %92 None
++OpBranchConditional %24 %91 %72
++%72 = OpLabel
+ OpStore %68 %15
+ OpStore %69 %15
+-OpBranch %72
+-%72 = OpLabel
++OpBranch %73
++%73 = OpLabel
+ %27 = OpLoad %5 %69
+ %25 = OpLoad %5 %68
+ %29 = OpIEqual %23 %19 %15
+-OpLoopMerge %89 %88 None
+-OpBranch %73
+-%73 = OpLabel
+-OpSelectionMerge %87 None
+-OpBranchConditional %29 %86 %74
++OpLoopMerge %90 %89 None
++OpBranch %74
+ %74 = OpLabel
++OpStore %62 %70
++OpSelectionMerge %88 None
++OpBranchConditional %29 %87 %75
++%75 = OpLabel
+ OpStore %66 %15
+ OpStore %67 %27
+-OpBranch %75
+-%75 = OpLabel
++OpStore %67 %70
++OpStore %66 %70
++OpBranch %76
++%76 = OpLabel
+ %32 = OpLoad %5 %67
+ %30 = OpLoad %5 %66
+ %34 = OpIEqual %23 %22 %15
+-OpLoopMerge %85 %84 None
+-OpBranch %76
+-%76 = OpLabel
+-OpSelectionMerge %83 None
+-OpBranchConditional %34 %82 %77
++OpLoopMerge %86 %85 None
++OpBranch %77
+ %77 = OpLabel
++OpStore %63 %70
++OpSelectionMerge %84 None
++OpBranchConditional %34 %83 %78
++%78 = OpLabel
+ OpStore %64 %32
+ OpStore %65 %15
+-OpBranch %78
+-%78 = OpLabel
++OpStore %65 %70
++OpStore %64 %70
++OpBranch %79
++%79 = OpLabel
+ %37 = OpLoad %5 %65
+ %35 = OpLoad %5 %64
+ %39 = OpBitwiseXor %5 %30 %25
+@@ -217,62 +226,62 @@ OpBranch %78
+ %36 = OpIAdd %5 %54 %35
+ %38 = OpIAdd %5 %37 %18
+ %55 = OpIEqual %23 %38 %22
+-OpLoopMerge %81 %80 None
+-OpBranch %79
+-%79 = OpLabel
+-OpSelectionMerge %93 None
+-OpBranchConditional %55 %81 %80
+-%93 = OpLabel
+-OpUnreachable
++OpLoopMerge %82 %81 None
++OpBranch %80
+ %80 = OpLabel
++OpSelectionMerge %94 None
++OpBranchConditional %55 %82 %81
++%94 = OpLabel
++OpUnreachable
++%81 = OpLabel
+ OpStore %64 %36
+ OpStore %65 %38
+-OpBranch %78
+-%81 = OpLabel
+-OpStore %63 %36
+-OpBranch %83
++OpBranch %79
+ %82 = OpLabel
+-OpStore %63 %32
+-OpBranch %83
++OpStore %63 %36
++OpBranch %84
+ %83 = OpLabel
++OpStore %63 %32
++OpBranch %84
++%84 = OpLabel
+ %33 = OpLoad %5 %63
+ %31 = OpIAdd %5 %30 %18
+ %56 = OpIEqual %23 %31 %19
+-OpSelectionMerge %94 None
+-OpBranchConditional %56 %85 %84
+-%94 = OpLabel
++OpSelectionMerge %95 None
++OpBranchConditional %56 %86 %85
++%95 = OpLabel
+ OpUnreachable
+-%84 = OpLabel
++%85 = OpLabel
+ OpStore %66 %31
+ OpStore %67 %33
+-OpBranch %75
+-%85 = OpLabel
+-OpStore %62 %33
+-OpBranch %87
++OpBranch %76
+ %86 = OpLabel
+-OpStore %62 %27
+-OpBranch %87
++OpStore %62 %33
++OpBranch %88
+ %87 = OpLabel
++OpStore %62 %27
++OpBranch %88
++%88 = OpLabel
+ %28 = OpLoad %5 %62
+ %26 = OpIAdd %5 %25 %18
+ %57 = OpIEqual %23 %26 %16
+-OpSelectionMerge %95 None
+-OpBranchConditional %57 %89 %88
+-%95 = OpLabel
++OpSelectionMerge %96 None
++OpBranchConditional %57 %90 %89
++%96 = OpLabel
+ OpUnreachable
+-%88 = OpLabel
++%89 = OpLabel
+ OpStore %68 %26
+ OpStore %69 %28
+-OpBranch %72
+-%89 = OpLabel
+-OpStore %61 %28
+-OpBranch %91
++OpBranch %73
+ %90 = OpLabel
+-OpStore %61 %15
+-OpBranch %91
++OpStore %61 %28
++OpBranch %92
+ %91 = OpLabel
++OpStore %61 %15
+ OpBranch %92
+ %92 = OpLabel
++OpBranch %93
++%93 = OpLabel
+ %58 = OpLoad %5 %61
+ %59 = OpCompositeConstruct %52 %58 %58 %58 %58
+ OpImageWrite %9 %15 %59 NonPrivateTexel
+diff --git a/reference/shaders/control-flow/switch-continue.frag b/reference/shaders/control-flow/switch-continue.frag
+index 50ab111c..5219189f 100644
+--- a/reference/shaders/control-flow/switch-continue.frag
++++ b/reference/shaders/control-flow/switch-continue.frag
+@@ -1,5 +1,7 @@
+ #version 460
+ 
++uint _50;
++
+ layout(location = 0) flat in ivec4 I;
+ layout(location = 0) out float SV_Target;
+ 
+@@ -26,6 +28,7 @@ void main()
+         _31 = _42;
+         _30 = _41;
+         _46 = _30 == 5u;
++        _40 = _50;
+         if (_46)
+         {
+             _40 = 6u;
+@@ -53,7 +56,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 60
++; Bound: 61
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability VulkanMemoryModel
+@@ -87,6 +90,7 @@ OpDecorate %11 Location 0
+ %45 = OpTypeBool
+ %47 = OpConstant %14 5
+ %49 = OpConstant %14 7
++%50 = OpUndef %14
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %40 = OpVariable %39 Function
+@@ -94,8 +98,8 @@ OpDecorate %11 Location 0
+ %42 = OpVariable %39 Function
+ %43 = OpVariable %39 Function
+ %44 = OpVariable %39 Function
+-OpBranch %50
+-%50 = OpLabel
++OpBranch %51
++%51 = OpLabel
+ %13 = OpAccessChain %12 %8 %15
+ %16 = OpLoad %5 %13
+ %17 = OpBitcast %14 %16
+@@ -112,43 +116,44 @@ OpStore %41 %17
+ OpStore %42 %21
+ OpStore %43 %25
+ OpStore %44 %29
+-OpBranch %51
+-%51 = OpLabel
++OpBranch %52
++%52 = OpLabel
+ %33 = OpLoad %14 %44
+ %32 = OpLoad %14 %43
+ %31 = OpLoad %14 %42
+ %30 = OpLoad %14 %41
+ %46 = OpIEqual %45 %30 %47
+-OpLoopMerge %54 %59 None
+-OpBranch %52
+-%52 = OpLabel
+-OpSelectionMerge %58 None
+-OpBranchConditional %46 %57 %53
++OpLoopMerge %55 %60 None
++OpBranch %53
+ %53 = OpLabel
+-%48 = OpIEqual %45 %30 %49
+-OpSelectionMerge %56 None
+-OpBranchConditional %48 %56 %54
++OpStore %40 %50
++OpSelectionMerge %59 None
++OpBranchConditional %46 %58 %54
+ %54 = OpLabel
+-OpBranch %55
++%48 = OpIEqual %45 %30 %49
++OpSelectionMerge %57 None
++OpBranchConditional %48 %57 %55
+ %55 = OpLabel
++OpBranch %56
++%56 = OpLabel
+ %37 = OpIAdd %14 %32 %31
+ %38 = OpConvertSToF %9 %37
+ OpStore %11 %38
+ OpReturn
+-%56 = OpLabel
+-OpStore %40 %35
+-OpBranch %58
+ %57 = OpLabel
+-OpStore %40 %36
+-OpBranch %58
++OpStore %40 %35
++OpBranch %59
+ %58 = OpLabel
++OpStore %40 %36
+ OpBranch %59
+ %59 = OpLabel
++OpBranch %60
++%60 = OpLabel
+ %34 = OpLoad %14 %40
+ OpStore %41 %31
+ OpStore %42 %32
+ OpStore %43 %33
+ OpStore %44 %34
+-OpBranch %51
++OpBranch %52
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/dxil-builtin/ray-query-flags.sm69.comp b/reference/shaders/dxil-builtin/ray-query-flags.sm69.comp
+index 2a81a87a..76b6849b 100644
+--- a/reference/shaders/dxil-builtin/ray-query-flags.sm69.comp
++++ b/reference/shaders/dxil-builtin/ray-query-flags.sm69.comp
+@@ -4,6 +4,7 @@
+ layout(primitive_culling);
+ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _480;
+ vec4 _107;
+ vec3 _163;
+ 
+@@ -28,9 +29,6 @@ void main()
+         uint _43;
+         uint _46;
+         uint _48;
+-        uint _474;
+-        uint _475;
+-        uint _476;
+         uint _477 = 0u;
+         uint _478 = 0u;
+         uint _479 = 0u;
+@@ -116,6 +114,9 @@ void main()
+             imageStore(_17, int(_194 + 2u), uvec4(_195.z));
+             _204 = rayQueryGetIntersectionTypeEXT(_23, bool(0u));
+             _205 = _204 == 0u;
++            uint _476 = _480;
++            uint _475 = _480;
++            uint _474 = _480;
+             if (_205)
+             {
+                 float _215 = rayQueryGetIntersectionTEXT(_23, bool(0u));
+@@ -290,7 +291,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 506
++; Bound: 507
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -397,6 +398,7 @@ OpDecorate %19 BuiltIn LocalInvocationIndex
+ %458 = OpConstant %11 44
+ %466 = OpConstant %11 45
+ %469 = OpTypePointer Function %11
++%480 = OpUndef %11
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %470 = OpVariable %469 Function
+@@ -411,29 +413,29 @@ OpDecorate %19 BuiltIn LocalInvocationIndex
+ %479 = OpVariable %469 Function
+ %107 = OpUndef %105
+ %163 = OpUndef %34
+-OpBranch %480
+-%480 = OpLabel
++OpBranch %481
++%481 = OpLabel
+ %20 = OpLoad %11 %19
+ %24 = OpLoad %8 %10
+ %35 = OpCompositeConstruct %34 %28 %30 %32
+ %37 = OpCompositeConstruct %34 %29 %31 %33
+ OpRayQueryInitializeKHR %23 %24 %25 %26 %35 %36 %37 %38
+ %39 = OpRayQueryProceedKHR %5 %23
+-OpSelectionMerge %495 None
+-OpBranchConditional %39 %482 %481
+-%481 = OpLabel
++OpSelectionMerge %496 None
++OpBranchConditional %39 %483 %482
++%482 = OpLabel
+ %40 = OpShiftLeftLogical %11 %20 %41
+ OpStore %470 %40
+ OpStore %471 %44
+ OpStore %472 %44
+ OpStore %473 %44
+-OpBranch %495
+-%482 = OpLabel
++OpBranch %496
++%483 = OpLabel
+ OpStore %477 %44
+ OpStore %478 %44
+ OpStore %479 %44
+-OpBranch %483
+-%483 = OpLabel
++OpBranch %484
++%484 = OpLabel
+ %47 = OpLoad %11 %479
+ %45 = OpLoad %11 %478
+ %42 = OpLoad %11 %477
+@@ -601,21 +603,24 @@ OpImageWrite %192 %201 %200 NonPrivateTexel
+ OpImageWrite %192 %203 %202 NonPrivateTexel
+ %204 = OpRayQueryGetIntersectionTypeKHR %11 %23 %44
+ %205 = OpIEqual %5 %204 %44
+-OpLoopMerge %494 %493 None
+-OpBranch %484
+-%484 = OpLabel
+-OpSelectionMerge %490 None
+-OpBranchConditional %205 %489 %485
++OpLoopMerge %495 %494 None
++OpBranch %485
+ %485 = OpLabel
+-%206 = OpIEqual %5 %204 %58
+-OpSelectionMerge %488 None
+-OpBranchConditional %206 %487 %486
++OpStore %476 %480
++OpStore %475 %480
++OpStore %474 %480
++OpSelectionMerge %491 None
++OpBranchConditional %205 %490 %486
+ %486 = OpLabel
++%206 = OpIEqual %5 %204 %58
++OpSelectionMerge %489 None
++OpBranchConditional %206 %488 %487
++%487 = OpLabel
+ OpStore %474 %42
+ OpStore %475 %45
+ OpStore %476 %47
+-OpBranch %488
+-%487 = OpLabel
++OpBranch %489
++%488 = OpLabel
+ %207 = OpRayQueryGetIntersectionCandidateAABBOpaqueKHR %5 %23
+ %208 = OpLogicalNot %5 %207
+ %209 = OpSelect %11 %208 %58 %44
+@@ -626,10 +631,10 @@ OpRayQueryGenerateIntersectionKHR %23 %213
+ OpStore %474 %42
+ OpStore %475 %210
+ OpStore %476 %212
+-OpBranch %488
+-%488 = OpLabel
+-OpBranch %490
++OpBranch %489
+ %489 = OpLabel
++OpBranch %491
++%490 = OpLabel
+ %214 = OpIAdd %11 %42 %58
+ %215 = OpRayQueryGetIntersectionTKHR %27 %23 %44
+ %216 = OpBitwiseOr %11 %50 %41
+@@ -660,35 +665,35 @@ OpRayQueryConfirmIntersectionKHR %23
+ OpStore %474 %214
+ OpStore %475 %45
+ OpStore %476 %47
+-OpBranch %490
+-%490 = OpLabel
++OpBranch %491
++%491 = OpLabel
+ %48 = OpLoad %11 %476
+ %46 = OpLoad %11 %475
+ %43 = OpLoad %11 %474
+ %242 = OpIEqual %5 %43 %80
+-OpSelectionMerge %492 None
+-OpBranchConditional %242 %491 %492
+-%491 = OpLabel
+-OpRayQueryTerminateKHR %23
+-OpBranch %492
++OpSelectionMerge %493 None
++OpBranchConditional %242 %492 %493
+ %492 = OpLabel
++OpRayQueryTerminateKHR %23
++OpBranch %493
++%493 = OpLabel
+ %243 = OpRayQueryProceedKHR %5 %23
+-OpSelectionMerge %505 None
+-OpBranchConditional %243 %493 %494
+-%505 = OpLabel
++OpSelectionMerge %506 None
++OpBranchConditional %243 %494 %495
++%506 = OpLabel
+ OpUnreachable
+-%493 = OpLabel
++%494 = OpLabel
+ OpStore %477 %43
+ OpStore %478 %46
+ OpStore %479 %48
+-OpBranch %483
+-%494 = OpLabel
++OpBranch %484
++%495 = OpLabel
+ OpStore %470 %50
+ OpStore %471 %43
+ OpStore %472 %46
+ OpStore %473 %48
+-OpBranch %495
+-%495 = OpLabel
++OpBranch %496
++%496 = OpLabel
+ %247 = OpLoad %11 %473
+ %246 = OpLoad %11 %472
+ %245 = OpLoad %11 %471
+@@ -724,9 +729,9 @@ OpImageWrite %265 %266 %268 NonPrivateTexel
+ OpImageWrite %271 %272 %274 NonPrivateTexel
+ %275 = OpRayQueryGetIntersectionTypeKHR %11 %23 %58
+ %276 = OpIEqual %5 %275 %44
+-OpSelectionMerge %497 None
+-OpBranchConditional %276 %497 %496
+-%496 = OpLabel
++OpSelectionMerge %498 None
++OpBranchConditional %276 %498 %497
++%497 = OpLabel
+ %277 = OpRayQueryGetIntersectionInstanceIdKHR %11 %23 %58
+ %278 = OpBitwiseOr %11 %244 %279
+ %280 = OpLoad %12 %14
+@@ -895,32 +900,32 @@ OpImageWrite %419 %431 %430 NonPrivateTexel
+ %437 = OpBitcast %11 %432
+ %438 = OpCompositeConstruct %54 %437 %437 %437 %437
+ OpImageWrite %435 %436 %438 NonPrivateTexel
+-OpBranch %497
+-%497 = OpLabel
++OpBranch %498
++%498 = OpLabel
+ %439 = OpRayQueryGetIntersectionTypeKHR %11 %23 %58
+ %440 = OpIEqual %5 %439 %58
+ %441 = OpLoad %12 %14
+-OpSelectionMerge %503 None
+-OpBranchConditional %440 %502 %498
+-%498 = OpLabel
+-%442 = OpIEqual %5 %439 %65
+-OpSelectionMerge %501 None
+-OpBranchConditional %442 %500 %499
++OpSelectionMerge %504 None
++OpBranchConditional %440 %503 %499
+ %499 = OpLabel
++%442 = OpIEqual %5 %439 %65
++OpSelectionMerge %502 None
++OpBranchConditional %442 %501 %500
++%500 = OpLabel
+ %443 = OpBitwiseOr %11 %244 %444
+ %445 = OpIAdd %11 %443 %44
+ %446 = OpCompositeConstruct %54 %247 %247 %247 %247
+ OpImageWrite %441 %445 %446 NonPrivateTexel
+-OpBranch %501
+-%500 = OpLabel
++OpBranch %502
++%501 = OpLabel
+ %447 = OpBitwiseOr %11 %244 %448
+ %449 = OpIAdd %11 %447 %44
+ %450 = OpCompositeConstruct %54 %246 %246 %246 %246
+ OpImageWrite %441 %449 %450 NonPrivateTexel
+-OpBranch %501
+-%501 = OpLabel
+-OpBranch %503
++OpBranch %502
+ %502 = OpLabel
++OpBranch %504
++%503 = OpLabel
+ %451 = OpBitwiseOr %11 %244 %452
+ %453 = OpIAdd %11 %451 %44
+ %454 = OpCompositeConstruct %54 %245 %245 %245 %245
+@@ -939,10 +944,10 @@ OpImageWrite %459 %460 %462 NonPrivateTexel
+ %467 = OpIAdd %11 %465 %44
+ %468 = OpCompositeConstruct %54 %464 %464 %464 %464
+ OpImageWrite %441 %467 %468 NonPrivateTexel
+-OpBranch %503
+-%503 = OpLabel
+ OpBranch %504
+ %504 = OpLabel
++OpBranch %505
++%505 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/dxil-builtin/ray-query.comp b/reference/shaders/dxil-builtin/ray-query.comp
+index 3244489d..40076a49 100644
+--- a/reference/shaders/dxil-builtin/ray-query.comp
++++ b/reference/shaders/dxil-builtin/ray-query.comp
+@@ -4,6 +4,8 @@
+ layout(primitive_culling);
+ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _411;
++
+ layout(set = 0, binding = 0) uniform accelerationStructureEXT _8;
+ layout(set = 0, binding = 1, r32ui) uniform writeonly uimageBuffer _12;
+ layout(set = 0, binding = 2, r32ui) uniform writeonly uimageBuffer _13;
+@@ -25,9 +27,6 @@ void main()
+         uint _46;
+         uint _49;
+         uint _51;
+-        uint _405;
+-        uint _406;
+-        uint _407;
+         uint _408 = 0u;
+         uint _409 = 0u;
+         uint _410 = 0u;
+@@ -91,6 +90,9 @@ void main()
+             imageStore(_15, int(_165 + 2u), uvec4(floatBitsToUint(_152[0].z)));
+             _174 = rayQueryGetIntersectionTypeEXT(_26, bool(0u));
+             _175 = _174 == 0u;
++            uint _407 = _411;
++            uint _406 = _411;
++            uint _405 = _411;
+             if (_175)
+             {
+                 float _185 = rayQueryGetIntersectionTEXT(_26, bool(0u));
+@@ -243,7 +245,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 437
++; Bound: 438
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -343,6 +345,7 @@ OpDecorate %22 BuiltIn LocalInvocationIndex
+ %390 = OpConstant %9 44
+ %397 = OpConstant %9 45
+ %400 = OpTypePointer Function %9
++%411 = OpUndef %9
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %401 = OpVariable %400 Function
+@@ -355,8 +358,8 @@ OpDecorate %22 BuiltIn LocalInvocationIndex
+ %408 = OpVariable %400 Function
+ %409 = OpVariable %400 Function
+ %410 = OpVariable %400 Function
+-OpBranch %411
+-%411 = OpLabel
++OpBranch %412
++%412 = OpLabel
+ %16 = OpLoad %10 %15
+ %17 = OpLoad %10 %14
+ %18 = OpLoad %10 %13
+@@ -367,21 +370,21 @@ OpBranch %411
+ %39 = OpCompositeConstruct %36 %31 %33 %35
+ OpRayQueryInitializeKHR %26 %20 %27 %28 %37 %38 %39 %40
+ %42 = OpRayQueryProceedKHR %41 %26
+-OpSelectionMerge %426 None
+-OpBranchConditional %42 %413 %412
+-%412 = OpLabel
++OpSelectionMerge %427 None
++OpBranchConditional %42 %414 %413
++%413 = OpLabel
+ %43 = OpShiftLeftLogical %9 %23 %44
+ OpStore %401 %43
+ OpStore %402 %47
+ OpStore %403 %47
+ OpStore %404 %47
+-OpBranch %426
+-%413 = OpLabel
++OpBranch %427
++%414 = OpLabel
+ OpStore %408 %47
+ OpStore %409 %47
+ OpStore %410 %47
+-OpBranch %414
+-%414 = OpLabel
++OpBranch %415
++%415 = OpLabel
+ %50 = OpLoad %9 %410
+ %48 = OpLoad %9 %409
+ %45 = OpLoad %9 %408
+@@ -520,21 +523,24 @@ OpImageWrite %16 %171 %170 NonPrivateTexel
+ OpImageWrite %16 %173 %172 NonPrivateTexel
+ %174 = OpRayQueryGetIntersectionTypeKHR %9 %26 %47
+ %175 = OpIEqual %41 %174 %47
+-OpLoopMerge %425 %424 None
+-OpBranch %415
+-%415 = OpLabel
+-OpSelectionMerge %421 None
+-OpBranchConditional %175 %420 %416
++OpLoopMerge %426 %425 None
++OpBranch %416
+ %416 = OpLabel
+-%176 = OpIEqual %41 %174 %60
+-OpSelectionMerge %419 None
+-OpBranchConditional %176 %418 %417
++OpStore %407 %411
++OpStore %406 %411
++OpStore %405 %411
++OpSelectionMerge %422 None
++OpBranchConditional %175 %421 %417
+ %417 = OpLabel
++%176 = OpIEqual %41 %174 %60
++OpSelectionMerge %420 None
++OpBranchConditional %176 %419 %418
++%418 = OpLabel
+ OpStore %405 %45
+ OpStore %406 %48
+ OpStore %407 %50
+-OpBranch %419
+-%418 = OpLabel
++OpBranch %420
++%419 = OpLabel
+ %177 = OpRayQueryGetIntersectionCandidateAABBOpaqueKHR %41 %26
+ %178 = OpLogicalNot %41 %177
+ %179 = OpSelect %9 %178 %60 %47
+@@ -545,10 +551,10 @@ OpRayQueryGenerateIntersectionKHR %26 %183
+ OpStore %405 %45
+ OpStore %406 %180
+ OpStore %407 %182
+-OpBranch %419
+-%419 = OpLabel
+-OpBranch %421
++OpBranch %420
+ %420 = OpLabel
++OpBranch %422
++%421 = OpLabel
+ %184 = OpIAdd %9 %45 %60
+ %185 = OpRayQueryGetIntersectionTKHR %29 %26 %47
+ %186 = OpBitwiseOr %9 %53 %44
+@@ -576,35 +582,35 @@ OpRayQueryConfirmIntersectionKHR %26
+ OpStore %405 %184
+ OpStore %406 %48
+ OpStore %407 %50
+-OpBranch %421
+-%421 = OpLabel
++OpBranch %422
++%422 = OpLabel
+ %51 = OpLoad %9 %407
+ %49 = OpLoad %9 %406
+ %46 = OpLoad %9 %405
+ %209 = OpIEqual %41 %46 %79
+-OpSelectionMerge %423 None
+-OpBranchConditional %209 %422 %423
+-%422 = OpLabel
+-OpRayQueryTerminateKHR %26
+-OpBranch %423
++OpSelectionMerge %424 None
++OpBranchConditional %209 %423 %424
+ %423 = OpLabel
++OpRayQueryTerminateKHR %26
++OpBranch %424
++%424 = OpLabel
+ %210 = OpRayQueryProceedKHR %41 %26
+-OpSelectionMerge %436 None
+-OpBranchConditional %210 %424 %425
+-%436 = OpLabel
++OpSelectionMerge %437 None
++OpBranchConditional %210 %425 %426
++%437 = OpLabel
+ OpUnreachable
+-%424 = OpLabel
++%425 = OpLabel
+ OpStore %408 %46
+ OpStore %409 %49
+ OpStore %410 %51
+-OpBranch %414
+-%425 = OpLabel
++OpBranch %415
++%426 = OpLabel
+ OpStore %401 %53
+ OpStore %402 %46
+ OpStore %403 %49
+ OpStore %404 %51
+-OpBranch %426
+-%426 = OpLabel
++OpBranch %427
++%427 = OpLabel
+ %214 = OpLoad %9 %404
+ %213 = OpLoad %9 %403
+ %212 = OpLoad %9 %402
+@@ -636,9 +642,9 @@ OpImageWrite %18 %230 %232 NonPrivateTexel
+ OpImageWrite %18 %235 %237 NonPrivateTexel
+ %238 = OpRayQueryGetIntersectionTypeKHR %9 %26 %60
+ %239 = OpIEqual %41 %238 %47
+-OpSelectionMerge %428 None
+-OpBranchConditional %239 %428 %427
+-%427 = OpLabel
++OpSelectionMerge %429 None
++OpBranchConditional %239 %429 %428
++%428 = OpLabel
+ %240 = OpRayQueryGetIntersectionInstanceIdKHR %9 %26 %60
+ %241 = OpBitwiseOr %9 %211 %242
+ %243 = OpIAdd %9 %241 %47
+@@ -777,31 +783,31 @@ OpImageWrite %16 %365 %364 NonPrivateTexel
+ %370 = OpBitcast %9 %366
+ %371 = OpCompositeConstruct %56 %370 %370 %370 %370
+ OpImageWrite %18 %369 %371 NonPrivateTexel
+-OpBranch %428
+-%428 = OpLabel
++OpBranch %429
++%429 = OpLabel
+ %372 = OpRayQueryGetIntersectionTypeKHR %9 %26 %60
+ %373 = OpIEqual %41 %372 %60
+-OpSelectionMerge %434 None
+-OpBranchConditional %373 %433 %429
+-%429 = OpLabel
+-%374 = OpIEqual %41 %372 %66
+-OpSelectionMerge %432 None
+-OpBranchConditional %374 %431 %430
++OpSelectionMerge %435 None
++OpBranchConditional %373 %434 %430
+ %430 = OpLabel
++%374 = OpIEqual %41 %372 %66
++OpSelectionMerge %433 None
++OpBranchConditional %374 %432 %431
++%431 = OpLabel
+ %375 = OpBitwiseOr %9 %211 %376
+ %377 = OpIAdd %9 %375 %47
+ %378 = OpCompositeConstruct %56 %214 %214 %214 %214
+ OpImageWrite %19 %377 %378 NonPrivateTexel
+-OpBranch %432
+-%431 = OpLabel
++OpBranch %433
++%432 = OpLabel
+ %379 = OpBitwiseOr %9 %211 %380
+ %381 = OpIAdd %9 %379 %47
+ %382 = OpCompositeConstruct %56 %213 %213 %213 %213
+ OpImageWrite %19 %381 %382 NonPrivateTexel
+-OpBranch %432
+-%432 = OpLabel
+-OpBranch %434
++OpBranch %433
+ %433 = OpLabel
++OpBranch %435
++%434 = OpLabel
+ %383 = OpBitwiseOr %9 %211 %384
+ %385 = OpIAdd %9 %383 %47
+ %386 = OpCompositeConstruct %56 %212 %212 %212 %212
+@@ -819,10 +825,10 @@ OpImageWrite %18 %391 %393 NonPrivateTexel
+ %398 = OpIAdd %9 %396 %47
+ %399 = OpCompositeConstruct %56 %395 %395 %395 %395
+ OpImageWrite %19 %398 %399 NonPrivateTexel
+-OpBranch %434
+-%434 = OpLabel
+ OpBranch %435
+ %435 = OpLabel
++OpBranch %436
++%436 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/dxil-builtin/ray-query.rq-omm.comp b/reference/shaders/dxil-builtin/ray-query.rq-omm.comp
+index 0f509f3b..d7c7fdc8 100644
+--- a/reference/shaders/dxil-builtin/ray-query.rq-omm.comp
++++ b/reference/shaders/dxil-builtin/ray-query.rq-omm.comp
+@@ -4,6 +4,8 @@
+ layout(primitive_culling);
+ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _412;
++
+ layout(set = 0, binding = 0) uniform accelerationStructureEXT _10;
+ layout(set = 0, binding = 1, r32ui) uniform writeonly uimageBuffer _14;
+ layout(set = 0, binding = 2, r32ui) uniform writeonly uimageBuffer _15;
+@@ -25,9 +27,6 @@ void main()
+         uint _47;
+         uint _50;
+         uint _52;
+-        uint _406;
+-        uint _407;
+-        uint _408;
+         uint _409 = 0u;
+         uint _410 = 0u;
+         uint _411 = 0u;
+@@ -91,6 +90,9 @@ void main()
+             imageStore(_17, int(_166 + 2u), uvec4(floatBitsToUint(_153[0].z)));
+             _175 = rayQueryGetIntersectionTypeEXT(_28, bool(0u));
+             _176 = _175 == 0u;
++            uint _408 = _412;
++            uint _407 = _412;
++            uint _406 = _412;
+             if (_176)
+             {
+                 float _186 = rayQueryGetIntersectionTEXT(_28, bool(0u));
+@@ -243,7 +245,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 438
++; Bound: 439
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -347,6 +349,7 @@ OpDecorate %24 BuiltIn LocalInvocationIndex
+ %391 = OpConstant %11 44
+ %398 = OpConstant %11 45
+ %401 = OpTypePointer Function %11
++%412 = OpUndef %11
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %402 = OpVariable %401 Function
+@@ -359,8 +362,8 @@ OpDecorate %24 BuiltIn LocalInvocationIndex
+ %409 = OpVariable %401 Function
+ %410 = OpVariable %401 Function
+ %411 = OpVariable %401 Function
+-OpBranch %412
+-%412 = OpLabel
++OpBranch %413
++%413 = OpLabel
+ %18 = OpLoad %12 %17
+ %19 = OpLoad %12 %16
+ %20 = OpLoad %12 %15
+@@ -371,21 +374,21 @@ OpBranch %412
+ %41 = OpCompositeConstruct %38 %33 %35 %37
+ OpRayQueryInitializeKHR %28 %22 %29 %30 %39 %40 %41 %42
+ %43 = OpRayQueryProceedKHR %5 %28
+-OpSelectionMerge %427 None
+-OpBranchConditional %43 %414 %413
+-%413 = OpLabel
++OpSelectionMerge %428 None
++OpBranchConditional %43 %415 %414
++%414 = OpLabel
+ %44 = OpShiftLeftLogical %11 %25 %45
+ OpStore %402 %44
+ OpStore %403 %48
+ OpStore %404 %48
+ OpStore %405 %48
+-OpBranch %427
+-%414 = OpLabel
++OpBranch %428
++%415 = OpLabel
+ OpStore %409 %48
+ OpStore %410 %48
+ OpStore %411 %48
+-OpBranch %415
+-%415 = OpLabel
++OpBranch %416
++%416 = OpLabel
+ %51 = OpLoad %11 %411
+ %49 = OpLoad %11 %410
+ %46 = OpLoad %11 %409
+@@ -524,21 +527,24 @@ OpImageWrite %18 %172 %171 NonPrivateTexel
+ OpImageWrite %18 %174 %173 NonPrivateTexel
+ %175 = OpRayQueryGetIntersectionTypeKHR %11 %28 %48
+ %176 = OpIEqual %5 %175 %48
+-OpLoopMerge %426 %425 None
+-OpBranch %416
+-%416 = OpLabel
+-OpSelectionMerge %422 None
+-OpBranchConditional %176 %421 %417
++OpLoopMerge %427 %426 None
++OpBranch %417
+ %417 = OpLabel
+-%177 = OpIEqual %5 %175 %61
+-OpSelectionMerge %420 None
+-OpBranchConditional %177 %419 %418
++OpStore %408 %412
++OpStore %407 %412
++OpStore %406 %412
++OpSelectionMerge %423 None
++OpBranchConditional %176 %422 %418
+ %418 = OpLabel
++%177 = OpIEqual %5 %175 %61
++OpSelectionMerge %421 None
++OpBranchConditional %177 %420 %419
++%419 = OpLabel
+ OpStore %406 %46
+ OpStore %407 %49
+ OpStore %408 %51
+-OpBranch %420
+-%419 = OpLabel
++OpBranch %421
++%420 = OpLabel
+ %178 = OpRayQueryGetIntersectionCandidateAABBOpaqueKHR %5 %28
+ %179 = OpLogicalNot %5 %178
+ %180 = OpSelect %11 %179 %61 %48
+@@ -549,10 +555,10 @@ OpRayQueryGenerateIntersectionKHR %28 %184
+ OpStore %406 %46
+ OpStore %407 %181
+ OpStore %408 %183
+-OpBranch %420
+-%420 = OpLabel
+-OpBranch %422
++OpBranch %421
+ %421 = OpLabel
++OpBranch %423
++%422 = OpLabel
+ %185 = OpIAdd %11 %46 %61
+ %186 = OpRayQueryGetIntersectionTKHR %31 %28 %48
+ %187 = OpBitwiseOr %11 %54 %45
+@@ -580,35 +586,35 @@ OpRayQueryConfirmIntersectionKHR %28
+ OpStore %406 %185
+ OpStore %407 %49
+ OpStore %408 %51
+-OpBranch %422
+-%422 = OpLabel
++OpBranch %423
++%423 = OpLabel
+ %52 = OpLoad %11 %408
+ %50 = OpLoad %11 %407
+ %47 = OpLoad %11 %406
+ %210 = OpIEqual %5 %47 %80
+-OpSelectionMerge %424 None
+-OpBranchConditional %210 %423 %424
+-%423 = OpLabel
+-OpRayQueryTerminateKHR %28
+-OpBranch %424
++OpSelectionMerge %425 None
++OpBranchConditional %210 %424 %425
+ %424 = OpLabel
++OpRayQueryTerminateKHR %28
++OpBranch %425
++%425 = OpLabel
+ %211 = OpRayQueryProceedKHR %5 %28
+-OpSelectionMerge %437 None
+-OpBranchConditional %211 %425 %426
+-%437 = OpLabel
++OpSelectionMerge %438 None
++OpBranchConditional %211 %426 %427
++%438 = OpLabel
+ OpUnreachable
+-%425 = OpLabel
++%426 = OpLabel
+ OpStore %409 %47
+ OpStore %410 %50
+ OpStore %411 %52
+-OpBranch %415
+-%426 = OpLabel
++OpBranch %416
++%427 = OpLabel
+ OpStore %402 %54
+ OpStore %403 %47
+ OpStore %404 %50
+ OpStore %405 %52
+-OpBranch %427
+-%427 = OpLabel
++OpBranch %428
++%428 = OpLabel
+ %215 = OpLoad %11 %405
+ %214 = OpLoad %11 %404
+ %213 = OpLoad %11 %403
+@@ -640,9 +646,9 @@ OpImageWrite %20 %231 %233 NonPrivateTexel
+ OpImageWrite %20 %236 %238 NonPrivateTexel
+ %239 = OpRayQueryGetIntersectionTypeKHR %11 %28 %61
+ %240 = OpIEqual %5 %239 %48
+-OpSelectionMerge %429 None
+-OpBranchConditional %240 %429 %428
+-%428 = OpLabel
++OpSelectionMerge %430 None
++OpBranchConditional %240 %430 %429
++%429 = OpLabel
+ %241 = OpRayQueryGetIntersectionInstanceIdKHR %11 %28 %61
+ %242 = OpBitwiseOr %11 %212 %243
+ %244 = OpIAdd %11 %242 %48
+@@ -781,31 +787,31 @@ OpImageWrite %18 %366 %365 NonPrivateTexel
+ %371 = OpBitcast %11 %367
+ %372 = OpCompositeConstruct %57 %371 %371 %371 %371
+ OpImageWrite %20 %370 %372 NonPrivateTexel
+-OpBranch %429
+-%429 = OpLabel
++OpBranch %430
++%430 = OpLabel
+ %373 = OpRayQueryGetIntersectionTypeKHR %11 %28 %61
+ %374 = OpIEqual %5 %373 %61
+-OpSelectionMerge %435 None
+-OpBranchConditional %374 %434 %430
+-%430 = OpLabel
+-%375 = OpIEqual %5 %373 %67
+-OpSelectionMerge %433 None
+-OpBranchConditional %375 %432 %431
++OpSelectionMerge %436 None
++OpBranchConditional %374 %435 %431
+ %431 = OpLabel
++%375 = OpIEqual %5 %373 %67
++OpSelectionMerge %434 None
++OpBranchConditional %375 %433 %432
++%432 = OpLabel
+ %376 = OpBitwiseOr %11 %212 %377
+ %378 = OpIAdd %11 %376 %48
+ %379 = OpCompositeConstruct %57 %215 %215 %215 %215
+ OpImageWrite %21 %378 %379 NonPrivateTexel
+-OpBranch %433
+-%432 = OpLabel
++OpBranch %434
++%433 = OpLabel
+ %380 = OpBitwiseOr %11 %212 %381
+ %382 = OpIAdd %11 %380 %48
+ %383 = OpCompositeConstruct %57 %214 %214 %214 %214
+ OpImageWrite %21 %382 %383 NonPrivateTexel
+-OpBranch %433
+-%433 = OpLabel
+-OpBranch %435
++OpBranch %434
+ %434 = OpLabel
++OpBranch %436
++%435 = OpLabel
+ %384 = OpBitwiseOr %11 %212 %385
+ %386 = OpIAdd %11 %384 %48
+ %387 = OpCompositeConstruct %57 %213 %213 %213 %213
+@@ -823,10 +829,10 @@ OpImageWrite %20 %392 %394 NonPrivateTexel
+ %399 = OpIAdd %11 %397 %48
+ %400 = OpCompositeConstruct %57 %396 %396 %396 %396
+ OpImageWrite %21 %399 %400 NonPrivateTexel
+-OpBranch %435
+-%435 = OpLabel
+ OpBranch %436
+ %436 = OpLabel
++OpBranch %437
++%437 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/dxil-builtin/ray-query.rq-omm.sm69.comp b/reference/shaders/dxil-builtin/ray-query.rq-omm.sm69.comp
+index 3d280d0f..ca2f0d04 100644
+--- a/reference/shaders/dxil-builtin/ray-query.rq-omm.sm69.comp
++++ b/reference/shaders/dxil-builtin/ray-query.rq-omm.sm69.comp
+@@ -4,6 +4,7 @@
+ layout(primitive_culling);
+ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _479;
+ vec4 _106;
+ vec3 _162;
+ 
+@@ -28,9 +29,6 @@ void main()
+         uint _42;
+         uint _45;
+         uint _47;
+-        uint _473;
+-        uint _474;
+-        uint _475;
+         uint _476 = 0u;
+         uint _477 = 0u;
+         uint _478 = 0u;
+@@ -116,6 +114,9 @@ void main()
+             imageStore(_15, int(_193 + 2u), uvec4(_194.z));
+             _203 = rayQueryGetIntersectionTypeEXT(_21, bool(0u));
+             _204 = _203 == 0u;
++            uint _475 = _479;
++            uint _474 = _479;
++            uint _473 = _479;
+             if (_204)
+             {
+                 float _214 = rayQueryGetIntersectionTEXT(_21, bool(0u));
+@@ -290,7 +291,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 505
++; Bound: 506
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -392,6 +393,7 @@ OpDecorate %17 BuiltIn LocalInvocationIndex
+ %457 = OpConstant %9 44
+ %465 = OpConstant %9 45
+ %468 = OpTypePointer Function %9
++%479 = OpUndef %9
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %469 = OpVariable %468 Function
+@@ -406,29 +408,29 @@ OpDecorate %17 BuiltIn LocalInvocationIndex
+ %478 = OpVariable %468 Function
+ %106 = OpUndef %104
+ %162 = OpUndef %32
+-OpBranch %479
+-%479 = OpLabel
++OpBranch %480
++%480 = OpLabel
+ %18 = OpLoad %9 %17
+ %22 = OpLoad %6 %8
+ %33 = OpCompositeConstruct %32 %26 %28 %30
+ %35 = OpCompositeConstruct %32 %27 %29 %31
+ OpRayQueryInitializeKHR %21 %22 %23 %24 %33 %34 %35 %36
+ %38 = OpRayQueryProceedKHR %37 %21
+-OpSelectionMerge %494 None
+-OpBranchConditional %38 %481 %480
+-%480 = OpLabel
++OpSelectionMerge %495 None
++OpBranchConditional %38 %482 %481
++%481 = OpLabel
+ %39 = OpShiftLeftLogical %9 %18 %40
+ OpStore %469 %39
+ OpStore %470 %43
+ OpStore %471 %43
+ OpStore %472 %43
+-OpBranch %494
+-%481 = OpLabel
++OpBranch %495
++%482 = OpLabel
+ OpStore %476 %43
+ OpStore %477 %43
+ OpStore %478 %43
+-OpBranch %482
+-%482 = OpLabel
++OpBranch %483
++%483 = OpLabel
+ %46 = OpLoad %9 %478
+ %44 = OpLoad %9 %477
+ %41 = OpLoad %9 %476
+@@ -596,21 +598,24 @@ OpImageWrite %191 %200 %199 NonPrivateTexel
+ OpImageWrite %191 %202 %201 NonPrivateTexel
+ %203 = OpRayQueryGetIntersectionTypeKHR %9 %21 %43
+ %204 = OpIEqual %37 %203 %43
+-OpLoopMerge %493 %492 None
+-OpBranch %483
+-%483 = OpLabel
+-OpSelectionMerge %489 None
+-OpBranchConditional %204 %488 %484
++OpLoopMerge %494 %493 None
++OpBranch %484
+ %484 = OpLabel
+-%205 = OpIEqual %37 %203 %57
+-OpSelectionMerge %487 None
+-OpBranchConditional %205 %486 %485
++OpStore %475 %479
++OpStore %474 %479
++OpStore %473 %479
++OpSelectionMerge %490 None
++OpBranchConditional %204 %489 %485
+ %485 = OpLabel
++%205 = OpIEqual %37 %203 %57
++OpSelectionMerge %488 None
++OpBranchConditional %205 %487 %486
++%486 = OpLabel
+ OpStore %473 %41
+ OpStore %474 %44
+ OpStore %475 %46
+-OpBranch %487
+-%486 = OpLabel
++OpBranch %488
++%487 = OpLabel
+ %206 = OpRayQueryGetIntersectionCandidateAABBOpaqueKHR %37 %21
+ %207 = OpLogicalNot %37 %206
+ %208 = OpSelect %9 %207 %57 %43
+@@ -621,10 +626,10 @@ OpRayQueryGenerateIntersectionKHR %21 %212
+ OpStore %473 %41
+ OpStore %474 %209
+ OpStore %475 %211
+-OpBranch %487
+-%487 = OpLabel
+-OpBranch %489
++OpBranch %488
+ %488 = OpLabel
++OpBranch %490
++%489 = OpLabel
+ %213 = OpIAdd %9 %41 %57
+ %214 = OpRayQueryGetIntersectionTKHR %25 %21 %43
+ %215 = OpBitwiseOr %9 %49 %40
+@@ -655,35 +660,35 @@ OpRayQueryConfirmIntersectionKHR %21
+ OpStore %473 %213
+ OpStore %474 %44
+ OpStore %475 %46
+-OpBranch %489
+-%489 = OpLabel
++OpBranch %490
++%490 = OpLabel
+ %47 = OpLoad %9 %475
+ %45 = OpLoad %9 %474
+ %42 = OpLoad %9 %473
+ %241 = OpIEqual %37 %42 %79
+-OpSelectionMerge %491 None
+-OpBranchConditional %241 %490 %491
+-%490 = OpLabel
+-OpRayQueryTerminateKHR %21
+-OpBranch %491
++OpSelectionMerge %492 None
++OpBranchConditional %241 %491 %492
+ %491 = OpLabel
++OpRayQueryTerminateKHR %21
++OpBranch %492
++%492 = OpLabel
+ %242 = OpRayQueryProceedKHR %37 %21
+-OpSelectionMerge %504 None
+-OpBranchConditional %242 %492 %493
+-%504 = OpLabel
++OpSelectionMerge %505 None
++OpBranchConditional %242 %493 %494
++%505 = OpLabel
+ OpUnreachable
+-%492 = OpLabel
++%493 = OpLabel
+ OpStore %476 %42
+ OpStore %477 %45
+ OpStore %478 %47
+-OpBranch %482
+-%493 = OpLabel
++OpBranch %483
++%494 = OpLabel
+ OpStore %469 %49
+ OpStore %470 %42
+ OpStore %471 %45
+ OpStore %472 %47
+-OpBranch %494
+-%494 = OpLabel
++OpBranch %495
++%495 = OpLabel
+ %246 = OpLoad %9 %472
+ %245 = OpLoad %9 %471
+ %244 = OpLoad %9 %470
+@@ -719,9 +724,9 @@ OpImageWrite %264 %265 %267 NonPrivateTexel
+ OpImageWrite %270 %271 %273 NonPrivateTexel
+ %274 = OpRayQueryGetIntersectionTypeKHR %9 %21 %57
+ %275 = OpIEqual %37 %274 %43
+-OpSelectionMerge %496 None
+-OpBranchConditional %275 %496 %495
+-%495 = OpLabel
++OpSelectionMerge %497 None
++OpBranchConditional %275 %497 %496
++%496 = OpLabel
+ %276 = OpRayQueryGetIntersectionInstanceIdKHR %9 %21 %57
+ %277 = OpBitwiseOr %9 %243 %278
+ %279 = OpLoad %10 %12
+@@ -890,32 +895,32 @@ OpImageWrite %418 %430 %429 NonPrivateTexel
+ %436 = OpBitcast %9 %431
+ %437 = OpCompositeConstruct %53 %436 %436 %436 %436
+ OpImageWrite %434 %435 %437 NonPrivateTexel
+-OpBranch %496
+-%496 = OpLabel
++OpBranch %497
++%497 = OpLabel
+ %438 = OpRayQueryGetIntersectionTypeKHR %9 %21 %57
+ %439 = OpIEqual %37 %438 %57
+ %440 = OpLoad %10 %12
+-OpSelectionMerge %502 None
+-OpBranchConditional %439 %501 %497
+-%497 = OpLabel
+-%441 = OpIEqual %37 %438 %64
+-OpSelectionMerge %500 None
+-OpBranchConditional %441 %499 %498
++OpSelectionMerge %503 None
++OpBranchConditional %439 %502 %498
+ %498 = OpLabel
++%441 = OpIEqual %37 %438 %64
++OpSelectionMerge %501 None
++OpBranchConditional %441 %500 %499
++%499 = OpLabel
+ %442 = OpBitwiseOr %9 %243 %443
+ %444 = OpIAdd %9 %442 %43
+ %445 = OpCompositeConstruct %53 %246 %246 %246 %246
+ OpImageWrite %440 %444 %445 NonPrivateTexel
+-OpBranch %500
+-%499 = OpLabel
++OpBranch %501
++%500 = OpLabel
+ %446 = OpBitwiseOr %9 %243 %447
+ %448 = OpIAdd %9 %446 %43
+ %449 = OpCompositeConstruct %53 %245 %245 %245 %245
+ OpImageWrite %440 %448 %449 NonPrivateTexel
+-OpBranch %500
+-%500 = OpLabel
+-OpBranch %502
++OpBranch %501
+ %501 = OpLabel
++OpBranch %503
++%502 = OpLabel
+ %450 = OpBitwiseOr %9 %243 %451
+ %452 = OpIAdd %9 %450 %43
+ %453 = OpCompositeConstruct %53 %244 %244 %244 %244
+@@ -934,10 +939,10 @@ OpImageWrite %458 %459 %461 NonPrivateTexel
+ %466 = OpIAdd %9 %464 %43
+ %467 = OpCompositeConstruct %53 %463 %463 %463 %463
+ OpImageWrite %440 %466 %467 NonPrivateTexel
+-OpBranch %502
+-%502 = OpLabel
+ OpBranch %503
+ %503 = OpLabel
++OpBranch %504
++%504 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/dxil-builtin/ray-query.sm69.comp b/reference/shaders/dxil-builtin/ray-query.sm69.comp
+index 3d280d0f..ca2f0d04 100644
+--- a/reference/shaders/dxil-builtin/ray-query.sm69.comp
++++ b/reference/shaders/dxil-builtin/ray-query.sm69.comp
+@@ -4,6 +4,7 @@
+ layout(primitive_culling);
+ layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+ 
++uint _479;
+ vec4 _106;
+ vec3 _162;
+ 
+@@ -28,9 +29,6 @@ void main()
+         uint _42;
+         uint _45;
+         uint _47;
+-        uint _473;
+-        uint _474;
+-        uint _475;
+         uint _476 = 0u;
+         uint _477 = 0u;
+         uint _478 = 0u;
+@@ -116,6 +114,9 @@ void main()
+             imageStore(_15, int(_193 + 2u), uvec4(_194.z));
+             _203 = rayQueryGetIntersectionTypeEXT(_21, bool(0u));
+             _204 = _203 == 0u;
++            uint _475 = _479;
++            uint _474 = _479;
++            uint _473 = _479;
+             if (_204)
+             {
+                 float _214 = rayQueryGetIntersectionTEXT(_21, bool(0u));
+@@ -290,7 +291,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 505
++; Bound: 506
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -392,6 +393,7 @@ OpDecorate %17 BuiltIn LocalInvocationIndex
+ %457 = OpConstant %9 44
+ %465 = OpConstant %9 45
+ %468 = OpTypePointer Function %9
++%479 = OpUndef %9
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %469 = OpVariable %468 Function
+@@ -406,29 +408,29 @@ OpDecorate %17 BuiltIn LocalInvocationIndex
+ %478 = OpVariable %468 Function
+ %106 = OpUndef %104
+ %162 = OpUndef %32
+-OpBranch %479
+-%479 = OpLabel
++OpBranch %480
++%480 = OpLabel
+ %18 = OpLoad %9 %17
+ %22 = OpLoad %6 %8
+ %33 = OpCompositeConstruct %32 %26 %28 %30
+ %35 = OpCompositeConstruct %32 %27 %29 %31
+ OpRayQueryInitializeKHR %21 %22 %23 %24 %33 %34 %35 %36
+ %38 = OpRayQueryProceedKHR %37 %21
+-OpSelectionMerge %494 None
+-OpBranchConditional %38 %481 %480
+-%480 = OpLabel
++OpSelectionMerge %495 None
++OpBranchConditional %38 %482 %481
++%481 = OpLabel
+ %39 = OpShiftLeftLogical %9 %18 %40
+ OpStore %469 %39
+ OpStore %470 %43
+ OpStore %471 %43
+ OpStore %472 %43
+-OpBranch %494
+-%481 = OpLabel
++OpBranch %495
++%482 = OpLabel
+ OpStore %476 %43
+ OpStore %477 %43
+ OpStore %478 %43
+-OpBranch %482
+-%482 = OpLabel
++OpBranch %483
++%483 = OpLabel
+ %46 = OpLoad %9 %478
+ %44 = OpLoad %9 %477
+ %41 = OpLoad %9 %476
+@@ -596,21 +598,24 @@ OpImageWrite %191 %200 %199 NonPrivateTexel
+ OpImageWrite %191 %202 %201 NonPrivateTexel
+ %203 = OpRayQueryGetIntersectionTypeKHR %9 %21 %43
+ %204 = OpIEqual %37 %203 %43
+-OpLoopMerge %493 %492 None
+-OpBranch %483
+-%483 = OpLabel
+-OpSelectionMerge %489 None
+-OpBranchConditional %204 %488 %484
++OpLoopMerge %494 %493 None
++OpBranch %484
+ %484 = OpLabel
+-%205 = OpIEqual %37 %203 %57
+-OpSelectionMerge %487 None
+-OpBranchConditional %205 %486 %485
++OpStore %475 %479
++OpStore %474 %479
++OpStore %473 %479
++OpSelectionMerge %490 None
++OpBranchConditional %204 %489 %485
+ %485 = OpLabel
++%205 = OpIEqual %37 %203 %57
++OpSelectionMerge %488 None
++OpBranchConditional %205 %487 %486
++%486 = OpLabel
+ OpStore %473 %41
+ OpStore %474 %44
+ OpStore %475 %46
+-OpBranch %487
+-%486 = OpLabel
++OpBranch %488
++%487 = OpLabel
+ %206 = OpRayQueryGetIntersectionCandidateAABBOpaqueKHR %37 %21
+ %207 = OpLogicalNot %37 %206
+ %208 = OpSelect %9 %207 %57 %43
+@@ -621,10 +626,10 @@ OpRayQueryGenerateIntersectionKHR %21 %212
+ OpStore %473 %41
+ OpStore %474 %209
+ OpStore %475 %211
+-OpBranch %487
+-%487 = OpLabel
+-OpBranch %489
++OpBranch %488
+ %488 = OpLabel
++OpBranch %490
++%489 = OpLabel
+ %213 = OpIAdd %9 %41 %57
+ %214 = OpRayQueryGetIntersectionTKHR %25 %21 %43
+ %215 = OpBitwiseOr %9 %49 %40
+@@ -655,35 +660,35 @@ OpRayQueryConfirmIntersectionKHR %21
+ OpStore %473 %213
+ OpStore %474 %44
+ OpStore %475 %46
+-OpBranch %489
+-%489 = OpLabel
++OpBranch %490
++%490 = OpLabel
+ %47 = OpLoad %9 %475
+ %45 = OpLoad %9 %474
+ %42 = OpLoad %9 %473
+ %241 = OpIEqual %37 %42 %79
+-OpSelectionMerge %491 None
+-OpBranchConditional %241 %490 %491
+-%490 = OpLabel
+-OpRayQueryTerminateKHR %21
+-OpBranch %491
++OpSelectionMerge %492 None
++OpBranchConditional %241 %491 %492
+ %491 = OpLabel
++OpRayQueryTerminateKHR %21
++OpBranch %492
++%492 = OpLabel
+ %242 = OpRayQueryProceedKHR %37 %21
+-OpSelectionMerge %504 None
+-OpBranchConditional %242 %492 %493
+-%504 = OpLabel
++OpSelectionMerge %505 None
++OpBranchConditional %242 %493 %494
++%505 = OpLabel
+ OpUnreachable
+-%492 = OpLabel
++%493 = OpLabel
+ OpStore %476 %42
+ OpStore %477 %45
+ OpStore %478 %47
+-OpBranch %482
+-%493 = OpLabel
++OpBranch %483
++%494 = OpLabel
+ OpStore %469 %49
+ OpStore %470 %42
+ OpStore %471 %45
+ OpStore %472 %47
+-OpBranch %494
+-%494 = OpLabel
++OpBranch %495
++%495 = OpLabel
+ %246 = OpLoad %9 %472
+ %245 = OpLoad %9 %471
+ %244 = OpLoad %9 %470
+@@ -719,9 +724,9 @@ OpImageWrite %264 %265 %267 NonPrivateTexel
+ OpImageWrite %270 %271 %273 NonPrivateTexel
+ %274 = OpRayQueryGetIntersectionTypeKHR %9 %21 %57
+ %275 = OpIEqual %37 %274 %43
+-OpSelectionMerge %496 None
+-OpBranchConditional %275 %496 %495
+-%495 = OpLabel
++OpSelectionMerge %497 None
++OpBranchConditional %275 %497 %496
++%496 = OpLabel
+ %276 = OpRayQueryGetIntersectionInstanceIdKHR %9 %21 %57
+ %277 = OpBitwiseOr %9 %243 %278
+ %279 = OpLoad %10 %12
+@@ -890,32 +895,32 @@ OpImageWrite %418 %430 %429 NonPrivateTexel
+ %436 = OpBitcast %9 %431
+ %437 = OpCompositeConstruct %53 %436 %436 %436 %436
+ OpImageWrite %434 %435 %437 NonPrivateTexel
+-OpBranch %496
+-%496 = OpLabel
++OpBranch %497
++%497 = OpLabel
+ %438 = OpRayQueryGetIntersectionTypeKHR %9 %21 %57
+ %439 = OpIEqual %37 %438 %57
+ %440 = OpLoad %10 %12
+-OpSelectionMerge %502 None
+-OpBranchConditional %439 %501 %497
+-%497 = OpLabel
+-%441 = OpIEqual %37 %438 %64
+-OpSelectionMerge %500 None
+-OpBranchConditional %441 %499 %498
++OpSelectionMerge %503 None
++OpBranchConditional %439 %502 %498
+ %498 = OpLabel
++%441 = OpIEqual %37 %438 %64
++OpSelectionMerge %501 None
++OpBranchConditional %441 %500 %499
++%499 = OpLabel
+ %442 = OpBitwiseOr %9 %243 %443
+ %444 = OpIAdd %9 %442 %43
+ %445 = OpCompositeConstruct %53 %246 %246 %246 %246
+ OpImageWrite %440 %444 %445 NonPrivateTexel
+-OpBranch %500
+-%499 = OpLabel
++OpBranch %501
++%500 = OpLabel
+ %446 = OpBitwiseOr %9 %243 %447
+ %448 = OpIAdd %9 %446 %43
+ %449 = OpCompositeConstruct %53 %245 %245 %245 %245
+ OpImageWrite %440 %448 %449 NonPrivateTexel
+-OpBranch %500
+-%500 = OpLabel
+-OpBranch %502
++OpBranch %501
+ %501 = OpLabel
++OpBranch %503
++%502 = OpLabel
+ %450 = OpBitwiseOr %9 %243 %451
+ %452 = OpIAdd %9 %450 %43
+ %453 = OpCompositeConstruct %53 %244 %244 %244 %244
+@@ -934,10 +939,10 @@ OpImageWrite %458 %459 %461 NonPrivateTexel
+ %466 = OpIAdd %9 %464 %43
+ %467 = OpCompositeConstruct %53 %463 %463 %463 %463
+ OpImageWrite %440 %466 %467 NonPrivateTexel
+-OpBranch %502
+-%502 = OpLabel
+ OpBranch %503
+ %503 = OpLabel
++OpBranch %504
++%504 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen b/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen
+index 837755c3..193d48ca 100644
+--- a/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen
++++ b/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen
+@@ -1,7 +1,7 @@
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 150
++; Bound: 152
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability UniformBufferArrayDynamicIndexing
+@@ -97,6 +97,8 @@ OpDecorate %25 BuiltIn LaunchIdKHR
+ %115 = OpTypePointer Function %13
+ %117 = OpTypePointer Function %18
+ %119 = OpTypePointer Function %22
++%125 = OpUndef %22
++%126 = OpUndef %18
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %80 = OpVariable %79 Function
+@@ -110,8 +112,8 @@ OpDecorate %25 BuiltIn LaunchIdKHR
+ %124 = OpVariable %119 Function
+ %53 = OpUndef %18
+ %89 = OpUndef %22
+-OpBranch %125
+-%125 = OpLabel
++OpBranch %127
++%127 = OpLabel
+ %27 = OpAccessChain %26 %25 %28
+ %29 = OpLoad %22 %27
+ %30 = OpAccessChain %26 %25 %31
+@@ -121,40 +123,42 @@ OpBranch %125
+ %47 = OpCompositeConstruct %13 %40 %42 %44
+ OpRayQueryInitializeKHR %35 %36 %37 %38 %45 %46 %47 %48
+ %50 = OpRayQueryProceedKHR %49 %35
+-OpSelectionMerge %141 None
+-OpBranchConditional %50 %127 %126
+-%126 = OpLabel
++OpSelectionMerge %143 None
++OpBranchConditional %50 %129 %128
++%128 = OpLabel
+ OpStore %118 %53
+ OpStore %120 %28
+-OpBranch %141
+-%127 = OpLabel
++OpBranch %143
++%129 = OpLabel
+ OpStore %123 %53
+ OpStore %124 %28
+-OpBranch %128
+-%128 = OpLabel
++OpBranch %130
++%130 = OpLabel
+ %54 = OpLoad %22 %124
+ %51 = OpLoad %18 %123
+ %56 = OpRayQueryGetIntersectionTypeKHR %22 %35 %28
+ %57 = OpIEqual %49 %56 %28
+-OpLoopMerge %140 %139 None
+-OpBranch %129
+-%129 = OpLabel
+-OpSelectionMerge %138 None
+-OpBranchConditional %57 %137 %130
+-%130 = OpLabel
+-%58 = OpIEqual %49 %56 %31
+-OpSelectionMerge %136 None
+-OpBranchConditional %58 %132 %131
++OpLoopMerge %142 %141 None
++OpBranch %131
+ %131 = OpLabel
++OpStore %122 %125
++OpStore %121 %126
++OpSelectionMerge %140 None
++OpBranchConditional %57 %139 %132
++%132 = OpLabel
++%58 = OpIEqual %49 %56 %31
++OpSelectionMerge %138 None
++OpBranchConditional %58 %134 %133
++%133 = OpLabel
+ OpStore %121 %51
+ OpStore %122 %54
+-OpBranch %136
+-%132 = OpLabel
++OpBranch %138
++%134 = OpLabel
+ %59 = OpRayQueryGetIntersectionPrimitiveIndexKHR %22 %35 %28
+ %60 = OpUGreaterThan %49 %59 %61
+-OpSelectionMerge %135 None
+-OpBranchConditional %60 %134 %133
+-%133 = OpLabel
++OpSelectionMerge %137 None
++OpBranchConditional %60 %136 %135
++%135 = OpLabel
+ %62 = OpRayQueryGetRayTMinKHR %9 %35
+ OpRayQueryGenerateIntersectionKHR %35 %62
+ %63 = OpRayQueryGetIntersectionObjectRayOriginKHR %13 %35 %28
+@@ -168,51 +172,51 @@ OpRayQueryGenerateIntersectionKHR %35 %62
+ %71 = OpConvertFToU %22 %70
+ OpStore %121 %68
+ OpStore %122 %71
+-OpBranch %135
+-%134 = OpLabel
++OpBranch %137
++%136 = OpLabel
+ OpStore %121 %51
+ OpStore %122 %54
+-OpBranch %135
+-%135 = OpLabel
+-OpBranch %136
+-%136 = OpLabel
+-OpBranch %138
++OpBranch %137
+ %137 = OpLabel
++OpBranch %138
++%138 = OpLabel
++OpBranch %140
++%139 = OpLabel
+ OpRayQueryConfirmIntersectionKHR %35
+ OpStore %121 %51
+ OpStore %122 %54
+-OpBranch %138
+-%138 = OpLabel
++OpBranch %140
++%140 = OpLabel
+ %55 = OpLoad %22 %122
+ %52 = OpLoad %18 %121
+ %72 = OpRayQueryProceedKHR %49 %35
+-OpSelectionMerge %149 None
+-OpBranchConditional %72 %139 %140
+-%149 = OpLabel
++OpSelectionMerge %151 None
++OpBranchConditional %72 %141 %142
++%151 = OpLabel
+ OpUnreachable
+-%139 = OpLabel
++%141 = OpLabel
+ OpStore %123 %52
+ OpStore %124 %55
+-OpBranch %128
+-%140 = OpLabel
++OpBranch %130
++%142 = OpLabel
+ OpStore %118 %52
+ OpStore %120 %55
+-OpBranch %141
+-%141 = OpLabel
++OpBranch %143
++%143 = OpLabel
+ %74 = OpLoad %22 %120
+ %73 = OpLoad %18 %118
+ %75 = OpRayQueryGetIntersectionTypeKHR %22 %35 %31
+ %76 = OpIEqual %49 %75 %61
+-OpSelectionMerge %147 None
+-OpBranchConditional %76 %146 %142
+-%142 = OpLabel
++OpSelectionMerge %149 None
++OpBranchConditional %76 %148 %144
++%144 = OpLabel
+ %77 = OpIEqual %49 %75 %31
+-OpSelectionMerge %145 None
+-OpBranchConditional %77 %144 %143
+-%143 = OpLabel
++OpSelectionMerge %147 None
++OpBranchConditional %77 %146 %145
++%145 = OpLabel
+ OpStore %116 %106
+-OpBranch %145
+-%144 = OpLabel
++OpBranch %147
++%146 = OpLabel
+ OpHitObjectRecordFromQueryEXT %80 %35 %28 %83
+ %84 = OpHitObjectIsHitEXT %49 %80
+ %85 = OpSelect %22 %84 %86 %87
+@@ -224,10 +228,10 @@ OpStore %91 %92
+ OpHitObjectExecuteShaderEXT %80 %16
+ %93 = OpLoad %13 %91
+ OpStore %116 %93
+-OpBranch %145
+-%145 = OpLabel
+ OpBranch %147
+-%146 = OpLabel
++%147 = OpLabel
++OpBranch %149
++%148 = OpLabel
+ %95 = OpInBoundsAccessChain %94 %21 %28
+ OpStore %95 %73
+ OpHitObjectRecordFromQueryEXT %96 %35 %28 %21 %74
+@@ -241,10 +245,10 @@ OpStore %100 %92
+ OpHitObjectExecuteShaderEXT %96 %17
+ %101 = OpLoad %13 %100
+ OpStore %116 %101
+-OpBranch %147
+-%147 = OpLabel
+-OpBranch %148
+-%148 = OpLabel
++OpBranch %149
++%149 = OpLabel
++OpBranch %150
++%150 = OpLabel
+ %102 = OpLoad %13 %116
+ %107 = OpCompositeExtract %9 %102 0
+ %108 = OpCompositeExtract %9 %102 1
+-- 
+2.43.0
+

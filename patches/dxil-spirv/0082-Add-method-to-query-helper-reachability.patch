@@ -1,0 +1,59 @@
+From 19556fcd50bc90a2edf2f1f86303928b323a0c67 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 16 Nov 2026 18:56:44 +0100
+Subject: [PATCH 082/117] Add method to query helper reachability.
+
+---
+ cfg_structurizer.cpp | 1 +
+ node.cpp             | 5 +++++
+ node.hpp             | 2 ++
+ 3 files changed, 8 insertions(+)
+
+diff --git a/cfg_structurizer.cpp b/cfg_structurizer.cpp
+index 7ae34ba7..803df7f3 100644
+--- a/cfg_structurizer.cpp
++++ b/cfg_structurizer.cpp
+@@ -3171,6 +3171,7 @@ void CFGStructurizer::reset_traversal()
+ 		node.idom_children.clear();
+ 		node.fake_pred.clear();
+ 		node.fake_succ.clear();
++		node.reachable_direct_helpers.clear();
+ 		node.headers.clear();
+ 
+ 		if (!node.freeze_structured_analysis)
+diff --git a/node.cpp b/node.cpp
+index f0ae44af..89e05af5 100644
+--- a/node.cpp
++++ b/node.cpp
+@@ -141,6 +141,11 @@ bool CFGNode::dominates_outer_continue(const CFGNode *loop_header) const
+ 	return false;
+ }
+ 
++bool CFGNode::reaches_direct_helper(CFGNode *target)
++{
++	return reachable_direct_helpers.count(target) != 0;
++}
++
+ bool CFGNode::dominates(const CFGNode *other) const
+ {
+ 	// Follow immediate dominator graph. Either we end up at this, or entry block.
+diff --git a/node.hpp b/node.hpp
+index 78568e45..82aaa651 100644
+--- a/node.hpp
++++ b/node.hpp
+@@ -94,10 +94,12 @@ private:
+ 	// add fake successors from the continue block.
+ 	Vector<CFGNode *> fake_succ;
+ 	Vector<CFGNode *> fake_pred;
++	UnorderedSet<CFGNode *> reachable_direct_helpers;
+ 
+ 	CFGNode *pred_back_edge = nullptr;
+ 	CFGNode *succ_back_edge = nullptr;
+ 
++	bool reaches_direct_helper(CFGNode *target);
+ 	void add_unique_succ(CFGNode *node);
+ 	void add_unique_pred(CFGNode *node);
+ 	void add_unique_fake_succ(CFGNode *node);
+-- 
+2.43.0
+

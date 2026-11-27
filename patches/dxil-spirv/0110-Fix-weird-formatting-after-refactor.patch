@@ -1,0 +1,25 @@
+From 79a7b683382e88ef42adafab629de7da5d9fa987 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 25 Nov 2026 14:26:59 +0100
+Subject: [PATCH 110/117] Fix weird formatting after refactor.
+
+---
+ cfg_structurizer.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/cfg_structurizer.cpp b/cfg_structurizer.cpp
+index f87a3785..ffb65d7e 100644
+--- a/cfg_structurizer.cpp
++++ b/cfg_structurizer.cpp
+@@ -1705,7 +1705,7 @@ void CFGStructurizer::organize_levels(CFGNode *node, const Vector<CFGNode *> &ch
+ 		if (branch_requires_redirection(outer_levels, child))
+ 			continue;
+ 
+-		for (auto *front: child->dominance_frontier)
++		for (auto *front : child->dominance_frontier)
+ 		{
+ 			if (allow_frontiers && !has_element(*allow_frontiers, front))
+ 				continue;
+-- 
+2.43.0
+

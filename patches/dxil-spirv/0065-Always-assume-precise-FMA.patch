@@ -1,0 +1,147 @@
+From 114e664efca411c926380b2f3bd1930c1faeaf4d Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 11 Nov 2026 19:12:52 +0100
+Subject: [PATCH 065/117] Always assume precise FMA.
+
+---
+ dxil_converter.cpp                            |  4 --
+ opcodes/converter_impl.hpp                    |  1 -
+ opcodes/dxil/dxil_arithmetic.cpp              | 49 +++++--------------
+ .../shaders/dxil-builtin/fmad-precise.frag    |  9 ++--
+ 4 files changed, 16 insertions(+), 47 deletions(-)
+
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index a7ea5c6f..26e858a3 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -9976,10 +9976,6 @@ void Converter::Impl::set_option(const OptionBase &cap)
+ 			options.quirks.robust_compute_quad_broadcast = true;
+ 			break;
+ 
+-		case ShaderQuirk::PreciseFMA:
+-			options.quirks.precise_fma = true;
+-			break;
+-
+ 		case ShaderQuirk::ClampWaveSizeToThreadGroup32:
+ 			options.quirks.clamp_wave_size_to_thread_group32 = true;
+ 			break;
+diff --git a/opcodes/converter_impl.hpp b/opcodes/converter_impl.hpp
+index 7e6be2dd..0da1d9e0 100644
+--- a/opcodes/converter_impl.hpp
++++ b/opcodes/converter_impl.hpp
+@@ -861,7 +861,6 @@ struct Converter::Impl
+ 			bool fixup_rsqrt = false;
+ 			bool ignore_primitive_shading_rate = false;
+ 			bool robust_compute_quad_broadcast = false;
+-			bool precise_fma = false;
+ 			bool clamp_wave_size_to_thread_group32 = false;
+ 			bool non_semantic_signal_concurrent_workgroup = false;
+ 			bool force_nonuniform = false;
+diff --git a/opcodes/dxil/dxil_arithmetic.cpp b/opcodes/dxil/dxil_arithmetic.cpp
+index f4896f75..70324483 100644
+--- a/opcodes/dxil/dxil_arithmetic.cpp
++++ b/opcodes/dxil/dxil_arithmetic.cpp
+@@ -54,46 +54,23 @@ bool emit_fmad_instruction(Converter::Impl &impl, const llvm::CallInst *instruct
+ 
+ 	bool is_precise = instruction->hasMetadata("dx.precise") || impl.options.force_precise;
+ 
+-	if (!impl.options.quirks.precise_fma && is_precise)
+-	{
+-		// DXIL docs says to split the expression explicitly.
+-		// HLSL docs says it just has to be invariant.
+-		// These conflict since we could have used NoContract FMA instead,
+-		// but at least Big Navi splits fmac into mul + add when doing nocontract fma(), so ...
+-		spv::Id type_id = impl.get_type_id(instruction->getType());
+-		Operation *mul_op = impl.allocate(spv::OpFMul, type_id);
+-		mul_op->add_id(impl.get_id_for_value(instruction->getOperand(1)));
+-		mul_op->add_id(impl.get_id_for_value(instruction->getOperand(2)));
+-		impl.add(mul_op);
+-		add_nocontract_decoration(impl, mul_op->id);
+-
+-		impl.decorate_relaxed_precision(instruction->getType(), mul_op->id, false);
+-
+-		Operation *add_op = impl.allocate(spv::OpFAdd, instruction);
+-		add_op->add_id(mul_op->id);
+-		add_op->add_id(impl.get_id_for_value(instruction->getOperand(3)));
+-		impl.add(add_op);
+-		add_nocontract_decoration(impl, add_op->id);
++	// DXIL docs say that we're supposed to not fuse, but that's a lie.
++	// Just fuse. This matches NVIDIA behavior and is more correct overall.
+ 
+-		result_id = add_op->id;
+-	}
+-	else
+-	{
+-		if (!impl.glsl_std450_ext)
+-			impl.glsl_std450_ext = builder.import("GLSL.std.450");
++	if (!impl.glsl_std450_ext)
++		impl.glsl_std450_ext = builder.import("GLSL.std.450");
+ 
+-		Operation *op = impl.allocate(spv::OpExtInst, instruction);
+-		op->add_id(impl.glsl_std450_ext);
+-		op->add_literal(GLSLstd450Fma);
+-		for (unsigned i = 1; i < 4; i++)
+-			op->add_id(impl.get_id_for_value(instruction->getOperand(i)));
+-		impl.add(op);
++	Operation *op = impl.allocate(spv::OpExtInst, instruction);
++	op->add_id(impl.glsl_std450_ext);
++	op->add_literal(GLSLstd450Fma);
++	for (unsigned i = 1; i < 4; i++)
++		op->add_id(impl.get_id_for_value(instruction->getOperand(i)));
++	impl.add(op);
+ 
+-		if (is_precise)
+-			add_nocontract_decoration(impl, op->id);
++	if (is_precise)
++		add_nocontract_decoration(impl, op->id);
+ 
+-		result_id = op->id;
+-	}
++	result_id = op->id;
+ 
+ 	impl.decorate_relaxed_precision(instruction->getType(), result_id, false);
+ 	return true;
+diff --git a/reference/shaders/dxil-builtin/fmad-precise.frag b/reference/shaders/dxil-builtin/fmad-precise.frag
+index ff9062ed..9b8d0c9c 100644
+--- a/reference/shaders/dxil-builtin/fmad-precise.frag
++++ b/reference/shaders/dxil-builtin/fmad-precise.frag
+@@ -5,9 +5,7 @@ layout(location = 0) out float SV_Target;
+ 
+ void main()
+ {
+-    precise float _22 = A.x * A.y;
+-    precise float _23 = _22 + A.z;
+-    SV_Target = _23;
++    SV_Target = fma(A.x, A.y, A.z);
+ }
+ 
+ 
+@@ -20,6 +18,7 @@ void main()
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability VulkanMemoryModel
++%22 = OpExtInstImport "GLSL.std.450"
+ OpMemoryModel Logical Vulkan
+ OpEntryPoint Fragment %3 "main" %8 %10
+ OpExecutionMode %3 OriginUpperLeft
+@@ -28,7 +27,6 @@ OpName %8 "A"
+ OpName %10 "SV_Target"
+ OpDecorate %8 Location 0
+ OpDecorate %10 Location 0
+-OpDecorate %22 NoContraction
+ OpDecorate %23 NoContraction
+ %1 = OpTypeVoid
+ %2 = OpTypeFunction %1
+@@ -53,8 +51,7 @@ OpBranch %24
+ %18 = OpLoad %5 %16
+ %19 = OpAccessChain %11 %8 %20
+ %21 = OpLoad %5 %19
+-%22 = OpFMul %5 %15 %18
+-%23 = OpFAdd %5 %22 %21
++%23 = OpExtInst %5 %22 Fma %15 %18 %21
+ OpStore %10 %23
+ OpReturn
+ OpFunctionEnd
+-- 
+2.43.0
+

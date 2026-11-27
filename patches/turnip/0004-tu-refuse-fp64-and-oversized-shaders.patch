@@ -1,0 +1,38 @@
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -227,6 +227,35 @@
+       mesa_logw("tu: unstructured retry OK (stage %d)", (int)stage);
+    }
+ 
++   /* victory-s25: refuse shaders the driver cannot compile safely instead of
++    * crashing or exhausting memory: 64-bit floats (no fp64 on Adreno; ir3
++    * crashes in ir3_64b_get_hi) and pathologically large shaders (one 1 MB
++    * DXIL compute shader needs ~11 GB and 34 s in ir3). The pipeline fails
++    * with VK_ERROR_OUT_OF_HOST_MEMORY and the caller drops its draws. */
++   if (nir->info.bit_sizes_float & 64) {
++      mesa_loge("tu: refusing shader (stage %d): uses 64-bit floats", (int)stage);
++      return NULL;
++   }
++   {
++      static int max_instrs = -1;
++      if (max_instrs < 0)
++         max_instrs = debug_get_num_option("TU_MAX_SHADER_INSTRS", 100000);
++      if (max_instrs > 0) {
++         unsigned count = 0;
++         nir_foreach_function_impl(impl, nir) {
++            nir_foreach_block(block, impl) {
++               nir_foreach_instr(instr, block)
++                  count++;
++            }
++         }
++         if (count > (unsigned)max_instrs) {
++            mesa_loge("tu: refusing shader (stage %d): %u NIR instructions > TU_MAX_SHADER_INSTRS=%d",
++                      (int)stage, count, max_instrs);
++            return NULL;
++         }
++      }
++   }
++
+    if (stage == MESA_SHADER_FRAGMENT) {
+       bool progress = false;
+       NIR_PASS(progress, nir, nir_lower_terminate_to_demote);

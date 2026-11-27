@@ -1,0 +1,64 @@
+From d93c523ce7b54cd6dee1b0038d3b53ea281e6959 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 16 Nov 2026 13:59:24 +0100
+Subject: [PATCH 070/117] Don't allow a switch that lives in different loop
+ scopes.
+
+---
+ cfg_structurizer.hpp     |  1 +
+ cfg_structurizer_new.cpp | 20 ++++++++++++++++++++
+ 2 files changed, 21 insertions(+)
+
+diff --git a/cfg_structurizer.hpp b/cfg_structurizer.hpp
+index 442646cd..43228311 100644
+--- a/cfg_structurizer.hpp
++++ b/cfg_structurizer.hpp
+@@ -333,6 +333,7 @@ private:
+ 
+ 	void run_common_preamble();
+ 	void rewrite_switch_blocks();
++	static bool dominates_any_back_edge_on_dominance_path(CFGNode *node, CFGNode *end_node);
+ 	CFGNode *switch_block_trivially_merges(CFGNode *node);
+ 	void rewrite_complex_loop_successors();
+ 	void convert_phi_to_variables();
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index 48a358c0..e66b2d3c 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -385,6 +385,21 @@ void CFGStructurizer::rewrite_complex_loop_successors()
+ 		recompute_cfg();
+ }
+ 
++bool CFGStructurizer::dominates_any_back_edge_on_dominance_path(CFGNode *node, CFGNode *end_node)
++{
++	if (node == end_node)
++		return false;
++
++	if (node->succ_back_edge)
++		return true;
++
++	for (auto *child : node->idom_children)
++		if (dominates_any_back_edge_on_dominance_path(child, end_node))
++			return true;
++
++	return false;
++}
++
+ CFGNode *CFGStructurizer::switch_block_trivially_merges(CFGNode *node)
+ {
+ 	if (node->idom_children.empty())
+@@ -409,6 +424,11 @@ CFGNode *CFGStructurizer::switch_block_trivially_merges(CFGNode *node)
+ 			return nullptr;
+ 	}
+ 
++	// A switch cannot start inside a loop and end outside the loop.
++	// If we got here, the switch dominates all paths. If we dominate any back-edge, bail.
++	if (direct_merge_candidate && dominates_any_back_edge_on_dominance_path(node, direct_merge_candidate))
++		direct_merge_candidate = nullptr;
++
+ 	return direct_merge_candidate;
+ }
+ 
+-- 
+2.43.0
+

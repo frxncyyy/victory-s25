@@ -1,0 +1,81 @@
+From 4fc48777be0ad2f6b0f0a757c4cd30c841f8e411 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Fri, 20 Nov 2026 17:25:01 +0100
+Subject: [PATCH 093/117] Make the non-recursive algorithm a template.
+
+We'll reuse this for multiple traversal styles.
+---
+ cfg_structurizer.cpp | 22 ++++++++++++++++------
+ cfg_structurizer.hpp |  4 ++++
+ 2 files changed, 20 insertions(+), 6 deletions(-)
+
+diff --git a/cfg_structurizer.cpp b/cfg_structurizer.cpp
+index 493636e5..d26a7399 100644
+--- a/cfg_structurizer.cpp
++++ b/cfg_structurizer.cpp
+@@ -3534,12 +3534,15 @@ void CFGStructurizer::forward_visit_push(CFGNode *node)
+ 		push_visit_stack(succ);
+ }
+ 
+-void CFGStructurizer::forward_visit()
++template <typename PushOp, typename ResolveOp>
++void CFGStructurizer::forward_visit(CFGNode *node, const PushOp &push_op, const ResolveOp &resolve_op)
+ {
+-	push_visit_stack(entry_block);
++	if (node)
++		push_visit_stack(node);
++
+ 	bool keep_iterating;
+ 
+-	do
++	while (!visit_stack.empty())
+ 	{
+ 		// Fan-out.
+ 		do
+@@ -3547,7 +3550,7 @@ void CFGStructurizer::forward_visit()
+ 			CFGNode *to_visit = visit_stack.back();
+ 			size_t last_visited_size = visit_stack.size();
+ 
+-			forward_visit_push(to_visit);
++			push_op(to_visit);
+ 
+ 			keep_iterating = last_visited_size != visit_stack.size();
+ 			// Reverse to avoid nuking shader caches. The first recursion entry will be picked first.
+@@ -3558,10 +3561,17 @@ void CFGStructurizer::forward_visit()
+ 		// Resolve the stack.
+ 		while (!visit_stack.empty() && visit_stack.back()->visited)
+ 		{
+-			forward_visit_resolve(visit_stack.back());
++			resolve_op(visit_stack.back());
+ 			visit_stack.pop_back();
+ 		}
+-	} while (!visit_stack.empty());
++	}
++}
++
++void CFGStructurizer::forward_visit()
++{
++	forward_visit(entry_block,
++		[this](CFGNode *node) { forward_visit_push(node); },
++		[this](CFGNode *node) { forward_visit_resolve(node); });
+ }
+ 
+ void CFGStructurizer::merge_to_succ(CFGNode *node, unsigned index)
+diff --git a/cfg_structurizer.hpp b/cfg_structurizer.hpp
+index 28ed06cf..9cb4cd0a 100644
+--- a/cfg_structurizer.hpp
++++ b/cfg_structurizer.hpp
+@@ -85,6 +85,10 @@ private:
+ 	UnorderedSet<const CFGNode *> structured_loop_merge_targets;
+ 	Vector<CFGNode *> visit_stack;
+ 	void forward_visit();
++
++	template <typename PushOp, typename ResolveOp>
++	void forward_visit(CFGNode *node, const PushOp &push_op, const ResolveOp &resolve_op);
++
+ 	void push_visit_stack(CFGNode *node);
+ 	void forward_visit_push(CFGNode *node);
+ 	void forward_visit_resolve(CFGNode *node);
+-- 
+2.43.0
+

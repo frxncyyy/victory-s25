@@ -1,0 +1,32 @@
+From d17655d26445fb6b5ff6d7f7698e4e9737a4f8e1 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Sat, 14 Nov 2026 11:48:59 +0100
+Subject: [PATCH 076/117] Do not skip assigning undef to phi.
+
+It has an effect of reducing liveness in practice.
+---
+ cfg_structurizer_new.cpp | 8 --------
+ 1 file changed, 8 deletions(-)
+
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index a477730d..c59c9406 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -232,14 +232,6 @@ void CFGStructurizer::convert_phi_to_variables()
+ 
+ 			for (auto &incoming : phi.incoming)
+ 			{
+-				// If the incoming is undefined, it's more idiomatic to simply leave the variable uninitialized.
+-				// It accomplishes the same thing and less likely to confuse compilers.
+-				// For loops, it's possible the variable is already initialized by a previous iteration somehow,
+-				// but that's okay. Undef is undef.
+-				if (auto *inst = module.get_builder().getInstruction(incoming.id))
+-					if (inst->getOpCode() == spv::OpUndef)
+-						continue;
+-
+ 				assert(incoming.block->ir.terminator.type == Terminator::Type::Branch);
+ 				auto *store_op = module.allocate_op(spv::OpStore);
+ 				store_op->add_id(alloca_id);
+-- 
+2.43.0
+

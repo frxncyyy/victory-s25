@@ -1,0 +1,4699 @@
+From 4661f12cd57e89e7d5716ab376d3681047580fbd Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Fri, 30 Oct 2026 16:21:40 +0100
+Subject: [PATCH 020/117] Update DXBC references.
+
+---
+ reference-dxbc/test_arithmetic_bool.asm       |   2 +-
+ .../test_arithmetic_fp16_compare.asm          |   2 +-
+ .../test_arithmetic_fp16_packing.asm          |   2 +-
+ .../test_arithmetic_fp16_packing_legacy.asm   |   2 +-
+ .../test_arithmetic_fp16_scalar.asm           |   2 +-
+ .../test_arithmetic_fp16_vector.asm           |   2 +-
+ reference-dxbc/test_arithmetic_fp32.asm       |   2 +-
+ .../test_arithmetic_fp32_compare.asm          |   2 +-
+ .../test_arithmetic_fp32_precise.asm          |   2 +-
+ .../test_arithmetic_fp32_special.asm          |   2 +-
+ reference-dxbc/test_arithmetic_fp64.asm       |   2 +-
+ .../test_arithmetic_fp64_compare.asm          |   2 +-
+ .../test_arithmetic_fp64_packing.asm          |   2 +-
+ .../test_arithmetic_int_extended.asm          |   2 +-
+ .../test_arithmetic_sint16_compare.asm        |   2 +-
+ .../test_arithmetic_sint16_scalar.asm         |   2 +-
+ .../test_arithmetic_sint16_vector.asm         |   2 +-
+ reference-dxbc/test_arithmetic_sint32.asm     |   2 +-
+ .../test_arithmetic_sint32_compare.asm        |   2 +-
+ .../test_arithmetic_uint16_compare.asm        |   2 +-
+ .../test_arithmetic_uint16_scalar.asm         |  74 ++++++------
+ .../test_arithmetic_uint16_scalar.glsl        |   8 +-
+ .../test_arithmetic_uint16_vector.asm         | 106 +++++++++---------
+ .../test_arithmetic_uint16_vector.glsl        |  22 ++--
+ reference-dxbc/test_arithmetic_uint32.asm     |  94 ++++++++--------
+ reference-dxbc/test_arithmetic_uint32.glsl    |   8 +-
+ .../test_arithmetic_uint32_compare.asm        |   2 +-
+ reference-dxbc/test_cfg_if.asm                |   2 +-
+ reference-dxbc/test_cfg_if_else.asm           |  12 +-
+ reference-dxbc/test_cfg_loop_infinite.asm     |  14 +--
+ reference-dxbc/test_cfg_loop_once.asm         |   8 +-
+ reference-dxbc/test_cfg_switch_complex.asm    |  36 +++---
+ reference-dxbc/test_cfg_switch_complex.glsl   |  18 +--
+ reference-dxbc/test_cfg_switch_simple.asm     |  24 ++--
+ reference-dxbc/test_convert_f_to_f.asm        |   2 +-
+ reference-dxbc/test_convert_f_to_i.asm        |   2 +-
+ reference-dxbc/test_convert_i_to_f.asm        |   2 +-
+ reference-dxbc/test_convert_i_to_i.asm        |   2 +-
+ reference-dxbc/test_io_cs_builtins.asm        |   2 +-
+ reference-dxbc/test_io_ds_isoline.asm         |   2 +-
+ reference-dxbc/test_io_ds_quad.asm            |   2 +-
+ reference-dxbc/test_io_ds_triangle.asm        |   2 +-
+ reference-dxbc/test_io_gs_basic_line.asm      |   2 +-
+ reference-dxbc/test_io_gs_basic_line_adj.asm  |   2 +-
+ reference-dxbc/test_io_gs_basic_point.asm     |   2 +-
+ reference-dxbc/test_io_gs_basic_triangle.asm  |   2 +-
+ .../test_io_gs_basic_triangle_adj.asm         |   2 +-
+ reference-dxbc/test_io_gs_instanced.asm       |   2 +-
+ .../test_io_gs_multi_stream_xfb_raster_0.asm  |   2 +-
+ .../test_io_gs_multi_stream_xfb_raster_1.asm  |   2 +-
+ reference-dxbc/test_io_gs_xfb.asm             |   2 +-
+ reference-dxbc/test_io_hs_line.asm            |  10 +-
+ reference-dxbc/test_io_hs_point.asm           |  10 +-
+ reference-dxbc/test_io_hs_triangle_ccw.asm    |  10 +-
+ reference-dxbc/test_io_hs_triangle_cw.asm     |  10 +-
+ reference-dxbc/test_io_ps_builtins.asm        |   2 +-
+ reference-dxbc/test_io_ps_export_depth.asm    |   2 +-
+ .../test_io_ps_export_depth_greater.asm       |   2 +-
+ .../test_io_ps_export_depth_less.asm          |   2 +-
+ reference-dxbc/test_io_ps_export_stencil.asm  |   2 +-
+ reference-dxbc/test_io_ps_fully_covered.asm   |   2 +-
+ .../test_io_ps_interpolate_centroid.asm       |   2 +-
+ .../test_io_ps_interpolate_offset.asm         |   2 +-
+ .../test_io_ps_interpolate_sample.asm         |   2 +-
+ reference-dxbc/test_io_vs.asm                 |   2 +-
+ reference-dxbc/test_io_vs_clip_cull_dist.asm  |   2 +-
+ reference-dxbc/test_io_vs_clip_dist.asm       |   2 +-
+ reference-dxbc/test_io_vs_cull_dist.asm       |   2 +-
+ reference-dxbc/test_io_vs_instance_id.asm     |   2 +-
+ reference-dxbc/test_io_vs_layer.asm           |   2 +-
+ reference-dxbc/test_io_vs_vertex_id.asm       |   2 +-
+ reference-dxbc/test_io_vs_viewport.asm        |   2 +-
+ reference-dxbc/test_misc_constant_load.asm    |   2 +-
+ reference-dxbc/test_misc_function.asm         |   6 +-
+ .../test_misc_function_with_args.asm          |   6 +-
+ .../test_misc_function_with_return.asm        |   6 +-
+ .../test_misc_function_with_undef.asm         |  18 +--
+ reference-dxbc/test_misc_lds.asm              |   2 +-
+ reference-dxbc/test_misc_lds_atomic.asm       |   2 +-
+ reference-dxbc/test_misc_ps_demote.asm        |   2 +-
+ reference-dxbc/test_misc_ps_early_z.asm       |   2 +-
+ reference-dxbc/test_misc_scratch.asm          |   2 +-
+ reference-dxbc/test_resource_rov.asm          |   2 +-
+ ...source_srv_buffer_load_sparse_feedback.asm |   2 +-
+ ...ource_srv_buffer_load_sparse_feedback.glsl |   8 +-
+ .../test_resource_srv_image_1d_array_load.asm |   2 +-
+ ...test_resource_srv_image_1d_array_query.asm |   2 +-
+ ...est_resource_srv_image_1d_array_sample.asm |   2 +-
+ .../test_resource_srv_image_1d_load.asm       |   2 +-
+ .../test_resource_srv_image_1d_query.asm      |   2 +-
+ .../test_resource_srv_image_1d_sample.asm     |   2 +-
+ ...est_resource_srv_image_2d_array_gather.asm |   2 +-
+ ...source_srv_image_2d_array_gather_depth.asm |   2 +-
+ .../test_resource_srv_image_2d_array_load.asm |   2 +-
+ ...test_resource_srv_image_2d_array_query.asm |   2 +-
+ ...est_resource_srv_image_2d_array_sample.asm |   2 +-
+ ...source_srv_image_2d_array_sample_depth.asm |   2 +-
+ ...ource_srv_image_2d_array_sample_depth.glsl |   3 +-
+ .../test_resource_srv_image_2d_gather.asm     |   2 +-
+ ...est_resource_srv_image_2d_gather_depth.asm |   2 +-
+ .../test_resource_srv_image_2d_load.asm       |   2 +-
+ ...st_resource_srv_image_2d_ms_array_load.asm |   2 +-
+ ...t_resource_srv_image_2d_ms_array_query.asm |   2 +-
+ .../test_resource_srv_image_2d_ms_load.asm    |   2 +-
+ .../test_resource_srv_image_2d_ms_query.asm   |   2 +-
+ .../test_resource_srv_image_2d_query.asm      |   2 +-
+ .../test_resource_srv_image_2d_sample.asm     |   2 +-
+ ...est_resource_srv_image_2d_sample_depth.asm |   2 +-
+ .../test_resource_srv_image_3d_load.asm       |   2 +-
+ .../test_resource_srv_image_3d_query.asm      |   2 +-
+ .../test_resource_srv_image_3d_sample.asm     |   2 +-
+ ...t_resource_srv_image_cube_array_gather.asm |   2 +-
+ ...urce_srv_image_cube_array_gather_depth.asm |   2 +-
+ ...st_resource_srv_image_cube_array_query.asm |   2 +-
+ ...t_resource_srv_image_cube_array_sample.asm |   2 +-
+ ...urce_srv_image_cube_array_sample_depth.asm |   2 +-
+ ...rce_srv_image_cube_array_sample_depth.glsl |   3 +-
+ .../test_resource_srv_image_cube_gather.asm   |   2 +-
+ ...t_resource_srv_image_cube_gather_depth.asm |   2 +-
+ .../test_resource_srv_image_cube_query.asm    |   2 +-
+ .../test_resource_srv_image_cube_sample.asm   |   2 +-
+ ...t_resource_srv_image_cube_sample_depth.asm |   2 +-
+ ..._resource_srv_image_cube_sample_depth.glsl |   3 +-
+ ...srv_image_gather_depth_sparse_feedback.asm |   2 +-
+ ...rv_image_gather_depth_sparse_feedback.glsl |  24 ++--
+ ...ource_srv_image_gather_sparse_feedback.asm |   2 +-
+ ...urce_srv_image_gather_sparse_feedback.glsl |  24 ++--
+ ...esource_srv_image_load_sparse_feedback.asm |   2 +-
+ ...source_srv_image_load_sparse_feedback.glsl |  16 +--
+ ...srv_image_sample_depth_sparse_feedback.asm |   2 +-
+ ...rv_image_sample_depth_sparse_feedback.glsl |  16 +--
+ ...ource_srv_image_sample_sparse_feedback.asm |   2 +-
+ ...urce_srv_image_sample_sparse_feedback.glsl |  32 +++---
+ ...source_srv_indexed_image_1d_array_load.asm |   2 +-
+ ...ource_srv_indexed_image_1d_array_query.asm |   2 +-
+ ...urce_srv_indexed_image_1d_array_sample.asm |   2 +-
+ ...est_resource_srv_indexed_image_1d_load.asm |   2 +-
+ ...st_resource_srv_indexed_image_1d_query.asm |   2 +-
+ ...t_resource_srv_indexed_image_1d_sample.asm |   2 +-
+ ...urce_srv_indexed_image_2d_array_gather.asm |   2 +-
+ ...rv_indexed_image_2d_array_gather_depth.asm |   2 +-
+ ...source_srv_indexed_image_2d_array_load.asm |   2 +-
+ ...ource_srv_indexed_image_2d_array_query.asm |   2 +-
+ ...urce_srv_indexed_image_2d_array_sample.asm |   2 +-
+ ...rv_indexed_image_2d_array_sample_depth.asm |   2 +-
+ ...v_indexed_image_2d_array_sample_depth.glsl |   3 +-
+ ...t_resource_srv_indexed_image_2d_gather.asm |   2 +-
+ ...urce_srv_indexed_image_2d_gather_depth.asm |   2 +-
+ ...est_resource_srv_indexed_image_2d_load.asm |   2 +-
+ ...rce_srv_indexed_image_2d_ms_array_load.asm |   2 +-
+ ...ce_srv_indexed_image_2d_ms_array_query.asm |   2 +-
+ ..._resource_srv_indexed_image_2d_ms_load.asm |   2 +-
+ ...resource_srv_indexed_image_2d_ms_query.asm |   2 +-
+ ...st_resource_srv_indexed_image_2d_query.asm |   2 +-
+ ...t_resource_srv_indexed_image_2d_sample.asm |   2 +-
+ ...urce_srv_indexed_image_2d_sample_depth.asm |   2 +-
+ ...est_resource_srv_indexed_image_3d_load.asm |   2 +-
+ ...st_resource_srv_indexed_image_3d_query.asm |   2 +-
+ ...t_resource_srv_indexed_image_3d_sample.asm |   2 +-
+ ...ce_srv_indexed_image_cube_array_gather.asm |   2 +-
+ ..._indexed_image_cube_array_gather_depth.asm |   2 +-
+ ...rce_srv_indexed_image_cube_array_query.asm |   2 +-
+ ...ce_srv_indexed_image_cube_array_sample.asm |   2 +-
+ ..._indexed_image_cube_array_sample_depth.asm |   2 +-
+ ...indexed_image_cube_array_sample_depth.glsl |   3 +-
+ ...resource_srv_indexed_image_cube_gather.asm |   2 +-
+ ...ce_srv_indexed_image_cube_gather_depth.asm |   2 +-
+ ..._resource_srv_indexed_image_cube_query.asm |   2 +-
+ ...resource_srv_indexed_image_cube_sample.asm |   2 +-
+ ...ce_srv_indexed_image_cube_sample_depth.asm |   2 +-
+ ...e_srv_indexed_image_cube_sample_depth.glsl |   3 +-
+ ...source_uav_buffer_load_sparse_feedback.asm |   2 +-
+ ...ource_uav_buffer_load_sparse_feedback.glsl |   8 +-
+ reference-dxbc/test_resource_uav_counter.asm  |   2 +-
+ .../test_resource_uav_counter_indexed.asm     |   2 +-
+ ...est_resource_uav_image_1d_array_atomic.asm |   2 +-
+ .../test_resource_uav_image_1d_array_load.asm |   2 +-
+ ...test_resource_uav_image_1d_array_query.asm |   2 +-
+ ...test_resource_uav_image_1d_array_store.asm |   2 +-
+ .../test_resource_uav_image_1d_atomic.asm     |   2 +-
+ .../test_resource_uav_image_1d_load.asm       |   2 +-
+ .../test_resource_uav_image_1d_query.asm      |   2 +-
+ .../test_resource_uav_image_1d_store.asm      |   2 +-
+ ...est_resource_uav_image_2d_array_atomic.asm |   2 +-
+ .../test_resource_uav_image_2d_array_load.asm |   2 +-
+ ...test_resource_uav_image_2d_array_query.asm |   2 +-
+ ...test_resource_uav_image_2d_array_store.asm |   2 +-
+ .../test_resource_uav_image_2d_atomic.asm     |   2 +-
+ .../test_resource_uav_image_2d_load.asm       |   2 +-
+ ...est_resource_uav_image_2d_load_precise.asm |   2 +-
+ .../test_resource_uav_image_2d_query.asm      |   2 +-
+ .../test_resource_uav_image_2d_store.asm      |   2 +-
+ .../test_resource_uav_image_3d_atomic.asm     |   2 +-
+ .../test_resource_uav_image_3d_load.asm       |   2 +-
+ .../test_resource_uav_image_3d_query.asm      |   2 +-
+ .../test_resource_uav_image_3d_store.asm      |   2 +-
+ ...esource_uav_image_load_sparse_feedback.asm |   2 +-
+ ...source_uav_image_load_sparse_feedback.glsl |   8 +-
+ ...urce_uav_indexed_image_1d_array_atomic.asm |   2 +-
+ ...source_uav_indexed_image_1d_array_load.asm |   2 +-
+ ...ource_uav_indexed_image_1d_array_query.asm |   2 +-
+ ...ource_uav_indexed_image_1d_array_store.asm |   2 +-
+ ...t_resource_uav_indexed_image_1d_atomic.asm |   2 +-
+ ...est_resource_uav_indexed_image_1d_load.asm |   2 +-
+ ...st_resource_uav_indexed_image_1d_query.asm |   2 +-
+ ...st_resource_uav_indexed_image_1d_store.asm |   2 +-
+ ...urce_uav_indexed_image_2d_array_atomic.asm |   2 +-
+ ...source_uav_indexed_image_2d_array_load.asm |   2 +-
+ ...ource_uav_indexed_image_2d_array_query.asm |   2 +-
+ ...ource_uav_indexed_image_2d_array_store.asm |   2 +-
+ ...t_resource_uav_indexed_image_2d_atomic.asm |   2 +-
+ ...est_resource_uav_indexed_image_2d_load.asm |   2 +-
+ ...st_resource_uav_indexed_image_2d_query.asm |   2 +-
+ ...st_resource_uav_indexed_image_2d_store.asm |   2 +-
+ ...t_resource_uav_indexed_image_3d_atomic.asm |   2 +-
+ ...est_resource_uav_indexed_image_3d_load.asm |   2 +-
+ ...st_resource_uav_indexed_image_3d_query.asm |   2 +-
+ ...st_resource_uav_indexed_image_3d_store.asm |   2 +-
+ reference-dxbc/test_resources_cbv.asm         |   2 +-
+ reference-dxbc/test_resources_cbv_dynamic.asm |   2 +-
+ reference-dxbc/test_resources_cbv_indexed.asm |   2 +-
+ .../test_resources_cbv_indexed_nonuniform.asm |   2 +-
+ .../test_resources_srv_buffer_raw_load.asm    |   2 +-
+ .../test_resources_srv_buffer_raw_query.asm   |   2 +-
+ ...t_resources_srv_buffer_structured_load.asm |   2 +-
+ ..._resources_srv_buffer_structured_query.asm |   2 +-
+ .../test_resources_srv_buffer_typed_load.asm  |   2 +-
+ .../test_resources_srv_buffer_typed_query.asm |   2 +-
+ ..._resources_srv_indexed_buffer_raw_load.asm |   2 +-
+ ...resources_srv_indexed_buffer_raw_query.asm |   2 +-
+ ...ces_srv_indexed_buffer_structured_load.asm |   2 +-
+ ...es_srv_indexed_buffer_structured_query.asm |   2 +-
+ ...esources_srv_indexed_buffer_typed_load.asm |   2 +-
+ ...sources_srv_indexed_buffer_typed_query.asm |   2 +-
+ .../test_resources_uav_buffer_raw_atomic.asm  |   2 +-
+ .../test_resources_uav_buffer_raw_load.asm    |   2 +-
+ ..._resources_uav_buffer_raw_load_precise.asm |   2 +-
+ .../test_resources_uav_buffer_raw_query.asm   |   2 +-
+ .../test_resources_uav_buffer_raw_store.asm   |   2 +-
+ ...resources_uav_buffer_structured_atomic.asm |   2 +-
+ ...t_resources_uav_buffer_structured_load.asm |   2 +-
+ ...ces_uav_buffer_structured_load_precise.asm |   2 +-
+ ..._resources_uav_buffer_structured_query.asm |   2 +-
+ ..._resources_uav_buffer_structured_store.asm |   2 +-
+ ...test_resources_uav_buffer_typed_atomic.asm |   2 +-
+ .../test_resources_uav_buffer_typed_load.asm  |   2 +-
+ ...esources_uav_buffer_typed_load_precise.asm |   2 +-
+ .../test_resources_uav_buffer_typed_query.asm |   2 +-
+ .../test_resources_uav_buffer_typed_store.asm |   2 +-
+ ...esources_uav_indexed_buffer_raw_atomic.asm |   2 +-
+ ..._resources_uav_indexed_buffer_raw_load.asm |   2 +-
+ ...resources_uav_indexed_buffer_raw_query.asm |   2 +-
+ ...resources_uav_indexed_buffer_raw_store.asm |   2 +-
+ ...s_uav_indexed_buffer_structured_atomic.asm |   2 +-
+ ...ces_uav_indexed_buffer_structured_load.asm |   2 +-
+ ...es_uav_indexed_buffer_structured_query.asm |   2 +-
+ ...es_uav_indexed_buffer_structured_store.asm |   2 +-
+ ...ources_uav_indexed_buffer_typed_atomic.asm |   2 +-
+ ...esources_uav_indexed_buffer_typed_load.asm |   2 +-
+ ...sources_uav_indexed_buffer_typed_query.asm |   2 +-
+ ...sources_uav_indexed_buffer_typed_store.asm |   2 +-
+ 261 files changed, 557 insertions(+), 551 deletions(-)
+
+diff --git a/reference-dxbc/test_arithmetic_bool.asm b/reference-dxbc/test_arithmetic_bool.asm
+index b64a538d..470225e6 100644
+--- a/reference-dxbc/test_arithmetic_bool.asm
++++ b/reference-dxbc/test_arithmetic_bool.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 69
++; Bound: 68
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_fp16_compare.asm b/reference-dxbc/test_arithmetic_fp16_compare.asm
+index 45173e70..5d973410 100644
+--- a/reference-dxbc/test_arithmetic_fp16_compare.asm
++++ b/reference-dxbc/test_arithmetic_fp16_compare.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 56
++; Bound: 55
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float16
+diff --git a/reference-dxbc/test_arithmetic_fp16_packing.asm b/reference-dxbc/test_arithmetic_fp16_packing.asm
+index 5dfb826d..6747c184 100644
+--- a/reference-dxbc/test_arithmetic_fp16_packing.asm
++++ b/reference-dxbc/test_arithmetic_fp16_packing.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float16
+diff --git a/reference-dxbc/test_arithmetic_fp16_packing_legacy.asm b/reference-dxbc/test_arithmetic_fp16_packing_legacy.asm
+index 7452f052..39d7c115 100644
+--- a/reference-dxbc/test_arithmetic_fp16_packing_legacy.asm
++++ b/reference-dxbc/test_arithmetic_fp16_packing_legacy.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 37
++; Bound: 36
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_fp16_scalar.asm b/reference-dxbc/test_arithmetic_fp16_scalar.asm
+index 80b65ac6..73f8f110 100644
+--- a/reference-dxbc/test_arithmetic_fp16_scalar.asm
++++ b/reference-dxbc/test_arithmetic_fp16_scalar.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 95
++; Bound: 94
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float16
+diff --git a/reference-dxbc/test_arithmetic_fp16_vector.asm b/reference-dxbc/test_arithmetic_fp16_vector.asm
+index 8da5c701..f7a45f0b 100644
+--- a/reference-dxbc/test_arithmetic_fp16_vector.asm
++++ b/reference-dxbc/test_arithmetic_fp16_vector.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 168
++; Bound: 167
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float16
+diff --git a/reference-dxbc/test_arithmetic_fp32.asm b/reference-dxbc/test_arithmetic_fp32.asm
+index 51f58636..da6c701b 100644
+--- a/reference-dxbc/test_arithmetic_fp32.asm
++++ b/reference-dxbc/test_arithmetic_fp32.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 82
++; Bound: 81
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_fp32_compare.asm b/reference-dxbc/test_arithmetic_fp32_compare.asm
+index e086f5ea..fb66f32e 100644
+--- a/reference-dxbc/test_arithmetic_fp32_compare.asm
++++ b/reference-dxbc/test_arithmetic_fp32_compare.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 53
++; Bound: 52
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_fp32_precise.asm b/reference-dxbc/test_arithmetic_fp32_precise.asm
+index c107a83c..4cc4a47f 100644
+--- a/reference-dxbc/test_arithmetic_fp32_precise.asm
++++ b/reference-dxbc/test_arithmetic_fp32_precise.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 82
++; Bound: 81
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_fp32_special.asm b/reference-dxbc/test_arithmetic_fp32_special.asm
+index 07c8d470..32d4afe7 100644
+--- a/reference-dxbc/test_arithmetic_fp32_special.asm
++++ b/reference-dxbc/test_arithmetic_fp32_special.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 33
++; Bound: 32
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_fp64.asm b/reference-dxbc/test_arithmetic_fp64.asm
+index 6ee56795..19013437 100644
+--- a/reference-dxbc/test_arithmetic_fp64.asm
++++ b/reference-dxbc/test_arithmetic_fp64.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 90
++; Bound: 89
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float64
+diff --git a/reference-dxbc/test_arithmetic_fp64_compare.asm b/reference-dxbc/test_arithmetic_fp64_compare.asm
+index ef4d61af..bef74ca9 100644
+--- a/reference-dxbc/test_arithmetic_fp64_compare.asm
++++ b/reference-dxbc/test_arithmetic_fp64_compare.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 56
++; Bound: 55
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float64
+diff --git a/reference-dxbc/test_arithmetic_fp64_packing.asm b/reference-dxbc/test_arithmetic_fp64_packing.asm
+index 021c8f4b..15e51191 100644
+--- a/reference-dxbc/test_arithmetic_fp64_packing.asm
++++ b/reference-dxbc/test_arithmetic_fp64_packing.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 39
++; Bound: 38
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float64
+diff --git a/reference-dxbc/test_arithmetic_int_extended.asm b/reference-dxbc/test_arithmetic_int_extended.asm
+index df2dc42a..a8e633be 100644
+--- a/reference-dxbc/test_arithmetic_int_extended.asm
++++ b/reference-dxbc/test_arithmetic_int_extended.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 76
++; Bound: 75
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_sint16_compare.asm b/reference-dxbc/test_arithmetic_sint16_compare.asm
+index 0450a0cf..d8bbf4c8 100644
+--- a/reference-dxbc/test_arithmetic_sint16_compare.asm
++++ b/reference-dxbc/test_arithmetic_sint16_compare.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 65
++; Bound: 64
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Int16
+diff --git a/reference-dxbc/test_arithmetic_sint16_scalar.asm b/reference-dxbc/test_arithmetic_sint16_scalar.asm
+index 4679991d..0c3f7a9c 100644
+--- a/reference-dxbc/test_arithmetic_sint16_scalar.asm
++++ b/reference-dxbc/test_arithmetic_sint16_scalar.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 92
++; Bound: 91
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Int16
+diff --git a/reference-dxbc/test_arithmetic_sint16_vector.asm b/reference-dxbc/test_arithmetic_sint16_vector.asm
+index ab8200bb..70b2f9b9 100644
+--- a/reference-dxbc/test_arithmetic_sint16_vector.asm
++++ b/reference-dxbc/test_arithmetic_sint16_vector.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 93
++; Bound: 92
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Int16
+diff --git a/reference-dxbc/test_arithmetic_sint32.asm b/reference-dxbc/test_arithmetic_sint32.asm
+index 2381a11e..4b98d5b4 100644
+--- a/reference-dxbc/test_arithmetic_sint32.asm
++++ b/reference-dxbc/test_arithmetic_sint32.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 97
++; Bound: 96
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_sint32_compare.asm b/reference-dxbc/test_arithmetic_sint32_compare.asm
+index 2abc4c51..bbc47891 100644
+--- a/reference-dxbc/test_arithmetic_sint32_compare.asm
++++ b/reference-dxbc/test_arithmetic_sint32_compare.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 62
++; Bound: 61
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_arithmetic_uint16_compare.asm b/reference-dxbc/test_arithmetic_uint16_compare.asm
+index 0450a0cf..d8bbf4c8 100644
+--- a/reference-dxbc/test_arithmetic_uint16_compare.asm
++++ b/reference-dxbc/test_arithmetic_uint16_compare.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 65
++; Bound: 64
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Int16
+diff --git a/reference-dxbc/test_arithmetic_uint16_scalar.asm b/reference-dxbc/test_arithmetic_uint16_scalar.asm
+index f35ad47c..a4c19fa8 100644
+--- a/reference-dxbc/test_arithmetic_uint16_scalar.asm
++++ b/reference-dxbc/test_arithmetic_uint16_scalar.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 127
++; Bound: 124
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Int16
+@@ -65,7 +65,7 @@ SPIR-V:
+        %bool = OpTypeBool
+          %83 = OpConstantNull %ushort
+     %uint_11 = OpConstant %uint 11
+-         %99 = OpConstantNull %ushort
++         %98 = OpConstantNull %ushort
+     %uint_12 = OpConstant %uint 12
+     %uint_13 = OpConstant %uint 13
+     %uint_14 = OpConstant %uint 14
+@@ -73,9 +73,9 @@ SPIR-V:
+        %main = OpFunction %void None %2
+ 
+           %4 = OpLabel
+-                 OpBranch %125
++                 OpBranch %123
+ 
+-        %125 = OpLabel
++        %123 = OpLabel
+          %16 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_0
+          %17 =   OpLoad %uint %16
+          %19 =   OpUConvert %ushort %17
+@@ -121,29 +121,29 @@ SPIR-V:
+          %70 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_10
+          %71 =   OpLoad %uint %70
+          %72 =   OpUConvert %ushort %71
+-         %87 =   OpFunctionCall %ushort %UDiv %68 %72
+-         %89 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
+-         %90 =   OpLoad %uint %89
+-         %91 =   OpUConvert %ushort %90
+-        %103 =   OpFunctionCall %ushort %UMod %87 %91
+-        %105 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
+-        %106 =   OpLoad %uint %105
+-        %107 =   OpUConvert %ushort %106
+-        %108 =   OpExtInst %ushort %47 UMin %103 %107
+-        %110 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
+-        %111 =   OpLoad %uint %110
+-        %112 =   OpUConvert %ushort %111
+-        %113 =   OpExtInst %ushort %47 UMax %108 %112
+-        %115 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
+-        %116 =   OpLoad %uint %115
+-        %117 =   OpUConvert %ushort %116
+-        %119 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
+-        %120 =   OpLoad %uint %119
+-        %121 =   OpUConvert %ushort %120
+-        %122 =   OpExtInst %ushort %47 UClamp %113 %117 %121
+-        %123 =   OpUConvert %uint %122
+-        %124 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
+-                 OpStore %124 %123 NonPrivatePointer
++         %86 =   OpFunctionCall %ushort %UDiv %68 %72
++         %88 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
++         %89 =   OpLoad %uint %88
++         %90 =   OpUConvert %ushort %89
++        %101 =   OpFunctionCall %ushort %UMod %86 %90
++        %103 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
++        %104 =   OpLoad %uint %103
++        %105 =   OpUConvert %ushort %104
++        %106 =   OpExtInst %ushort %47 UMin %101 %105
++        %108 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
++        %109 =   OpLoad %uint %108
++        %110 =   OpUConvert %ushort %109
++        %111 =   OpExtInst %ushort %47 UMax %106 %110
++        %113 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
++        %114 =   OpLoad %uint %113
++        %115 =   OpUConvert %ushort %114
++        %117 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
++        %118 =   OpLoad %uint %117
++        %119 =   OpUConvert %ushort %118
++        %120 =   OpExtInst %ushort %47 UClamp %111 %115 %119
++        %121 =   OpUConvert %uint %120
++        %122 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
++                 OpStore %122 %121 NonPrivatePointer
+                  OpReturn
+                OpFunctionEnd
+        %UDiv = OpFunction %ushort None %73
+@@ -167,17 +167,17 @@ SPIR-V:
+       %num_0 = OpFunctionParameter %ushort
+       %den_0 = OpFunctionParameter %ushort
+ 
+-         %95 = OpLabel
+-         %98 =   OpIEqual %bool %den_0 %99
+-                 OpSelectionMerge %97 Flatten
+-                 OpBranchConditional %98 %97 %96
++         %94 = OpLabel
++         %97 =   OpIEqual %bool %den_0 %98
++                 OpSelectionMerge %96 Flatten
++                 OpBranchConditional %97 %96 %95
+ 
+-         %96 =     OpLabel
+-        %100 =       OpUMod %ushort %num_0 %den_0
+-                     OpBranch %97
++         %95 =     OpLabel
++         %99 =       OpUMod %ushort %num_0 %den_0
++                     OpBranch %96
+ 
+-         %97 = OpLabel
+-        %101 =   OpPhi %ushort %ushort_65535 %95 %100 %96
+-                 OpReturnValue %101
++         %96 = OpLabel
++        %100 =   OpPhi %ushort %ushort_65535 %94 %99 %95
++                 OpReturnValue %100
+                OpFunctionEnd
+ 
+diff --git a/reference-dxbc/test_arithmetic_uint16_scalar.glsl b/reference-dxbc/test_arithmetic_uint16_scalar.glsl
+index 6eddfa05..fde0fa3b 100644
+--- a/reference-dxbc/test_arithmetic_uint16_scalar.glsl
++++ b/reference-dxbc/test_arithmetic_uint16_scalar.glsl
+@@ -43,17 +43,17 @@ uint16_t UDiv(uint16_t num, uint16_t den)
+ 
+ uint16_t UMod(uint16_t num, uint16_t den)
+ {
+-    uint16_t _101;
++    uint16_t _100;
+     SPIRV_CROSS_FLATTEN
+     if (den == 0us)
+     {
+-        _101 = 65535us;
++        _100 = 65535us;
+     }
+     else
+     {
+-        _101 = num % den;
++        _100 = num % den;
+     }
+-    return _101;
++    return _100;
+ }
+ 
+ void main()
+diff --git a/reference-dxbc/test_arithmetic_uint16_vector.asm b/reference-dxbc/test_arithmetic_uint16_vector.asm
+index ed4c3c5c..8a080a0a 100644
+--- a/reference-dxbc/test_arithmetic_uint16_vector.asm
++++ b/reference-dxbc/test_arithmetic_uint16_vector.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 154
++; Bound: 151
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Int16
+@@ -68,9 +68,9 @@ SPIR-V:
+          %89 = OpUndef %v2ushort
+          %96 = OpConstantNull %ushort
+     %uint_11 = OpConstant %uint 11
+-        %115 = OpConstantNull %ushort
+-        %118 = OpUndef %v2ushort
+-        %125 = OpConstantNull %ushort
++        %114 = OpConstantNull %ushort
++        %117 = OpUndef %v2ushort
++        %124 = OpConstantNull %ushort
+     %uint_12 = OpConstant %uint 12
+     %uint_13 = OpConstant %uint 13
+     %uint_14 = OpConstant %uint 14
+@@ -78,9 +78,9 @@ SPIR-V:
+        %main = OpFunction %void None %2
+ 
+           %4 = OpLabel
+-                 OpBranch %152
++                 OpBranch %150
+ 
+-        %152 = OpLabel
++        %150 = OpLabel
+          %16 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_0
+          %17 =   OpLoad %uint %16
+          %20 =   OpBitcast %v2ushort %17
+@@ -126,29 +126,29 @@ SPIR-V:
+          %71 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_10
+          %72 =   OpLoad %uint %71
+          %73 =   OpBitcast %v2ushort %72
+-        %101 =   OpFunctionCall %v2ushort %UDiv %69 %73
+-        %103 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
+-        %104 =   OpLoad %uint %103
+-        %105 =   OpBitcast %v2ushort %104
+-        %130 =   OpFunctionCall %v2ushort %UMod %101 %105
+-        %132 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
+-        %133 =   OpLoad %uint %132
+-        %134 =   OpBitcast %v2ushort %133
+-        %135 =   OpExtInst %v2ushort %48 UMin %130 %134
+-        %137 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
+-        %138 =   OpLoad %uint %137
+-        %139 =   OpBitcast %v2ushort %138
+-        %140 =   OpExtInst %v2ushort %48 UMax %135 %139
+-        %142 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
+-        %143 =   OpLoad %uint %142
+-        %144 =   OpBitcast %v2ushort %143
+-        %146 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
+-        %147 =   OpLoad %uint %146
+-        %148 =   OpBitcast %v2ushort %147
+-        %149 =   OpExtInst %v2ushort %48 UClamp %140 %144 %148
+-        %150 =   OpBitcast %uint %149
+-        %151 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
+-                 OpStore %151 %150 NonPrivatePointer
++        %100 =   OpFunctionCall %v2ushort %UDiv %69 %73
++        %102 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
++        %103 =   OpLoad %uint %102
++        %104 =   OpBitcast %v2ushort %103
++        %128 =   OpFunctionCall %v2ushort %UMod %100 %104
++        %130 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
++        %131 =   OpLoad %uint %130
++        %132 =   OpBitcast %v2ushort %131
++        %133 =   OpExtInst %v2ushort %48 UMin %128 %132
++        %135 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
++        %136 =   OpLoad %uint %135
++        %137 =   OpBitcast %v2ushort %136
++        %138 =   OpExtInst %v2ushort %48 UMax %133 %137
++        %140 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
++        %141 =   OpLoad %uint %140
++        %142 =   OpBitcast %v2ushort %141
++        %144 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
++        %145 =   OpLoad %uint %144
++        %146 =   OpBitcast %v2ushort %145
++        %147 =   OpExtInst %v2ushort %48 UClamp %138 %142 %146
++        %148 =   OpBitcast %uint %147
++        %149 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
++                 OpStore %149 %148 NonPrivatePointer
+                  OpReturn
+                OpFunctionEnd
+        %UDiv = OpFunction %v2ushort None %74
+@@ -188,33 +188,33 @@ SPIR-V:
+       %num_0 = OpFunctionParameter %v2ushort
+       %den_0 = OpFunctionParameter %v2ushort
+ 
+-        %109 = OpLabel
+-        %112 =   OpCompositeExtract %ushort %num_0 0
+-        %113 =   OpCompositeExtract %ushort %den_0 0
+-        %114 =   OpIEqual %bool %113 %115
+-                 OpSelectionMerge %111 Flatten
+-                 OpBranchConditional %114 %111 %110
++        %108 = OpLabel
++        %111 =   OpCompositeExtract %ushort %num_0 0
++        %112 =   OpCompositeExtract %ushort %den_0 0
++        %113 =   OpIEqual %bool %112 %114
++                 OpSelectionMerge %110 Flatten
++                 OpBranchConditional %113 %110 %109
+ 
+-        %110 =     OpLabel
+-        %116 =       OpUMod %ushort %112 %113
+-                     OpBranch %111
++        %109 =     OpLabel
++        %115 =       OpUMod %ushort %111 %112
++                     OpBranch %110
+ 
+-        %111 = OpLabel
+-        %117 =   OpPhi %ushort %ushort_65535 %109 %116 %110
+-        %119 =   OpCompositeInsert %v2ushort %117 %118 0
+-        %122 =   OpCompositeExtract %ushort %num_0 1
+-        %123 =   OpCompositeExtract %ushort %den_0 1
+-        %124 =   OpIEqual %bool %123 %125
+-                 OpSelectionMerge %121 Flatten
+-                 OpBranchConditional %124 %121 %120
++        %110 = OpLabel
++        %116 =   OpPhi %ushort %ushort_65535 %108 %115 %109
++        %118 =   OpCompositeInsert %v2ushort %116 %117 0
++        %121 =   OpCompositeExtract %ushort %num_0 1
++        %122 =   OpCompositeExtract %ushort %den_0 1
++        %123 =   OpIEqual %bool %122 %124
++                 OpSelectionMerge %120 Flatten
++                 OpBranchConditional %123 %120 %119
+ 
+-        %120 =     OpLabel
+-        %126 =       OpUMod %ushort %122 %123
+-                     OpBranch %121
++        %119 =     OpLabel
++        %125 =       OpUMod %ushort %121 %122
++                     OpBranch %120
+ 
+-        %121 = OpLabel
+-        %127 =   OpPhi %ushort %ushort_65535 %111 %126 %120
+-        %128 =   OpCompositeInsert %v2ushort %127 %119 1
+-                 OpReturnValue %128
++        %120 = OpLabel
++        %126 =   OpPhi %ushort %ushort_65535 %110 %125 %119
++        %127 =   OpCompositeInsert %v2ushort %126 %118 1
++                 OpReturnValue %127
+                OpFunctionEnd
+ 
+diff --git a/reference-dxbc/test_arithmetic_uint16_vector.glsl b/reference-dxbc/test_arithmetic_uint16_vector.glsl
+index 9a5cd38f..4926774f 100644
+--- a/reference-dxbc/test_arithmetic_uint16_vector.glsl
++++ b/reference-dxbc/test_arithmetic_uint16_vector.glsl
+@@ -17,7 +17,7 @@ GLSL:
+ layout(local_size_x = 1, local_size_y = 1, local_size_z = 1) in;
+ 
+ u16vec2 _89;
+-u16vec2 _118;
++u16vec2 _117;
+ 
+ layout(set = 0, binding = 0, std430) restrict readonly buffer SSBO
+ {
+@@ -59,30 +59,30 @@ u16vec2 UDiv(u16vec2 num, u16vec2 den)
+ 
+ u16vec2 UMod(u16vec2 num, u16vec2 den)
+ {
+-    uint16_t _117;
++    uint16_t _116;
+     SPIRV_CROSS_FLATTEN
+     if (den.x == 0us)
+     {
+-        _117 = 65535us;
++        _116 = 65535us;
+     }
+     else
+     {
+-        _117 = num.x % den.x;
++        _116 = num.x % den.x;
+     }
+-    u16vec2 _119;
+-    _119.x = _117;
+-    uint16_t _127;
++    u16vec2 _118;
++    _118.x = _116;
++    uint16_t _126;
+     SPIRV_CROSS_FLATTEN
+     if (den.y == 0us)
+     {
+-        _127 = 65535us;
++        _126 = 65535us;
+     }
+     else
+     {
+-        _127 = num.y % den.y;
++        _126 = num.y % den.y;
+     }
+-    _119.y = _127;
+-    return _119;
++    _118.y = _126;
++    return _118;
+ }
+ 
+ void main()
+diff --git a/reference-dxbc/test_arithmetic_uint32.asm b/reference-dxbc/test_arithmetic_uint32.asm
+index 2779f138..85eddee9 100644
+--- a/reference-dxbc/test_arithmetic_uint32.asm
++++ b/reference-dxbc/test_arithmetic_uint32.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 130
++; Bound: 127
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -63,7 +63,7 @@ SPIR-V:
+        %bool = OpTypeBool
+          %71 = OpConstantNull %uint
+     %uint_11 = OpConstant %uint 11
+-         %86 = OpConstantNull %uint
++         %85 = OpConstantNull %uint
+     %uint_12 = OpConstant %uint 12
+     %uint_13 = OpConstant %uint 13
+     %uint_14 = OpConstant %uint 14
+@@ -76,9 +76,9 @@ SPIR-V:
+        %main = OpFunction %void None %2
+ 
+           %4 = OpLabel
+-                 OpBranch %128
++                 OpBranch %126
+ 
+-        %128 = OpLabel
++        %126 = OpLabel
+          %16 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_0
+          %17 =   OpLoad %uint %16
+          %19 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_1
+@@ -113,39 +113,39 @@ SPIR-V:
+          %57 =   OpShiftRightLogical %uint %53 %56
+          %59 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_10
+          %60 =   OpLoad %uint %59
+-         %75 =   OpFunctionCall %uint %UDiv %57 %60
+-         %77 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
+-         %78 =   OpLoad %uint %77
+-         %90 =   OpFunctionCall %uint %UMod %75 %78
+-         %92 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
+-         %93 =   OpLoad %uint %92
+-         %94 =   OpExtInst %uint %40 UMin %90 %93
+-         %96 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
+-         %97 =   OpLoad %uint %96
+-         %98 =   OpExtInst %uint %40 UMax %94 %97
+-        %100 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
+-        %101 =   OpLoad %uint %100
+-        %103 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
+-        %104 =   OpLoad %uint %103
+-        %105 =   OpExtInst %uint %40 UClamp %98 %101 %104
+-        %107 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_16
+-        %108 =   OpLoad %uint %107
+-        %110 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_17
+-        %111 =   OpLoad %uint %110
+-        %113 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_18
+-        %114 =   OpLoad %uint %113
+-        %115 =   OpBitFieldInsert %uint %105 %108 %111 %114
+-        %117 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_19
+-        %118 =   OpLoad %uint %117
+-        %120 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_20
+-        %121 =   OpLoad %uint %120
+-        %122 =   OpBitFieldUExtract %uint %115 %118 %121
+-        %123 =   OpBitCount %uint %122
+-        %124 =   OpBitReverse %uint %123
+-        %125 =   OpExtInst %uint %40 FindILsb %124
+-        %126 =   OpExtInst %uint %40 FindUMsb %125
+-        %127 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
+-                 OpStore %127 %126 NonPrivatePointer
++         %74 =   OpFunctionCall %uint %UDiv %57 %60
++         %76 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_11
++         %77 =   OpLoad %uint %76
++         %88 =   OpFunctionCall %uint %UMod %74 %77
++         %90 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_12
++         %91 =   OpLoad %uint %90
++         %92 =   OpExtInst %uint %40 UMin %88 %91
++         %94 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_13
++         %95 =   OpLoad %uint %94
++         %96 =   OpExtInst %uint %40 UMax %92 %95
++         %98 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_14
++         %99 =   OpLoad %uint %98
++        %101 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_15
++        %102 =   OpLoad %uint %101
++        %103 =   OpExtInst %uint %40 UClamp %96 %99 %102
++        %105 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_16
++        %106 =   OpLoad %uint %105
++        %108 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_17
++        %109 =   OpLoad %uint %108
++        %111 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_18
++        %112 =   OpLoad %uint %111
++        %113 =   OpBitFieldInsert %uint %103 %106 %109 %112
++        %115 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_19
++        %116 =   OpLoad %uint %115
++        %118 =   OpAccessChain %_ptr_StorageBuffer_uint %9 %uint_0 %uint_20
++        %119 =   OpLoad %uint %118
++        %120 =   OpBitFieldUExtract %uint %113 %116 %119
++        %121 =   OpBitCount %uint %120
++        %122 =   OpBitReverse %uint %121
++        %123 =   OpExtInst %uint %40 FindILsb %122
++        %124 =   OpExtInst %uint %40 FindUMsb %123
++        %125 =   OpAccessChain %_ptr_StorageBuffer_uint %13 %uint_0 %uint_0
++                 OpStore %125 %124 NonPrivatePointer
+                  OpReturn
+                OpFunctionEnd
+        %UDiv = OpFunction %uint None %61
+@@ -169,17 +169,17 @@ SPIR-V:
+       %num_0 = OpFunctionParameter %uint
+       %den_0 = OpFunctionParameter %uint
+ 
+-         %82 = OpLabel
+-         %85 =   OpIEqual %bool %den_0 %86
+-                 OpSelectionMerge %84 Flatten
+-                 OpBranchConditional %85 %84 %83
++         %81 = OpLabel
++         %84 =   OpIEqual %bool %den_0 %85
++                 OpSelectionMerge %83 Flatten
++                 OpBranchConditional %84 %83 %82
+ 
+-         %83 =     OpLabel
+-         %87 =       OpUMod %uint %num_0 %den_0
+-                     OpBranch %84
++         %82 =     OpLabel
++         %86 =       OpUMod %uint %num_0 %den_0
++                     OpBranch %83
+ 
+-         %84 = OpLabel
+-         %88 =   OpPhi %uint %uint_4294967295 %82 %87 %83
+-                 OpReturnValue %88
++         %83 = OpLabel
++         %87 =   OpPhi %uint %uint_4294967295 %81 %86 %82
++                 OpReturnValue %87
+                OpFunctionEnd
+ 
+diff --git a/reference-dxbc/test_arithmetic_uint32.glsl b/reference-dxbc/test_arithmetic_uint32.glsl
+index 5471a752..e941c99c 100644
+--- a/reference-dxbc/test_arithmetic_uint32.glsl
++++ b/reference-dxbc/test_arithmetic_uint32.glsl
+@@ -41,17 +41,17 @@ uint UDiv(uint num, uint den)
+ 
+ uint UMod(uint num, uint den)
+ {
+-    uint _88;
++    uint _87;
+     SPIRV_CROSS_FLATTEN
+     if (den == 0u)
+     {
+-        _88 = 4294967295u;
++        _87 = 4294967295u;
+     }
+     else
+     {
+-        _88 = num % den;
++        _87 = num % den;
+     }
+-    return _88;
++    return _87;
+ }
+ 
+ void main()
+diff --git a/reference-dxbc/test_arithmetic_uint32_compare.asm b/reference-dxbc/test_arithmetic_uint32_compare.asm
+index 2abc4c51..bbc47891 100644
+--- a/reference-dxbc/test_arithmetic_uint32_compare.asm
++++ b/reference-dxbc/test_arithmetic_uint32_compare.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 62
++; Bound: 61
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_cfg_if.asm b/reference-dxbc/test_cfg_if.asm
+index 0d381fa3..4163f509 100644
+--- a/reference-dxbc/test_cfg_if.asm
++++ b/reference-dxbc/test_cfg_if.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 28
++; Bound: 27
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_cfg_if_else.asm b/reference-dxbc/test_cfg_if_else.asm
+index 5aae2b08..e1954c3f 100644
+--- a/reference-dxbc/test_cfg_if_else.asm
++++ b/reference-dxbc/test_cfg_if_else.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 29
++; Bound: 28
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -44,16 +44,16 @@ SPIR-V:
+                  OpSelectionMerge %27 None
+                  OpBranchConditional %20 %26 %25
+ 
+-         %26 =     OpLabel
+-         %21 =       OpFDiv %float %15 %18
++         %25 =     OpLabel
++         %21 =       OpFDiv %float %18 %15
+                      OpBranch %27
+ 
+-         %25 =     OpLabel
+-         %22 =       OpFDiv %float %18 %15
++         %26 =     OpLabel
++         %22 =       OpFDiv %float %15 %18
+                      OpBranch %27
+ 
+          %27 = OpLabel
+-         %23 =   OpPhi %float %21 %26 %22 %25
++         %23 =   OpPhi %float %22 %26 %21 %25
+                  OpStore %SV_TARGET %23
+                  OpReturn
+                OpFunctionEnd
+diff --git a/reference-dxbc/test_cfg_loop_infinite.asm b/reference-dxbc/test_cfg_loop_infinite.asm
+index d8f26417..390582c5 100644
+--- a/reference-dxbc/test_cfg_loop_infinite.asm
++++ b/reference-dxbc/test_cfg_loop_infinite.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -46,23 +46,23 @@ SPIR-V:
+                  OpLoopMerge %28 %26 None
+                  OpBranch %24
+ 
++         %28 = OpLabel
++                 OpUnreachable
++
+          %24 =     OpLabel
+          %17 =       OpFAdd %float %16 %float_1
+          %20 =       OpFOrdGreaterThanEqual %bool %17 %float_10000
+                      OpSelectionMerge %25 None
+                      OpBranchConditional %20 %27 %25
+ 
+-         %27 =         OpLabel
+-                         OpStore %SV_TARGET %17
+-                         OpReturn
+-
+          %25 =     OpLabel
+                      OpBranch %26
+ 
+          %26 =   OpLabel
+                    OpBranch %23
+ 
+-         %28 = OpLabel
+-                 OpUnreachable
++         %27 =         OpLabel
++                         OpStore %SV_TARGET %17
++                         OpReturn
+                OpFunctionEnd
+ 
+diff --git a/reference-dxbc/test_cfg_loop_once.asm b/reference-dxbc/test_cfg_loop_once.asm
+index 05b9b82d..01a742ab 100644
+--- a/reference-dxbc/test_cfg_loop_once.asm
++++ b/reference-dxbc/test_cfg_loop_once.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 24
++; Bound: 23
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -43,13 +43,13 @@ SPIR-V:
+                  OpLoopMerge %21 %22 None
+                  OpBranch %20
+ 
++         %22 =   OpLabel
++                   OpBranch %19
++
+          %20 =     OpLabel
+          %16 =       OpFAdd %float %15 %float_1
+                      OpBranch %21
+ 
+-         %22 =   OpLabel
+-                   OpBranch %19
+-
+          %21 = OpLabel
+                  OpStore %SV_TARGET %16
+                  OpReturn
+diff --git a/reference-dxbc/test_cfg_switch_complex.asm b/reference-dxbc/test_cfg_switch_complex.asm
+index 30a874f5..229d74e1 100644
+--- a/reference-dxbc/test_cfg_switch_complex.asm
++++ b/reference-dxbc/test_cfg_switch_complex.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -32,13 +32,13 @@ SPIR-V:
+ %_ptr_Output_float = OpTypePointer Output %float
+   %SV_TARGET = OpVariable %_ptr_Output_float Output
+        %uint = OpTypeInt 32 0
+-    %float_0 = OpConstant %float 0
+ %_ptr_Input_float = OpTypePointer Input %float
+-     %uint_0 = OpConstant %uint 0
++     %uint_3 = OpConstant %uint 3
+      %uint_1 = OpConstant %uint 1
+    %float_n1 = OpConstant %float -1
+      %uint_2 = OpConstant %uint 2
+-     %uint_3 = OpConstant %uint 3
++     %uint_0 = OpConstant %uint 0
++    %float_0 = OpConstant %float 0
+        %main = OpFunction %void None %2
+ 
+           %4 = OpLabel
+@@ -50,31 +50,31 @@ SPIR-V:
+                  OpSelectionMerge %40 None
+                  OpSwitch %16 %40 3 %39 7 %37 9 %38 17 %36
+ 
+-         %39 =     OpLabel
+-         %23 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_0
+-         %19 =       OpLoad %float %23
++         %36 =     OpLabel
++         %18 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_3
++         %20 =       OpLoad %float %18
+                      OpBranch %40
+ 
+          %37 =     OpLabel
+-         %25 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_1
+-         %27 =       OpLoad %float %25
++         %21 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_1
++         %23 =       OpLoad %float %21
+                      OpBranch %38
+ 
+          %38 =     OpLabel
+-         %28 =       OpPhi %float %float_n1 %35 %27 %37
+-         %30 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_2
+-         %32 =       OpLoad %float %30
+-         %20 =       OpFAdd %float %32 %28
++         %24 =       OpPhi %float %float_n1 %35 %23 %37
++         %26 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_2
++         %28 =       OpLoad %float %26
++         %29 =       OpFAdd %float %28 %24
+                      OpBranch %40
+ 
+-         %36 =     OpLabel
+-         %33 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_3
+-         %21 =       OpLoad %float %33
++         %39 =     OpLabel
++         %30 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_0
++         %32 =       OpLoad %float %30
+                      OpBranch %40
+ 
+          %40 = OpLabel
+-         %17 =   OpPhi %float %float_0 %35 %19 %39 %20 %38 %21 %36
+-                 OpStore %SV_TARGET %17
++         %33 =   OpPhi %float %float_0 %35 %32 %39 %29 %38 %20 %36
++                 OpStore %SV_TARGET %33
+                  OpReturn
+                OpFunctionEnd
+ 
+diff --git a/reference-dxbc/test_cfg_switch_complex.glsl b/reference-dxbc/test_cfg_switch_complex.glsl
+index fe5ea442..1fad32b6 100644
+--- a/reference-dxbc/test_cfg_switch_complex.glsl
++++ b/reference-dxbc/test_cfg_switch_complex.glsl
+@@ -7,40 +7,40 @@ layout(location = 0) out float SV_TARGET;
+ void main()
+ {
+     uint _16 = uint(SEL);
+-    float _17;
+-    float _28;
++    float _24;
++    float _33;
+     if (_16 == 9)
+     {
+-        _28 = -1.0;
++        _24 = -1.0;
+     }
+     switch (_16)
+     {
+         case 3u:
+         {
+-            _17 = gl_FragCoord.x;
++            _33 = gl_FragCoord.x;
+             break;
+         }
+         case 7u:
+         {
+-            _28 = gl_FragCoord.y;
++            _24 = gl_FragCoord.y;
+         }
+         case 9u:
+         {
+-            _17 = gl_FragCoord.z + _28;
++            _33 = gl_FragCoord.z + _24;
+             break;
+         }
+         case 17u:
+         {
+-            _17 = gl_FragCoord.w;
++            _33 = gl_FragCoord.w;
+             break;
+         }
+         default:
+         {
+-            _17 = 0.0;
++            _33 = 0.0;
+             break;
+         }
+     }
+-    SV_TARGET = _17;
++    SV_TARGET = _33;
+ }
+ 
+ 
+diff --git a/reference-dxbc/test_cfg_switch_simple.asm b/reference-dxbc/test_cfg_switch_simple.asm
+index f2d5fdff..036b700d 100644
+--- a/reference-dxbc/test_cfg_switch_simple.asm
++++ b/reference-dxbc/test_cfg_switch_simple.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 37
++; Bound: 36
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -33,10 +33,10 @@ SPIR-V:
+   %SV_TARGET = OpVariable %_ptr_Output_float Output
+        %uint = OpTypeInt 32 0
+ %_ptr_Input_float = OpTypePointer Input %float
+-     %uint_3 = OpConstant %uint 3
+-     %uint_0 = OpConstant %uint 0
+-     %uint_1 = OpConstant %uint 1
+      %uint_2 = OpConstant %uint 2
++     %uint_1 = OpConstant %uint 1
++     %uint_0 = OpConstant %uint 0
++     %uint_3 = OpConstant %uint 3
+        %main = OpFunction %void None %2
+ 
+           %4 = OpLabel
+@@ -48,26 +48,26 @@ SPIR-V:
+                  OpSelectionMerge %35 None
+                  OpSwitch %16 %34 3 %33 6 %32 7 %32 9 %31
+ 
+-         %34 =     OpLabel
+-         %18 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_3
++         %31 =     OpLabel
++         %18 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_2
+          %20 =       OpLoad %float %18
+                      OpStore %SV_TARGET %20
+                      OpBranch %35
+ 
+-         %33 =     OpLabel
+-         %21 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_0
++         %32 =     OpLabel
++         %21 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_1
+          %23 =       OpLoad %float %21
+                      OpStore %SV_TARGET %23
+                      OpBranch %35
+ 
+-         %32 =     OpLabel
+-         %24 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_1
++         %33 =     OpLabel
++         %24 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_0
+          %26 =       OpLoad %float %24
+                      OpStore %SV_TARGET %26
+                      OpBranch %35
+ 
+-         %31 =     OpLabel
+-         %27 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_2
++         %34 =     OpLabel
++         %27 =       OpAccessChain %_ptr_Input_float %SV_POSITION %uint_3
+          %29 =       OpLoad %float %27
+                      OpStore %SV_TARGET %29
+                      OpBranch %35
+diff --git a/reference-dxbc/test_convert_f_to_f.asm b/reference-dxbc/test_convert_f_to_f.asm
+index 8f2ce64c..1bdf33af 100644
+--- a/reference-dxbc/test_convert_f_to_f.asm
++++ b/reference-dxbc/test_convert_f_to_f.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 21
++; Bound: 20
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float16
+diff --git a/reference-dxbc/test_convert_f_to_i.asm b/reference-dxbc/test_convert_f_to_i.asm
+index d727584e..e3df5a45 100644
+--- a/reference-dxbc/test_convert_f_to_i.asm
++++ b/reference-dxbc/test_convert_f_to_i.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 34
++; Bound: 33
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float16
+diff --git a/reference-dxbc/test_convert_i_to_f.asm b/reference-dxbc/test_convert_i_to_f.asm
+index 67dcc0a4..1303dd7d 100644
+--- a/reference-dxbc/test_convert_i_to_f.asm
++++ b/reference-dxbc/test_convert_i_to_f.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 36
++; Bound: 35
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Float16
+diff --git a/reference-dxbc/test_convert_i_to_i.asm b/reference-dxbc/test_convert_i_to_i.asm
+index eec1340c..6867f4d1 100644
+--- a/reference-dxbc/test_convert_i_to_i.asm
++++ b/reference-dxbc/test_convert_i_to_i.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 35
++; Bound: 34
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Int64
+diff --git a/reference-dxbc/test_io_cs_builtins.asm b/reference-dxbc/test_io_cs_builtins.asm
+index b7d03032..55758d79 100644
+--- a/reference-dxbc/test_io_cs_builtins.asm
++++ b/reference-dxbc/test_io_cs_builtins.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 56
++; Bound: 55
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageWriteWithoutFormat
+diff --git a/reference-dxbc/test_io_ds_isoline.asm b/reference-dxbc/test_io_ds_isoline.asm
+index 831eba28..cd1514d2 100644
+--- a/reference-dxbc/test_io_ds_isoline.asm
++++ b/reference-dxbc/test_io_ds_isoline.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 192
++; Bound: 191
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_ds_quad.asm b/reference-dxbc/test_io_ds_quad.asm
+index 3a25ef58..cb485959 100644
+--- a/reference-dxbc/test_io_ds_quad.asm
++++ b/reference-dxbc/test_io_ds_quad.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 192
++; Bound: 191
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_ds_triangle.asm b/reference-dxbc/test_io_ds_triangle.asm
+index c8b10130..d0ef5f80 100644
+--- a/reference-dxbc/test_io_ds_triangle.asm
++++ b/reference-dxbc/test_io_ds_triangle.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 160
++; Bound: 159
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_basic_line.asm b/reference-dxbc/test_io_gs_basic_line.asm
+index 2d963c8c..c256f08c 100644
+--- a/reference-dxbc/test_io_gs_basic_line.asm
++++ b/reference-dxbc/test_io_gs_basic_line.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 87
++; Bound: 86
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_basic_line_adj.asm b/reference-dxbc/test_io_gs_basic_line_adj.asm
+index 30340bf0..19c9637f 100644
+--- a/reference-dxbc/test_io_gs_basic_line_adj.asm
++++ b/reference-dxbc/test_io_gs_basic_line_adj.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 88
++; Bound: 87
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_basic_point.asm b/reference-dxbc/test_io_gs_basic_point.asm
+index 97ee30a8..9478142e 100644
+--- a/reference-dxbc/test_io_gs_basic_point.asm
++++ b/reference-dxbc/test_io_gs_basic_point.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 87
++; Bound: 86
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_basic_triangle.asm b/reference-dxbc/test_io_gs_basic_triangle.asm
+index c57b6780..4cda7157 100644
+--- a/reference-dxbc/test_io_gs_basic_triangle.asm
++++ b/reference-dxbc/test_io_gs_basic_triangle.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 87
++; Bound: 86
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_basic_triangle_adj.asm b/reference-dxbc/test_io_gs_basic_triangle_adj.asm
+index e0e8aa22..48151797 100644
+--- a/reference-dxbc/test_io_gs_basic_triangle_adj.asm
++++ b/reference-dxbc/test_io_gs_basic_triangle_adj.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 88
++; Bound: 87
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_instanced.asm b/reference-dxbc/test_io_gs_instanced.asm
+index 426915d6..9a289464 100644
+--- a/reference-dxbc/test_io_gs_instanced.asm
++++ b/reference-dxbc/test_io_gs_instanced.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 36
++; Bound: 35
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_multi_stream_xfb_raster_0.asm b/reference-dxbc/test_io_gs_multi_stream_xfb_raster_0.asm
+index d5e4d9da..5d21e229 100644
+--- a/reference-dxbc/test_io_gs_multi_stream_xfb_raster_0.asm
++++ b/reference-dxbc/test_io_gs_multi_stream_xfb_raster_0.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 39
++; Bound: 38
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_multi_stream_xfb_raster_1.asm b/reference-dxbc/test_io_gs_multi_stream_xfb_raster_1.asm
+index 69ea908e..e5a48b3b 100644
+--- a/reference-dxbc/test_io_gs_multi_stream_xfb_raster_1.asm
++++ b/reference-dxbc/test_io_gs_multi_stream_xfb_raster_1.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 36
++; Bound: 35
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_gs_xfb.asm b/reference-dxbc/test_io_gs_xfb.asm
+index e38e447d..4f11263c 100644
+--- a/reference-dxbc/test_io_gs_xfb.asm
++++ b/reference-dxbc/test_io_gs_xfb.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 36
++; Bound: 35
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_hs_line.asm b/reference-dxbc/test_io_hs_line.asm
+index b2e25a20..d597836c 100644
+--- a/reference-dxbc/test_io_hs_line.asm
++++ b/reference-dxbc/test_io_hs_line.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 137
++; Bound: 134
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Tessellation
+@@ -116,9 +116,9 @@ SPIR-V:
+   %hull_main = OpFunction %void None %2
+ 
+          %39 = OpLabel
+-                 OpBranch %133
++                 OpBranch %132
+ 
+-        %133 = OpLabel
++        %132 = OpLabel
+          %44 =   OpLoad %uint %gl_InvocationID
+          %46 =   OpAccessChain %_ptr_Input_float %SV_POSITION %44 %uint_0
+          %48 =   OpLoad %float %46
+@@ -160,9 +160,9 @@ SPIR-V:
+  %patch_main = OpFunction %void None %2
+ 
+          %41 = OpLabel
+-                 OpBranch %135
++                 OpBranch %133
+ 
+-        %135 = OpLabel
++        %133 = OpLabel
+          %81 =   OpLoad %uint %gl_PrimitiveID
+                  OpStore %INSTANCE_ID %81
+          %82 =   OpAccessChain %_ptr_Input_float %FACTOR %uint_0
+diff --git a/reference-dxbc/test_io_hs_point.asm b/reference-dxbc/test_io_hs_point.asm
+index adea82a1..e011885a 100644
+--- a/reference-dxbc/test_io_hs_point.asm
++++ b/reference-dxbc/test_io_hs_point.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 137
++; Bound: 134
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Tessellation
+@@ -117,9 +117,9 @@ SPIR-V:
+   %hull_main = OpFunction %void None %2
+ 
+          %39 = OpLabel
+-                 OpBranch %133
++                 OpBranch %132
+ 
+-        %133 = OpLabel
++        %132 = OpLabel
+          %44 =   OpLoad %uint %gl_InvocationID
+          %46 =   OpAccessChain %_ptr_Input_float %SV_POSITION %44 %uint_0
+          %48 =   OpLoad %float %46
+@@ -161,9 +161,9 @@ SPIR-V:
+  %patch_main = OpFunction %void None %2
+ 
+          %41 = OpLabel
+-                 OpBranch %135
++                 OpBranch %133
+ 
+-        %135 = OpLabel
++        %133 = OpLabel
+          %81 =   OpLoad %uint %gl_PrimitiveID
+                  OpStore %INSTANCE_ID %81
+          %82 =   OpAccessChain %_ptr_Input_float %FACTOR %uint_0
+diff --git a/reference-dxbc/test_io_hs_triangle_ccw.asm b/reference-dxbc/test_io_hs_triangle_ccw.asm
+index 63c6a5fb..c327a1f3 100644
+--- a/reference-dxbc/test_io_hs_triangle_ccw.asm
++++ b/reference-dxbc/test_io_hs_triangle_ccw.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 137
++; Bound: 134
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Tessellation
+@@ -117,9 +117,9 @@ SPIR-V:
+   %hull_main = OpFunction %void None %2
+ 
+          %39 = OpLabel
+-                 OpBranch %133
++                 OpBranch %132
+ 
+-        %133 = OpLabel
++        %132 = OpLabel
+          %44 =   OpLoad %uint %gl_InvocationID
+          %46 =   OpAccessChain %_ptr_Input_float %SV_POSITION %44 %uint_0
+          %48 =   OpLoad %float %46
+@@ -161,9 +161,9 @@ SPIR-V:
+  %patch_main = OpFunction %void None %2
+ 
+          %41 = OpLabel
+-                 OpBranch %135
++                 OpBranch %133
+ 
+-        %135 = OpLabel
++        %133 = OpLabel
+          %81 =   OpLoad %uint %gl_PrimitiveID
+                  OpStore %INSTANCE_ID %81
+          %82 =   OpAccessChain %_ptr_Input_float %FACTOR %uint_0
+diff --git a/reference-dxbc/test_io_hs_triangle_cw.asm b/reference-dxbc/test_io_hs_triangle_cw.asm
+index 6f2d2de0..f32a57a5 100644
+--- a/reference-dxbc/test_io_hs_triangle_cw.asm
++++ b/reference-dxbc/test_io_hs_triangle_cw.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 137
++; Bound: 134
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Tessellation
+@@ -117,9 +117,9 @@ SPIR-V:
+   %hull_main = OpFunction %void None %2
+ 
+          %39 = OpLabel
+-                 OpBranch %133
++                 OpBranch %132
+ 
+-        %133 = OpLabel
++        %132 = OpLabel
+          %44 =   OpLoad %uint %gl_InvocationID
+          %46 =   OpAccessChain %_ptr_Input_float %SV_POSITION %44 %uint_0
+          %48 =   OpLoad %float %46
+@@ -161,9 +161,9 @@ SPIR-V:
+  %patch_main = OpFunction %void None %2
+ 
+          %41 = OpLabel
+-                 OpBranch %135
++                 OpBranch %133
+ 
+-        %135 = OpLabel
++        %133 = OpLabel
+          %81 =   OpLoad %uint %gl_PrimitiveID
+                  OpStore %INSTANCE_ID %81
+          %82 =   OpAccessChain %_ptr_Input_float %FACTOR %uint_0
+diff --git a/reference-dxbc/test_io_ps_builtins.asm b/reference-dxbc/test_io_ps_builtins.asm
+index 62cb82fd..90e96b1d 100644
+--- a/reference-dxbc/test_io_ps_builtins.asm
++++ b/reference-dxbc/test_io_ps_builtins.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 28
++; Bound: 27
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampleRateShading
+diff --git a/reference-dxbc/test_io_ps_export_depth.asm b/reference-dxbc/test_io_ps_export_depth.asm
+index f0d849ed..d00033ae 100644
+--- a/reference-dxbc/test_io_ps_export_depth.asm
++++ b/reference-dxbc/test_io_ps_export_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 21
++; Bound: 20
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_io_ps_export_depth_greater.asm b/reference-dxbc/test_io_ps_export_depth_greater.asm
+index 1d9bddd0..7d7a6a88 100644
+--- a/reference-dxbc/test_io_ps_export_depth_greater.asm
++++ b/reference-dxbc/test_io_ps_export_depth_greater.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 21
++; Bound: 20
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_io_ps_export_depth_less.asm b/reference-dxbc/test_io_ps_export_depth_less.asm
+index 9fe4133a..871e8193 100644
+--- a/reference-dxbc/test_io_ps_export_depth_less.asm
++++ b/reference-dxbc/test_io_ps_export_depth_less.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 21
++; Bound: 20
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_io_ps_export_stencil.asm b/reference-dxbc/test_io_ps_export_stencil.asm
+index 454726f6..d228ce10 100644
+--- a/reference-dxbc/test_io_ps_export_stencil.asm
++++ b/reference-dxbc/test_io_ps_export_stencil.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 13
++; Bound: 12
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_io_ps_fully_covered.asm b/reference-dxbc/test_io_ps_fully_covered.asm
+index d0a2b335..b3873be5 100644
+--- a/reference-dxbc/test_io_ps_fully_covered.asm
++++ b/reference-dxbc/test_io_ps_fully_covered.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 17
++; Bound: 16
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_io_ps_interpolate_centroid.asm b/reference-dxbc/test_io_ps_interpolate_centroid.asm
+index 19b7cdfd..e4542296 100644
+--- a/reference-dxbc/test_io_ps_interpolate_centroid.asm
++++ b/reference-dxbc/test_io_ps_interpolate_centroid.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 37
++; Bound: 36
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampleRateShading
+diff --git a/reference-dxbc/test_io_ps_interpolate_offset.asm b/reference-dxbc/test_io_ps_interpolate_offset.asm
+index 4717047a..2a7f1d01 100644
+--- a/reference-dxbc/test_io_ps_interpolate_offset.asm
++++ b/reference-dxbc/test_io_ps_interpolate_offset.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 45
++; Bound: 44
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability InterpolationFunction
+diff --git a/reference-dxbc/test_io_ps_interpolate_sample.asm b/reference-dxbc/test_io_ps_interpolate_sample.asm
+index 5628fb5e..3518b8ba 100644
+--- a/reference-dxbc/test_io_ps_interpolate_sample.asm
++++ b/reference-dxbc/test_io_ps_interpolate_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampleRateShading
+diff --git a/reference-dxbc/test_io_vs.asm b/reference-dxbc/test_io_vs.asm
+index c9098e20..a0cba396 100644
+--- a/reference-dxbc/test_io_vs.asm
++++ b/reference-dxbc/test_io_vs.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 74
++; Bound: 73
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_io_vs_clip_cull_dist.asm b/reference-dxbc/test_io_vs_clip_cull_dist.asm
+index 03bd32ae..423b1050 100644
+--- a/reference-dxbc/test_io_vs_clip_cull_dist.asm
++++ b/reference-dxbc/test_io_vs_clip_cull_dist.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 40
++; Bound: 39
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ClipDistance
+diff --git a/reference-dxbc/test_io_vs_clip_dist.asm b/reference-dxbc/test_io_vs_clip_dist.asm
+index 4b998ef0..6bee0b55 100644
+--- a/reference-dxbc/test_io_vs_clip_dist.asm
++++ b/reference-dxbc/test_io_vs_clip_dist.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 32
++; Bound: 31
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ClipDistance
+diff --git a/reference-dxbc/test_io_vs_cull_dist.asm b/reference-dxbc/test_io_vs_cull_dist.asm
+index f2bdc7a8..597093d6 100644
+--- a/reference-dxbc/test_io_vs_cull_dist.asm
++++ b/reference-dxbc/test_io_vs_cull_dist.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 20
++; Bound: 19
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability CullDistance
+diff --git a/reference-dxbc/test_io_vs_instance_id.asm b/reference-dxbc/test_io_vs_instance_id.asm
+index bf9d7e00..6eedeb8f 100644
+--- a/reference-dxbc/test_io_vs_instance_id.asm
++++ b/reference-dxbc/test_io_vs_instance_id.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 16
++; Bound: 15
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability DrawParameters
+diff --git a/reference-dxbc/test_io_vs_layer.asm b/reference-dxbc/test_io_vs_layer.asm
+index d076effc..2877b71b 100644
+--- a/reference-dxbc/test_io_vs_layer.asm
++++ b/reference-dxbc/test_io_vs_layer.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 16
++; Bound: 15
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Geometry
+diff --git a/reference-dxbc/test_io_vs_vertex_id.asm b/reference-dxbc/test_io_vs_vertex_id.asm
+index bf966e15..70adf881 100644
+--- a/reference-dxbc/test_io_vs_vertex_id.asm
++++ b/reference-dxbc/test_io_vs_vertex_id.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 16
++; Bound: 15
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability DrawParameters
+diff --git a/reference-dxbc/test_io_vs_viewport.asm b/reference-dxbc/test_io_vs_viewport.asm
+index a1d6e460..b8250340 100644
+--- a/reference-dxbc/test_io_vs_viewport.asm
++++ b/reference-dxbc/test_io_vs_viewport.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 16
++; Bound: 15
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MultiViewport
+diff --git a/reference-dxbc/test_misc_constant_load.asm b/reference-dxbc/test_misc_constant_load.asm
+index 8e0aeaee..38a3f4e9 100644
+--- a/reference-dxbc/test_misc_constant_load.asm
++++ b/reference-dxbc/test_misc_constant_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 48
++; Bound: 47
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability DrawParameters
+diff --git a/reference-dxbc/test_misc_function.asm b/reference-dxbc/test_misc_function.asm
+index 7f6f7958..7ece95e1 100644
+--- a/reference-dxbc/test_misc_function.asm
++++ b/reference-dxbc/test_misc_function.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 28
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -44,9 +44,9 @@ SPIR-V:
+           %_ = OpFunction %void None %2
+ 
+          %10 = OpLabel
+-                 OpBranch %28
++                 OpBranch %27
+ 
+-         %28 = OpLabel
++         %27 = OpLabel
+          %12 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_0
+                  OpStore %12 %float_1
+          %16 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_1
+diff --git a/reference-dxbc/test_misc_function_with_args.asm b/reference-dxbc/test_misc_function_with_args.asm
+index 8577d5e0..606ff12a 100644
+--- a/reference-dxbc/test_misc_function_with_args.asm
++++ b/reference-dxbc/test_misc_function_with_args.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 35
++; Bound: 33
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -49,9 +49,9 @@ SPIR-V:
+          %13 = OpFunctionParameter %float
+ 
+          %15 = OpLabel
+-                 OpBranch %33
++                 OpBranch %32
+ 
+-         %33 = OpLabel
++         %32 = OpLabel
+          %17 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_0
+                  OpStore %17 %10
+          %20 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_1
+diff --git a/reference-dxbc/test_misc_function_with_return.asm b/reference-dxbc/test_misc_function_with_return.asm
+index ff46a253..4e254ea2 100644
+--- a/reference-dxbc/test_misc_function_with_return.asm
++++ b/reference-dxbc/test_misc_function_with_return.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 43
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -61,9 +61,9 @@ SPIR-V:
+          %13 = OpFunctionParameter %float
+ 
+          %15 = OpLabel
+-                 OpBranch %41
++                 OpBranch %40
+ 
+-         %41 = OpLabel
++         %40 = OpLabel
+          %16 =   OpFMul %float %10 %13
+          %17 =   OpFMul %float %11 %13
+          %18 =   OpFMul %float %12 %13
+diff --git a/reference-dxbc/test_misc_function_with_undef.asm b/reference-dxbc/test_misc_function_with_undef.asm
+index e735e030..d8f920b0 100644
+--- a/reference-dxbc/test_misc_function_with_undef.asm
++++ b/reference-dxbc/test_misc_function_with_undef.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 31
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+@@ -47,19 +47,19 @@ SPIR-V:
+          %11 = OpFunctionParameter %float
+ 
+          %13 = OpLabel
+-                 OpBranch %27
++                 OpBranch %26
+ 
+-         %27 = OpLabel
++         %26 = OpLabel
+          %15 =   OpFOrdGreaterThanEqual %bool %11 %float_0
+-                 OpSelectionMerge %29 None
+-                 OpBranchConditional %15 %28 %29
++                 OpSelectionMerge %28 None
++                 OpBranchConditional %15 %27 %28
+ 
+-         %28 =     OpLabel
++         %27 =     OpLabel
+          %18 =       OpExtInst %float %17 Sqrt %11
+-                     OpBranch %29
++                     OpBranch %28
+ 
+-         %29 = OpLabel
+-         %19 =   OpPhi %float %20 %27 %18 %28
++         %28 = OpLabel
++         %19 =   OpPhi %float %20 %26 %18 %27
+                  OpReturnValue %19
+                OpFunctionEnd
+ 
+diff --git a/reference-dxbc/test_misc_lds.asm b/reference-dxbc/test_misc_lds.asm
+index 150c0b6a..e6aabcd3 100644
+--- a/reference-dxbc/test_misc_lds.asm
++++ b/reference-dxbc/test_misc_lds.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 68
++; Bound: 67
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_misc_lds_atomic.asm b/reference-dxbc/test_misc_lds_atomic.asm
+index 831c0afd..d17199cf 100644
+--- a/reference-dxbc/test_misc_lds_atomic.asm
++++ b/reference-dxbc/test_misc_lds_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 40
++; Bound: 39
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_misc_ps_demote.asm b/reference-dxbc/test_misc_ps_demote.asm
+index 5dad94fd..1d2c0271 100644
+--- a/reference-dxbc/test_misc_ps_demote.asm
++++ b/reference-dxbc/test_misc_ps_demote.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 53
++; Bound: 52
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_misc_ps_early_z.asm b/reference-dxbc/test_misc_ps_early_z.asm
+index 2fcbfc52..7c69cdf0 100644
+--- a/reference-dxbc/test_misc_ps_early_z.asm
++++ b/reference-dxbc/test_misc_ps_early_z.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 23
++; Bound: 22
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_misc_scratch.asm b/reference-dxbc/test_misc_scratch.asm
+index db0edde8..48a76698 100644
+--- a/reference-dxbc/test_misc_scratch.asm
++++ b/reference-dxbc/test_misc_scratch.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 1498
++; Bound: 1497
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_rov.asm b/reference-dxbc/test_resource_rov.asm
+index 7723d5c4..9446b065 100644
+--- a/reference-dxbc/test_resource_rov.asm
++++ b/reference-dxbc/test_resource_rov.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 40
++; Bound: 39
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageWriteWithoutFormat
+diff --git a/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.asm b/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.asm
+index 862ccb58..0e30a272 100644
+--- a/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 50
++; Bound: 49
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SparseResidency
+diff --git a/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.glsl b/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.glsl
+index 751967e3..10059a97 100644
+--- a/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_srv_buffer_load_sparse_feedback.glsl
+@@ -31,10 +31,10 @@ layout(location = 1) out float SV_TARGET_1;
+ 
+ void main()
+ {
+-    uint _50;
+-    vec4 _51;
+-    _50 = sparseTexelFetchARB(_8, int(12345u), _51);
+-    SparseTexel _18 = SparseTexel(_50, _51);
++    uint _49;
++    vec4 _50;
++    _49 = sparseTexelFetchARB(_8, int(12345u), _50);
++    SparseTexel _18 = SparseTexel(_49, _50);
+     vec4 _20 = _18._m1;
+     _25 _26 = _25(_20.x, _20.y, _20.z, _20.w, _18._m0);
+     float _28 = _26._m0;
+diff --git a/reference-dxbc/test_resource_srv_image_1d_array_load.asm b/reference-dxbc/test_resource_srv_image_1d_array_load.asm
+index be606da7..4c9794c7 100644
+--- a/reference-dxbc/test_resource_srv_image_1d_array_load.asm
++++ b/reference-dxbc/test_resource_srv_image_1d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 53
++; Bound: 52
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Sampled1D
+diff --git a/reference-dxbc/test_resource_srv_image_1d_array_query.asm b/reference-dxbc/test_resource_srv_image_1d_array_query.asm
+index 128329c0..c0fc0aa3 100644
+--- a/reference-dxbc/test_resource_srv_image_1d_array_query.asm
++++ b/reference-dxbc/test_resource_srv_image_1d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 25
++; Bound: 24
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Sampled1D
+diff --git a/reference-dxbc/test_resource_srv_image_1d_array_sample.asm b/reference-dxbc/test_resource_srv_image_1d_array_sample.asm
+index baa868f7..c1128176 100644
+--- a/reference-dxbc/test_resource_srv_image_1d_array_sample.asm
++++ b/reference-dxbc/test_resource_srv_image_1d_array_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 145
++; Bound: 144
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MinLod
+diff --git a/reference-dxbc/test_resource_srv_image_1d_load.asm b/reference-dxbc/test_resource_srv_image_1d_load.asm
+index d0f65c32..419e4fc3 100644
+--- a/reference-dxbc/test_resource_srv_image_1d_load.asm
++++ b/reference-dxbc/test_resource_srv_image_1d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 50
++; Bound: 49
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Sampled1D
+diff --git a/reference-dxbc/test_resource_srv_image_1d_query.asm b/reference-dxbc/test_resource_srv_image_1d_query.asm
+index 87b3e8bf..7b66e6e7 100644
+--- a/reference-dxbc/test_resource_srv_image_1d_query.asm
++++ b/reference-dxbc/test_resource_srv_image_1d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 23
++; Bound: 22
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Sampled1D
+diff --git a/reference-dxbc/test_resource_srv_image_1d_sample.asm b/reference-dxbc/test_resource_srv_image_1d_sample.asm
+index e3a007d9..e747890e 100644
+--- a/reference-dxbc/test_resource_srv_image_1d_sample.asm
++++ b/reference-dxbc/test_resource_srv_image_1d_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 136
++; Bound: 135
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MinLod
+diff --git a/reference-dxbc/test_resource_srv_image_2d_array_gather.asm b/reference-dxbc/test_resource_srv_image_2d_array_gather.asm
+index e5729aa1..25b07315 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_array_gather.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_array_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 130
++; Bound: 129
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_image_2d_array_gather_depth.asm b/reference-dxbc/test_resource_srv_image_2d_array_gather_depth.asm
+index d94e7315..090f6782 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_array_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_array_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 96
++; Bound: 95
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_image_2d_array_load.asm b/reference-dxbc/test_resource_srv_image_2d_array_load.asm
+index 3ab77ec6..10d5b7a3 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_array_load.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 59
++; Bound: 58
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_2d_array_query.asm b/reference-dxbc/test_resource_srv_image_2d_array_query.asm
+index a3b3eae1..c2da7abe 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_array_query.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 32
++; Bound: 31
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_srv_image_2d_array_sample.asm b/reference-dxbc/test_resource_srv_image_2d_array_sample.asm
+index df0a724c..cde5aef7 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_array_sample.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_array_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 164
++; Bound: 163
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MinLod
+diff --git a/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.asm b/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.asm
+index 32683ce8..d4f4b76c 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 65
++; Bound: 64
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.glsl b/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.glsl
+index a1dc13d7..66d70fd3 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.glsl
++++ b/reference-dxbc/test_resource_srv_image_2d_array_sample_depth.glsl
+@@ -1,5 +1,6 @@
+ GLSL:
+ #version 460
++#extension GL_EXT_texture_shadow_lod : require
+ 
+ layout(set = 0, binding = 0) uniform texture2DArray _8;
+ layout(set = 0, binding = 0) uniform samplerShadow _11;
+@@ -18,7 +19,7 @@ void main()
+ {
+     SV_TARGET = vec4(texture(sampler2DArrayShadow(_8, _11), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF))).x;
+     SV_TARGET_1 = vec4(textureOffset(sampler2DArrayShadow(_8, _11), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF), ivec2(-1, 0))).x;
+-    SV_TARGET_2 = vec4(textureGrad(sampler2DArrayShadow(_8, _11), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF), vec2(0.0), vec2(0.0))).x;
++    SV_TARGET_2 = vec4(textureLod(sampler2DArrayShadow(_8, _11), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF), 0.0)).x;
+ }
+ 
+ 
+diff --git a/reference-dxbc/test_resource_srv_image_2d_gather.asm b/reference-dxbc/test_resource_srv_image_2d_gather.asm
+index 5534851b..0c05ae82 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_gather.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 129
++; Bound: 128
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_image_2d_gather_depth.asm b/reference-dxbc/test_resource_srv_image_2d_gather_depth.asm
+index 65c03222..319a3bda 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 95
++; Bound: 94
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_image_2d_load.asm b/reference-dxbc/test_resource_srv_image_2d_load.asm
+index c5e9cba6..eee4393e 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_load.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 59
++; Bound: 58
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_2d_ms_array_load.asm b/reference-dxbc/test_resource_srv_image_2d_ms_array_load.asm
+index 7e7ca2ed..82ce2cf4 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_ms_array_load.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_ms_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 61
++; Bound: 60
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampleRateShading
+diff --git a/reference-dxbc/test_resource_srv_image_2d_ms_array_query.asm b/reference-dxbc/test_resource_srv_image_2d_ms_array_query.asm
+index 0d9f80b3..d5a31d5f 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_ms_array_query.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_ms_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 32
++; Bound: 31
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_srv_image_2d_ms_load.asm b/reference-dxbc/test_resource_srv_image_2d_ms_load.asm
+index fa5c2f87..91d9f85a 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_ms_load.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_ms_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 61
++; Bound: 60
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampleRateShading
+diff --git a/reference-dxbc/test_resource_srv_image_2d_ms_query.asm b/reference-dxbc/test_resource_srv_image_2d_ms_query.asm
+index de1612be..6345a205 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_ms_query.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_ms_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_srv_image_2d_query.asm b/reference-dxbc/test_resource_srv_image_2d_query.asm
+index 479fb1a0..c3e7b99a 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_query.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_srv_image_2d_sample.asm b/reference-dxbc/test_resource_srv_image_2d_sample.asm
+index da5249e4..26d27cae 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_sample.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 163
++; Bound: 162
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MinLod
+diff --git a/reference-dxbc/test_resource_srv_image_2d_sample_depth.asm b/reference-dxbc/test_resource_srv_image_2d_sample_depth.asm
+index fb7781f9..7eeec6ba 100644
+--- a/reference-dxbc/test_resource_srv_image_2d_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_2d_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 64
++; Bound: 63
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_3d_load.asm b/reference-dxbc/test_resource_srv_image_3d_load.asm
+index 6f382993..9ec51706 100644
+--- a/reference-dxbc/test_resource_srv_image_3d_load.asm
++++ b/reference-dxbc/test_resource_srv_image_3d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 61
++; Bound: 60
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_3d_query.asm b/reference-dxbc/test_resource_srv_image_3d_query.asm
+index 0dc4e208..0fd7714c 100644
+--- a/reference-dxbc/test_resource_srv_image_3d_query.asm
++++ b/reference-dxbc/test_resource_srv_image_3d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 33
++; Bound: 32
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_srv_image_3d_sample.asm b/reference-dxbc/test_resource_srv_image_3d_sample.asm
+index c7f419e8..b7a0a34a 100644
+--- a/reference-dxbc/test_resource_srv_image_3d_sample.asm
++++ b/reference-dxbc/test_resource_srv_image_3d_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 169
++; Bound: 168
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MinLod
+diff --git a/reference-dxbc/test_resource_srv_image_cube_array_gather.asm b/reference-dxbc/test_resource_srv_image_cube_array_gather.asm
+index d48e02e9..5bd2d60d 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_array_gather.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_array_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 92
++; Bound: 91
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledCubeArray
+diff --git a/reference-dxbc/test_resource_srv_image_cube_array_gather_depth.asm b/reference-dxbc/test_resource_srv_image_cube_array_gather_depth.asm
+index 3de03361..d911339a 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_array_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_array_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 58
++; Bound: 57
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledCubeArray
+diff --git a/reference-dxbc/test_resource_srv_image_cube_array_query.asm b/reference-dxbc/test_resource_srv_image_cube_array_query.asm
+index 33491ee3..55054051 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_array_query.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 32
++; Bound: 31
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledCubeArray
+diff --git a/reference-dxbc/test_resource_srv_image_cube_array_sample.asm b/reference-dxbc/test_resource_srv_image_cube_array_sample.asm
+index 5aa42b2f..bfe06202 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_array_sample.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_array_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 126
++; Bound: 125
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MinLod
+diff --git a/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.asm b/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.asm
+index 16b36f86..c1b3edb0 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 56
++; Bound: 55
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledCubeArray
+diff --git a/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.glsl b/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.glsl
+index 2ecd9f3d..6d799446 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.glsl
++++ b/reference-dxbc/test_resource_srv_image_cube_array_sample_depth.glsl
+@@ -1,5 +1,6 @@
+ GLSL:
+ #version 460
++#extension GL_EXT_texture_shadow_lod : require
+ 
+ layout(set = 0, binding = 0) uniform textureCubeArray _8;
+ layout(set = 0, binding = 0) uniform samplerShadow _11;
+@@ -18,7 +19,7 @@ void main()
+     vec4 _47 = vec4(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z, LAYER);
+     SV_TARGET = vec4(texture(samplerCubeArrayShadow(_8, _11), _47, DEPTH_REF)).x;
+     vec4 _51 = vec4(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z, LAYER);
+-    SV_TARGET_1 = vec4(textureGrad(samplerCubeArrayShadow(_8, _11), _51, DEPTH_REF, vec3(0.0), vec3(0.0))).x;
++    SV_TARGET_1 = vec4(textureLod(samplerCubeArrayShadow(_8, _11), _51, DEPTH_REF, 0.0)).x;
+ }
+ 
+ 
+diff --git a/reference-dxbc/test_resource_srv_image_cube_gather.asm b/reference-dxbc/test_resource_srv_image_cube_gather.asm
+index 0b7bdea6..f3043d9b 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_gather.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 91
++; Bound: 90
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_cube_gather_depth.asm b/reference-dxbc/test_resource_srv_image_cube_gather_depth.asm
+index 193312d1..b1b9722d 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 57
++; Bound: 56
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_cube_query.asm b/reference-dxbc/test_resource_srv_image_cube_query.asm
+index 4c09bec4..c9c67235 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_query.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_srv_image_cube_sample.asm b/reference-dxbc/test_resource_srv_image_cube_sample.asm
+index 2783d982..af0d384e 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_sample.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 125
++; Bound: 124
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability MinLod
+diff --git a/reference-dxbc/test_resource_srv_image_cube_sample_depth.asm b/reference-dxbc/test_resource_srv_image_cube_sample_depth.asm
+index d72751f1..d9fb694e 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_image_cube_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 55
++; Bound: 54
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_srv_image_cube_sample_depth.glsl b/reference-dxbc/test_resource_srv_image_cube_sample_depth.glsl
+index 47d2eda7..71b4189d 100644
+--- a/reference-dxbc/test_resource_srv_image_cube_sample_depth.glsl
++++ b/reference-dxbc/test_resource_srv_image_cube_sample_depth.glsl
+@@ -1,5 +1,6 @@
+ GLSL:
+ #version 460
++#extension GL_EXT_texture_shadow_lod : require
+ 
+ layout(set = 0, binding = 0) uniform textureCube _8;
+ layout(set = 0, binding = 0) uniform samplerShadow _11;
+@@ -16,7 +17,7 @@ layout(location = 1) out float SV_TARGET_1;
+ void main()
+ {
+     SV_TARGET = vec4(texture(samplerCubeShadow(_8, _11), vec4(vec3(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z), DEPTH_REF))).x;
+-    SV_TARGET_1 = vec4(textureGrad(samplerCubeShadow(_8, _11), vec4(vec3(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z), DEPTH_REF), vec3(0.0), vec3(0.0))).x;
++    SV_TARGET_1 = vec4(textureLod(samplerCubeShadow(_8, _11), vec4(vec3(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z), DEPTH_REF), 0.0)).x;
+ }
+ 
+ 
+diff --git a/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.asm b/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.asm
+index 26c8151d..09353ea4 100644
+--- a/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 136
++; Bound: 135
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.glsl b/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.glsl
+index abd3f6a8..6f7d2458 100644
+--- a/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_srv_image_gather_depth_sparse_feedback.glsl
+@@ -39,10 +39,10 @@ layout(location = 5) out float SV_TARGET_5;
+ void main()
+ {
+     vec2 _54 = vec2(TEXCOORD.x, TEXCOORD.y);
+-    uint _136;
+-    vec4 _137;
+-    _136 = sparseTextureGatherARB(sampler2DShadow(_8, _11), _54, DEPTH_REF, _137);
+-    SparseTexel _56 = SparseTexel(_136, _137);
++    uint _135;
++    vec4 _136;
++    _135 = sparseTextureGatherARB(sampler2DShadow(_8, _11), _54, DEPTH_REF, _136);
++    SparseTexel _56 = SparseTexel(_135, _136);
+     vec4 _58 = _56._m1;
+     _63 _64 = _63(_58.x, _58.y, _58.z, _58.w, _56._m0);
+     float _66 = _64._m0;
+@@ -55,10 +55,10 @@ void main()
+     SV_TARGET.w = _69;
+     SV_TARGET_1 = float(sparseTexelsResidentARB(int(_64._m4)));
+     vec2 _84 = vec2(TEXCOORD.x, TEXCOORD.y);
+-    uint _138;
+-    vec4 _139;
+-    _138 = sparseTextureGatherOffsetARB(sampler2DShadow(_8, _11), _84, DEPTH_REF, ivec2(-1, 0), _139);
+-    SparseTexel _87 = SparseTexel(_138, _139);
++    uint _137;
++    vec4 _138;
++    _137 = sparseTextureGatherOffsetARB(sampler2DShadow(_8, _11), _84, DEPTH_REF, ivec2(-1, 0), _138);
++    SparseTexel _87 = SparseTexel(_137, _138);
+     vec4 _90 = _87._m1;
+     _63 _95 = _63(_90.x, _90.y, _90.z, _90.w, _87._m0);
+     float _97 = _95._m0;
+@@ -71,10 +71,10 @@ void main()
+     SV_TARGET_2.w = _100;
+     SV_TARGET_3 = float(sparseTexelsResidentARB(int(_95._m4)));
+     vec2 _109 = vec2(TEXCOORD.x, TEXCOORD.y);
+-    uint _140;
+-    vec4 _141;
+-    _140 = sparseTextureGatherOffsetARB(sampler2DShadow(_8, _11), _109, DEPTH_REF, ivec2(int(uint(OFFSET.x)), int(uint(OFFSET.y))), _141);
+-    SparseTexel _112 = SparseTexel(_140, _141);
++    uint _139;
++    vec4 _140;
++    _139 = sparseTextureGatherOffsetARB(sampler2DShadow(_8, _11), _109, DEPTH_REF, ivec2(int(uint(OFFSET.x)), int(uint(OFFSET.y))), _140);
++    SparseTexel _112 = SparseTexel(_139, _140);
+     vec4 _115 = _112._m1;
+     _63 _120 = _63(_115.x, _115.y, _115.z, _115.w, _112._m0);
+     float _122 = _120._m0;
+diff --git a/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.asm b/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.asm
+index 138858fc..622e2619 100644
+--- a/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 134
++; Bound: 133
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.glsl b/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.glsl
+index b481bd80..8a224248 100644
+--- a/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_srv_image_gather_sparse_feedback.glsl
+@@ -38,10 +38,10 @@ layout(location = 5) out float SV_TARGET_5;
+ 
+ void main()
+ {
+-    uint _134;
+-    vec4 _135;
+-    _134 = sparseTextureGatherARB(sampler2D(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y), _135);
+-    SparseTexel _54 = SparseTexel(_134, _135);
++    uint _133;
++    vec4 _134;
++    _133 = sparseTextureGatherARB(sampler2D(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y), _134);
++    SparseTexel _54 = SparseTexel(_133, _134);
+     vec4 _56 = _54._m1;
+     _61 _62 = _61(_56.x, _56.y, _56.z, _56.w, _54._m0);
+     float _64 = _62._m0;
+@@ -53,10 +53,10 @@ void main()
+     SV_TARGET.z = _66;
+     SV_TARGET.w = _67;
+     SV_TARGET_1 = float(sparseTexelsResidentARB(int(_62._m4)));
+-    uint _136;
+-    vec4 _137;
+-    _136 = sparseTextureGatherOffsetARB(sampler2D(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y), ivec2(-1, 0), _137);
+-    SparseTexel _85 = SparseTexel(_136, _137);
++    uint _135;
++    vec4 _136;
++    _135 = sparseTextureGatherOffsetARB(sampler2D(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y), ivec2(-1, 0), _136);
++    SparseTexel _85 = SparseTexel(_135, _136);
+     vec4 _88 = _85._m1;
+     _61 _93 = _61(_88.x, _88.y, _88.z, _88.w, _85._m0);
+     float _95 = _93._m0;
+@@ -68,10 +68,10 @@ void main()
+     SV_TARGET_2.z = _97;
+     SV_TARGET_2.w = _98;
+     SV_TARGET_3 = float(sparseTexelsResidentARB(int(_93._m4)));
+-    uint _138;
+-    vec4 _139;
+-    _138 = sparseTextureGatherOffsetARB(sampler2D(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y), ivec2(int(uint(OFFSET.x)), int(uint(OFFSET.y))), _139);
+-    SparseTexel _110 = SparseTexel(_138, _139);
++    uint _137;
++    vec4 _138;
++    _137 = sparseTextureGatherOffsetARB(sampler2D(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y), ivec2(int(uint(OFFSET.x)), int(uint(OFFSET.y))), _138);
++    SparseTexel _110 = SparseTexel(_137, _138);
+     vec4 _113 = _110._m1;
+     _61 _118 = _61(_113.x, _113.y, _113.z, _113.w, _110._m0);
+     float _120 = _118._m0;
+diff --git a/reference-dxbc/test_resource_srv_image_load_sparse_feedback.asm b/reference-dxbc/test_resource_srv_image_load_sparse_feedback.asm
+index 34b57cb8..123f878d 100644
+--- a/reference-dxbc/test_resource_srv_image_load_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_srv_image_load_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 89
++; Bound: 88
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SparseResidency
+diff --git a/reference-dxbc/test_resource_srv_image_load_sparse_feedback.glsl b/reference-dxbc/test_resource_srv_image_load_sparse_feedback.glsl
+index b4a35c51..309f6f0e 100644
+--- a/reference-dxbc/test_resource_srv_image_load_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_srv_image_load_sparse_feedback.glsl
+@@ -34,10 +34,10 @@ layout(location = 3) out float SV_TARGET_3;
+ 
+ void main()
+ {
+-    uint _89;
+-    vec4 _90;
+-    _89 = sparseTexelFetchARB(_8, ivec2(uvec2(TEXCOORD.x, TEXCOORD.y)), int(1u), _90);
+-    SparseTexel _31 = SparseTexel(_89, _90);
++    uint _88;
++    vec4 _89;
++    _88 = sparseTexelFetchARB(_8, ivec2(uvec2(TEXCOORD.x, TEXCOORD.y)), int(1u), _89);
++    SparseTexel _31 = SparseTexel(_88, _89);
+     vec4 _34 = _31._m1;
+     _39 _40 = _39(_34.x, _34.y, _34.z, _34.w, _31._m0);
+     float _42 = _40._m0;
+@@ -49,10 +49,10 @@ void main()
+     SV_TARGET.z = _44;
+     SV_TARGET.w = _45;
+     SV_TARGET_1 = float(sparseTexelsResidentARB(int(_40._m4)));
+-    uint _91;
+-    vec4 _92;
+-    _91 = sparseTexelFetchOffsetARB(_8, ivec2(uvec2(TEXCOORD.x, TEXCOORD.y)), int(1u), ivec2(-1, 0), _92);
+-    SparseTexel _63 = SparseTexel(_91, _92);
++    uint _90;
++    vec4 _91;
++    _90 = sparseTexelFetchOffsetARB(_8, ivec2(uvec2(TEXCOORD.x, TEXCOORD.y)), int(1u), ivec2(-1, 0), _91);
++    SparseTexel _63 = SparseTexel(_90, _91);
+     vec4 _68 = _63._m1;
+     _39 _73 = _39(_68.x, _68.y, _68.z, _68.w, _63._m0);
+     float _75 = _73._m0;
+diff --git a/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.asm b/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.asm
+index c26da0fc..0f4e844b 100644
+--- a/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 81
++; Bound: 80
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SparseResidency
+diff --git a/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.glsl b/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.glsl
+index a3d0c608..0178d1a7 100644
+--- a/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_srv_image_sample_depth_sparse_feedback.glsl
+@@ -39,18 +39,18 @@ layout(location = 3) out float SV_TARGET_3;
+ 
+ void main()
+ {
+-    uint _81;
+-    vec4 _82;
+-    _81 = sparseTextureARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), _82);
+-    SparseTexel _47 = SparseTexel(_81, _82);
++    uint _80;
++    vec4 _81;
++    _80 = sparseTextureARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), _81);
++    SparseTexel _47 = SparseTexel(_80, _81);
+     vec4 _50 = _47._m1;
+     _55 _56 = _55(_50.x, _50.y, _50.z, _50.w, _47._m0);
+     SV_TARGET = _56._m0;
+     SV_TARGET_1 = float(sparseTexelsResidentARB(int(_56._m4)));
+-    uint _83;
+-    vec4 _84;
+-    _83 = sparseTextureLodARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), 0.0, _84);
+-    SparseTexel _65 = SparseTexel(_83, _84);
++    uint _82;
++    vec4 _83;
++    _82 = sparseTextureLodARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), 0.0, _83);
++    SparseTexel _65 = SparseTexel(_82, _83);
+     vec4 _68 = _65._m1;
+     _55 _73 = _55(_68.x, _68.y, _68.z, _68.w, _65._m0);
+     SV_TARGET_2 = _73._m0;
+diff --git a/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.asm b/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.asm
+index 667a43e3..027f21c7 100644
+--- a/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 167
++; Bound: 166
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SparseResidency
+diff --git a/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.glsl b/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.glsl
+index 9f2f74de..93d0c18a 100644
+--- a/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_srv_image_sample_sparse_feedback.glsl
+@@ -44,10 +44,10 @@ layout(location = 7) out float SV_TARGET_7;
+ 
+ void main()
+ {
+-    uint _167;
+-    vec4 _168;
+-    _167 = sparseTextureARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), _168);
+-    SparseTexel _54 = SparseTexel(_167, _168);
++    uint _166;
++    vec4 _167;
++    _166 = sparseTextureARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), _167);
++    SparseTexel _54 = SparseTexel(_166, _167);
+     vec4 _57 = _54._m1;
+     _62 _63 = _62(_57.x, _57.y, _57.z, _57.w, _54._m0);
+     float _65 = _63._m0;
+@@ -59,10 +59,10 @@ void main()
+     SV_TARGET.z = _67;
+     SV_TARGET.w = _68;
+     SV_TARGET_1 = float(sparseTexelsResidentARB(int(_63._m4)));
+-    uint _169;
+-    vec4 _170;
+-    _169 = sparseTextureLodARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), textureQueryLod(sampler2DArray(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y)).x, _170);
+-    SparseTexel _82 = SparseTexel(_169, _170);
++    uint _168;
++    vec4 _169;
++    _168 = sparseTextureLodARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), textureQueryLod(sampler2DArray(_8, _11), vec2(TEXCOORD.x, TEXCOORD.y)).x, _169);
++    SparseTexel _82 = SparseTexel(_168, _169);
+     vec4 _85 = _82._m1;
+     _62 _90 = _62(_85.x, _85.y, _85.z, _85.w, _82._m0);
+     float _92 = _90._m0;
+@@ -74,10 +74,10 @@ void main()
+     SV_TARGET_2.z = _94;
+     SV_TARGET_2.w = _95;
+     SV_TARGET_3 = float(sparseTexelsResidentARB(int(_90._m4)));
+-    uint _171;
+-    vec4 _172;
+-    _171 = sparseTextureOffsetClampARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), ivec2(-1, 0), LOD_CLAMP, _172, LOD_BIAS);
+-    SparseTexel _107 = SparseTexel(_171, _172);
++    uint _170;
++    vec4 _171;
++    _170 = sparseTextureOffsetClampARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), ivec2(-1, 0), LOD_CLAMP, _171, LOD_BIAS);
++    SparseTexel _107 = SparseTexel(_170, _171);
+     vec4 _112 = _107._m1;
+     _62 _117 = _62(_112.x, _112.y, _112.z, _112.w, _107._m0);
+     float _119 = _117._m0;
+@@ -89,10 +89,10 @@ void main()
+     SV_TARGET_4.z = _121;
+     SV_TARGET_4.w = _122;
+     SV_TARGET_5 = float(sparseTexelsResidentARB(int(_117._m4)));
+-    uint _173;
+-    vec4 _174;
+-    _173 = sparseTextureGradARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), vec2(dFdx(TEXCOORD_2.x), dFdx(TEXCOORD_2.y)), vec2(dFdy(TEXCOORD_2.x), dFdy(TEXCOORD_2.y)), _174);
+-    SparseTexel _141 = SparseTexel(_173, _174);
++    uint _172;
++    vec4 _173;
++    _172 = sparseTextureGradARB(sampler2DArray(_8, _11), vec3(TEXCOORD.x, TEXCOORD.y, LAYER), vec2(dFdx(TEXCOORD_2.x), dFdx(TEXCOORD_2.y)), vec2(dFdy(TEXCOORD_2.x), dFdy(TEXCOORD_2.y)), _173);
++    SparseTexel _141 = SparseTexel(_172, _173);
+     vec4 _146 = _141._m1;
+     _62 _151 = _62(_146.x, _146.y, _146.z, _146.w, _141._m0);
+     float _153 = _151._m0;
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_1d_array_load.asm b/reference-dxbc/test_resource_srv_indexed_image_1d_array_load.asm
+index cefcc494..1b1c7d22 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_1d_array_load.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_1d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 65
++; Bound: 64
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_1d_array_query.asm b/reference-dxbc/test_resource_srv_indexed_image_1d_array_query.asm
+index d4d5644a..86cfde27 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_1d_array_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_1d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 37
++; Bound: 36
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_1d_array_sample.asm b/reference-dxbc/test_resource_srv_indexed_image_1d_array_sample.asm
+index 7fa5e9f6..b27bef33 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_1d_array_sample.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_1d_array_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 160
++; Bound: 159
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_1d_load.asm b/reference-dxbc/test_resource_srv_indexed_image_1d_load.asm
+index 7309bdf8..150cf8d0 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_1d_load.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_1d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 62
++; Bound: 61
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_1d_query.asm b/reference-dxbc/test_resource_srv_indexed_image_1d_query.asm
+index 905c1f73..3380cd8e 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_1d_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_1d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 35
++; Bound: 34
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_1d_sample.asm b/reference-dxbc/test_resource_srv_indexed_image_1d_sample.asm
+index 28cf8f27..66d9e500 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_1d_sample.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_1d_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 151
++; Bound: 150
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather.asm
+index 19ab66dc..ceccfad8 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 145
++; Bound: 144
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather_depth.asm
+index 0b309ba9..0058fb04 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_array_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 111
++; Bound: 110
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_array_load.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_array_load.asm
+index 90db8ebb..562e946f 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_array_load.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 71
++; Bound: 70
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_array_query.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_array_query.asm
+index 16c19117..3d16c11f 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_array_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 44
++; Bound: 43
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample.asm
+index 6f6a7351..a94acbff 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 179
++; Bound: 178
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.asm
+index cbabecfb..34d2eca0 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 80
++; Bound: 79
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.glsl b/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.glsl
+index 435024ac..1adeb72e 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.glsl
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_array_sample_depth.glsl
+@@ -2,6 +2,7 @@ GLSL:
+ #version 460
+ #extension GL_EXT_nonuniform_qualifier : require
+ #extension GL_EXT_scalar_block_layout : require
++#extension GL_EXT_texture_shadow_lod : require
+ 
+ layout(set = 0, binding = 0, scalar) uniform _13_15
+ {
+@@ -26,7 +27,7 @@ void main()
+     uint _39 = floatBitsToUint(_15._m0[0u]);
+     SV_TARGET = vec4(texture(nonuniformEXT(sampler2DArrayShadow(_9[_39], _19[_39])), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF))).x;
+     SV_TARGET_1 = vec4(textureOffset(nonuniformEXT(sampler2DArrayShadow(_9[_39], _19[_39])), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF), ivec2(-1, 0))).x;
+-    SV_TARGET_2 = vec4(textureGrad(nonuniformEXT(sampler2DArrayShadow(_9[_39], _19[_39])), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF), vec2(0.0), vec2(0.0))).x;
++    SV_TARGET_2 = vec4(textureLod(nonuniformEXT(sampler2DArrayShadow(_9[_39], _19[_39])), vec4(vec3(TEXCOORD.x, TEXCOORD.y, LAYER), DEPTH_REF), 0.0)).x;
+ }
+ 
+ 
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_gather.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_gather.asm
+index dfaf7a07..20c9a116 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_gather.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 144
++; Bound: 143
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_gather_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_gather_depth.asm
+index fc06372f..6c17c028 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 110
++; Bound: 109
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageGatherExtended
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_load.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_load.asm
+index 8c430d70..34ffb12c 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_load.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 71
++; Bound: 70
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_load.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_load.asm
+index ace9a4bc..8caad683 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_load.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 73
++; Bound: 72
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_query.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_query.asm
+index 2e1b9340..5c292a06 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 44
++; Bound: 43
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_load.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_load.asm
+index bfefacbd..2e43ac05 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_load.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 73
++; Bound: 72
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_query.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_query.asm
+index 27ecb593..bd7cba53 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_ms_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_ms_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_query.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_query.asm
+index 387550c2..81cf8077 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_sample.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_sample.asm
+index ef94de5e..95e1a650 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_sample.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 178
++; Bound: 177
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_2d_sample_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_2d_sample_depth.asm
+index d9a1c367..779b545e 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_2d_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_2d_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 79
++; Bound: 78
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_3d_load.asm b/reference-dxbc/test_resource_srv_indexed_image_3d_load.asm
+index 4a191365..9b2ebb1d 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_3d_load.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_3d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 73
++; Bound: 72
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_3d_query.asm b/reference-dxbc/test_resource_srv_indexed_image_3d_query.asm
+index fe5ad5d3..7800adab 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_3d_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_3d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 45
++; Bound: 44
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_3d_sample.asm b/reference-dxbc/test_resource_srv_indexed_image_3d_sample.asm
+index 20999bb4..70c8cae4 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_3d_sample.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_3d_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 184
++; Bound: 183
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather.asm
+index 84e8a323..3105f2d5 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 107
++; Bound: 106
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather_depth.asm
+index b1676140..70cedce0 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_array_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 73
++; Bound: 72
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_array_query.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_array_query.asm
+index 39f54107..76c2d2f2 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_array_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 44
++; Bound: 43
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample.asm
+index 0c520cd4..61d505f9 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 141
++; Bound: 140
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.asm
+index e4539a22..e4de6ef3 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 71
++; Bound: 70
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.glsl b/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.glsl
+index 289ef40b..ee2dac7e 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.glsl
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_array_sample_depth.glsl
+@@ -2,6 +2,7 @@ GLSL:
+ #version 460
+ #extension GL_EXT_nonuniform_qualifier : require
+ #extension GL_EXT_scalar_block_layout : require
++#extension GL_EXT_texture_shadow_lod : require
+ 
+ layout(set = 0, binding = 0, scalar) uniform _13_15
+ {
+@@ -26,7 +27,7 @@ void main()
+     vec4 _62 = vec4(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z, LAYER);
+     SV_TARGET = vec4(texture(nonuniformEXT(samplerCubeArrayShadow(_9[_36], _19[_36])), _62, DEPTH_REF)).x;
+     vec4 _66 = vec4(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z, LAYER);
+-    SV_TARGET_1 = vec4(textureGrad(nonuniformEXT(samplerCubeArrayShadow(_9[_36], _19[_36])), _66, DEPTH_REF, vec3(0.0), vec3(0.0))).x;
++    SV_TARGET_1 = vec4(textureLod(nonuniformEXT(samplerCubeArrayShadow(_9[_36], _19[_36])), _66, DEPTH_REF, 0.0)).x;
+ }
+ 
+ 
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_gather.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_gather.asm
+index 8fe6359b..ef15f52e 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_gather.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_gather.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 106
++; Bound: 105
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_gather_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_gather_depth.asm
+index a8d5b0d6..9025abaa 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_gather_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_gather_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 72
++; Bound: 71
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_query.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_query.asm
+index 929c98d0..06e943c5 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_query.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_sample.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_sample.asm
+index 7c69fac0..6f28230a 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_sample.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_sample.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 140
++; Bound: 139
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.asm b/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.asm
+index ed67e436..12769e5d 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.asm
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 70
++; Bound: 69
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.glsl b/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.glsl
+index 3a153876..aec00f39 100644
+--- a/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.glsl
++++ b/reference-dxbc/test_resource_srv_indexed_image_cube_sample_depth.glsl
+@@ -2,6 +2,7 @@ GLSL:
+ #version 460
+ #extension GL_EXT_nonuniform_qualifier : require
+ #extension GL_EXT_scalar_block_layout : require
++#extension GL_EXT_texture_shadow_lod : require
+ 
+ layout(set = 0, binding = 0, scalar) uniform _13_15
+ {
+@@ -24,7 +25,7 @@ void main()
+ {
+     uint _36 = floatBitsToUint(_15._m0[0u]);
+     SV_TARGET = vec4(texture(nonuniformEXT(samplerCubeShadow(_9[_36], _19[_36])), vec4(vec3(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z), DEPTH_REF))).x;
+-    SV_TARGET_1 = vec4(textureGrad(nonuniformEXT(samplerCubeShadow(_9[_36], _19[_36])), vec4(vec3(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z), DEPTH_REF), vec3(0.0), vec3(0.0))).x;
++    SV_TARGET_1 = vec4(textureLod(nonuniformEXT(samplerCubeShadow(_9[_36], _19[_36])), vec4(vec3(TEXCOORD.x, TEXCOORD.y, TEXCOORD.z), DEPTH_REF), 0.0)).x;
+ }
+ 
+ 
+diff --git a/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.asm b/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.asm
+index b863d5d8..16b47c5d 100644
+--- a/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 50
++; Bound: 49
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SparseResidency
+diff --git a/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.glsl b/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.glsl
+index ddb7765b..3ed9fb4a 100644
+--- a/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_uav_buffer_load_sparse_feedback.glsl
+@@ -30,10 +30,10 @@ layout(location = 1) out float SV_TARGET_1;
+ 
+ void main()
+ {
+-    uint _50;
+-    vec4 _51;
+-    _50 = sparseImageLoadARB(_8, int(12345u), _51);
+-    SparseTexel _18 = SparseTexel(_50, _51);
++    uint _49;
++    vec4 _50;
++    _49 = sparseImageLoadARB(_8, int(12345u), _50);
++    SparseTexel _18 = SparseTexel(_49, _50);
+     vec4 _20 = _18._m1;
+     _25 _26 = _25(_20.x, _20.y, _20.z, _20.w, _18._m0);
+     float _28 = _26._m0;
+diff --git a/reference-dxbc/test_resource_uav_counter.asm b/reference-dxbc/test_resource_uav_counter.asm
+index abee870e..aa046ab5 100644
+--- a/reference-dxbc/test_resource_uav_counter.asm
++++ b/reference-dxbc/test_resource_uav_counter.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 21
++; Bound: 20
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resource_uav_counter_indexed.asm b/reference-dxbc/test_resource_uav_counter_indexed.asm
+index 11102d5f..ccf6d2af 100644
+--- a/reference-dxbc/test_resource_uav_counter_indexed.asm
++++ b/reference-dxbc/test_resource_uav_counter_indexed.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 33
++; Bound: 32
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_image_1d_array_atomic.asm b/reference-dxbc/test_resource_uav_image_1d_array_atomic.asm
+index bc84b4db..39866f9b 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_array_atomic.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_array_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_1d_array_load.asm b/reference-dxbc/test_resource_uav_image_1d_array_load.asm
+index 70fed6db..b5c6998b 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_array_load.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 39
++; Bound: 38
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_1d_array_query.asm b/reference-dxbc/test_resource_uav_image_1d_array_query.asm
+index 7d4d1739..7109026b 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_array_query.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 22
++; Bound: 21
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_1d_array_store.asm b/reference-dxbc/test_resource_uav_image_1d_array_store.asm
+index 7c8290e7..b60ee5aa 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_array_store.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_array_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 39
++; Bound: 38
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_1d_atomic.asm b/reference-dxbc/test_resource_uav_image_1d_atomic.asm
+index 73d69ae2..f7989438 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_atomic.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 27
++; Bound: 26
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_1d_load.asm b/reference-dxbc/test_resource_uav_image_1d_load.asm
+index 70016e81..4c3397a1 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_load.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 37
++; Bound: 36
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_1d_query.asm b/reference-dxbc/test_resource_uav_image_1d_query.asm
+index c01eea72..2f75a15f 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_query.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 20
++; Bound: 19
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_1d_store.asm b/reference-dxbc/test_resource_uav_image_1d_store.asm
+index c5dd5c63..23b2a2b2 100644
+--- a/reference-dxbc/test_resource_uav_image_1d_store.asm
++++ b/reference-dxbc/test_resource_uav_image_1d_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 37
++; Bound: 36
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability Image1D
+diff --git a/reference-dxbc/test_resource_uav_image_2d_array_atomic.asm b/reference-dxbc/test_resource_uav_image_2d_array_atomic.asm
+index 446f41fa..93f2541b 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_array_atomic.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_array_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 34
++; Bound: 33
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_uav_image_2d_array_load.asm b/reference-dxbc/test_resource_uav_image_2d_array_load.asm
+index 8007f462..dedd4b62 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_array_load.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_uav_image_2d_array_query.asm b/reference-dxbc/test_resource_uav_image_2d_array_query.asm
+index 257b66c8..f995fcca 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_array_query.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 30
++; Bound: 29
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_uav_image_2d_array_store.asm b/reference-dxbc/test_resource_uav_image_2d_array_store.asm
+index fe871955..c6177e53 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_array_store.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_array_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageWriteWithoutFormat
+diff --git a/reference-dxbc/test_resource_uav_image_2d_atomic.asm b/reference-dxbc/test_resource_uav_image_2d_atomic.asm
+index 978470db..561db61e 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_atomic.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 33
++; Bound: 32
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_uav_image_2d_load.asm b/reference-dxbc/test_resource_uav_image_2d_load.asm
+index 2d7431a3..fc924b15 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_load.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_uav_image_2d_load_precise.asm b/reference-dxbc/test_resource_uav_image_2d_load_precise.asm
+index 2d7431a3..fc924b15 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_load_precise.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_load_precise.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_uav_image_2d_query.asm b/reference-dxbc/test_resource_uav_image_2d_query.asm
+index 1ebf2608..4a1bb652 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_query.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 28
++; Bound: 27
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_uav_image_2d_store.asm b/reference-dxbc/test_resource_uav_image_2d_store.asm
+index 7daf741b..c3e15835 100644
+--- a/reference-dxbc/test_resource_uav_image_2d_store.asm
++++ b/reference-dxbc/test_resource_uav_image_2d_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageWriteWithoutFormat
+diff --git a/reference-dxbc/test_resource_uav_image_3d_atomic.asm b/reference-dxbc/test_resource_uav_image_3d_atomic.asm
+index 25fd82a8..30726edd 100644
+--- a/reference-dxbc/test_resource_uav_image_3d_atomic.asm
++++ b/reference-dxbc/test_resource_uav_image_3d_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 35
++; Bound: 34
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_uav_image_3d_load.asm b/reference-dxbc/test_resource_uav_image_3d_load.asm
+index a664e082..8846b81b 100644
+--- a/reference-dxbc/test_resource_uav_image_3d_load.asm
++++ b/reference-dxbc/test_resource_uav_image_3d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 43
++; Bound: 42
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resource_uav_image_3d_query.asm b/reference-dxbc/test_resource_uav_image_3d_query.asm
+index 43f3302b..bf86b684 100644
+--- a/reference-dxbc/test_resource_uav_image_3d_query.asm
++++ b/reference-dxbc/test_resource_uav_image_3d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 31
++; Bound: 30
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resource_uav_image_3d_store.asm b/reference-dxbc/test_resource_uav_image_3d_store.asm
+index b54a5d1f..49d163d2 100644
+--- a/reference-dxbc/test_resource_uav_image_3d_store.asm
++++ b/reference-dxbc/test_resource_uav_image_3d_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 43
++; Bound: 42
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageWriteWithoutFormat
+diff --git a/reference-dxbc/test_resource_uav_image_load_sparse_feedback.asm b/reference-dxbc/test_resource_uav_image_load_sparse_feedback.asm
+index 8a5afb05..417e29f1 100644
+--- a/reference-dxbc/test_resource_uav_image_load_sparse_feedback.asm
++++ b/reference-dxbc/test_resource_uav_image_load_sparse_feedback.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 60
++; Bound: 59
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SparseResidency
+diff --git a/reference-dxbc/test_resource_uav_image_load_sparse_feedback.glsl b/reference-dxbc/test_resource_uav_image_load_sparse_feedback.glsl
+index 861c6b79..09234a19 100644
+--- a/reference-dxbc/test_resource_uav_image_load_sparse_feedback.glsl
++++ b/reference-dxbc/test_resource_uav_image_load_sparse_feedback.glsl
+@@ -31,10 +31,10 @@ layout(location = 1) out float SV_TARGET_1;
+ 
+ void main()
+ {
+-    uint _60;
+-    vec4 _61;
+-    _60 = sparseImageLoadARB(_8, ivec2(uvec2(TEXCOORD.x, TEXCOORD.y)), _61);
+-    SparseTexel _29 = SparseTexel(_60, _61);
++    uint _59;
++    vec4 _60;
++    _59 = sparseImageLoadARB(_8, ivec2(uvec2(TEXCOORD.x, TEXCOORD.y)), _60);
++    SparseTexel _29 = SparseTexel(_59, _60);
+     vec4 _32 = _29._m1;
+     _37 _38 = _37(_32.x, _32.y, _32.z, _32.w, _29._m0);
+     float _40 = _38._m0;
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_array_atomic.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_array_atomic.asm
+index 0ae053e7..219cc894 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_array_atomic.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_array_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 43
++; Bound: 42
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_array_load.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_array_load.asm
+index 6c3ce9de..1acfa3b0 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_array_load.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 51
++; Bound: 50
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_array_query.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_array_query.asm
+index e2a97143..2e770846 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_array_query.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 35
++; Bound: 34
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_array_store.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_array_store.asm
+index 9910a65d..50edb6c5 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_array_store.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_array_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 51
++; Bound: 50
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_atomic.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_atomic.asm
+index 094ac0a7..44ef8f7f 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_atomic.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 40
++; Bound: 39
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_load.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_load.asm
+index 8c4c6b1b..5efd8bbf 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_load.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 49
++; Bound: 48
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_query.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_query.asm
+index b636e7dc..83a7f042 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_query.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 33
++; Bound: 32
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_1d_store.asm b/reference-dxbc/test_resource_uav_indexed_image_1d_store.asm
+index 03d2ad9f..9782eb7f 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_1d_store.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_1d_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 49
++; Bound: 48
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_array_atomic.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_array_atomic.asm
+index 6e4fc06a..4c24853b 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_array_atomic.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_array_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 47
++; Bound: 46
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_array_load.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_array_load.asm
+index 1f34f81e..26cc1c62 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_array_load.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_array_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 54
++; Bound: 53
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_array_query.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_array_query.asm
+index 4e787641..50d20334 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_array_query.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_array_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 42
++; Bound: 41
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_array_store.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_array_store.asm
+index 7a36107b..86aa22cf 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_array_store.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_array_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 54
++; Bound: 53
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_atomic.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_atomic.asm
+index f73afc9b..3d7d8e99 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_atomic.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 46
++; Bound: 45
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_load.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_load.asm
+index c5aaf508..e4a7c814 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_load.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 54
++; Bound: 53
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_query.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_query.asm
+index 787ce857..334d3264 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_query.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 40
++; Bound: 39
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_2d_store.asm b/reference-dxbc/test_resource_uav_indexed_image_2d_store.asm
+index 31f2a298..ea703478 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_2d_store.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_2d_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 54
++; Bound: 53
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_3d_atomic.asm b/reference-dxbc/test_resource_uav_indexed_image_3d_atomic.asm
+index 6ea921b9..2a4954ba 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_3d_atomic.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_3d_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 48
++; Bound: 47
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_3d_load.asm b/reference-dxbc/test_resource_uav_indexed_image_3d_load.asm
+index cd713e03..8b0e32cd 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_3d_load.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_3d_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 55
++; Bound: 54
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_3d_query.asm b/reference-dxbc/test_resource_uav_indexed_image_3d_query.asm
+index 11f925d1..6e4e9b3c 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_3d_query.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_3d_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 43
++; Bound: 42
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resource_uav_indexed_image_3d_store.asm b/reference-dxbc/test_resource_uav_indexed_image_3d_store.asm
+index 17b3aaf6..ae2bf0f4 100644
+--- a/reference-dxbc/test_resource_uav_indexed_image_3d_store.asm
++++ b/reference-dxbc/test_resource_uav_indexed_image_3d_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 55
++; Bound: 54
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageImageArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_cbv.asm b/reference-dxbc/test_resources_cbv.asm
+index acb23419..21fd7f42 100644
+--- a/reference-dxbc/test_resources_cbv.asm
++++ b/reference-dxbc/test_resources_cbv.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 33
++; Bound: 32
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_cbv_dynamic.asm b/reference-dxbc/test_resources_cbv_dynamic.asm
+index c4493fb1..219551df 100644
+--- a/reference-dxbc/test_resources_cbv_dynamic.asm
++++ b/reference-dxbc/test_resources_cbv_dynamic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 36
++; Bound: 35
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_cbv_indexed.asm b/reference-dxbc/test_resources_cbv_indexed.asm
+index e9bc0bc7..8f9cc17b 100644
+--- a/reference-dxbc/test_resources_cbv_indexed.asm
++++ b/reference-dxbc/test_resources_cbv_indexed.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 46
++; Bound: 45
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability UniformBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_cbv_indexed_nonuniform.asm b/reference-dxbc/test_resources_cbv_indexed_nonuniform.asm
+index a51ec07d..39043bcf 100644
+--- a/reference-dxbc/test_resources_cbv_indexed_nonuniform.asm
++++ b/reference-dxbc/test_resources_cbv_indexed_nonuniform.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 39
++; Bound: 38
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability UniformBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_srv_buffer_raw_load.asm b/reference-dxbc/test_resources_srv_buffer_raw_load.asm
+index ba4f7556..de52e2ec 100644
+--- a/reference-dxbc/test_resources_srv_buffer_raw_load.asm
++++ b/reference-dxbc/test_resources_srv_buffer_raw_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 66
++; Bound: 65
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_srv_buffer_raw_query.asm b/reference-dxbc/test_resources_srv_buffer_raw_query.asm
+index dd5ea47b..7b00a7fa 100644
+--- a/reference-dxbc/test_resources_srv_buffer_raw_query.asm
++++ b/reference-dxbc/test_resources_srv_buffer_raw_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 15
++; Bound: 14
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resources_srv_buffer_structured_load.asm b/reference-dxbc/test_resources_srv_buffer_structured_load.asm
+index 07ca7226..1109b766 100644
+--- a/reference-dxbc/test_resources_srv_buffer_structured_load.asm
++++ b/reference-dxbc/test_resources_srv_buffer_structured_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 91
++; Bound: 90
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_srv_buffer_structured_query.asm b/reference-dxbc/test_resources_srv_buffer_structured_query.asm
+index 82022c97..e7473ca4 100644
+--- a/reference-dxbc/test_resources_srv_buffer_structured_query.asm
++++ b/reference-dxbc/test_resources_srv_buffer_structured_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 17
++; Bound: 16
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resources_srv_buffer_typed_load.asm b/reference-dxbc/test_resources_srv_buffer_typed_load.asm
+index becc3b8a..62428333 100644
+--- a/reference-dxbc/test_resources_srv_buffer_typed_load.asm
++++ b/reference-dxbc/test_resources_srv_buffer_typed_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 49
++; Bound: 48
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledBuffer
+diff --git a/reference-dxbc/test_resources_srv_buffer_typed_query.asm b/reference-dxbc/test_resources_srv_buffer_typed_query.asm
+index fc719e3e..344d8fa0 100644
+--- a/reference-dxbc/test_resources_srv_buffer_typed_query.asm
++++ b/reference-dxbc/test_resources_srv_buffer_typed_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 16
++; Bound: 15
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledBuffer
+diff --git a/reference-dxbc/test_resources_srv_indexed_buffer_raw_load.asm b/reference-dxbc/test_resources_srv_indexed_buffer_raw_load.asm
+index f0906ede..d54d979a 100644
+--- a/reference-dxbc/test_resources_srv_indexed_buffer_raw_load.asm
++++ b/reference-dxbc/test_resources_srv_indexed_buffer_raw_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 74
++; Bound: 73
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_srv_indexed_buffer_raw_query.asm b/reference-dxbc/test_resources_srv_indexed_buffer_raw_query.asm
+index b9cdbcdb..7066aac9 100644
+--- a/reference-dxbc/test_resources_srv_indexed_buffer_raw_query.asm
++++ b/reference-dxbc/test_resources_srv_indexed_buffer_raw_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 21
++; Bound: 20
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_srv_indexed_buffer_structured_load.asm b/reference-dxbc/test_resources_srv_indexed_buffer_structured_load.asm
+index d93be9e2..81a2f555 100644
+--- a/reference-dxbc/test_resources_srv_indexed_buffer_structured_load.asm
++++ b/reference-dxbc/test_resources_srv_indexed_buffer_structured_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 96
++; Bound: 95
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_srv_indexed_buffer_structured_query.asm b/reference-dxbc/test_resources_srv_indexed_buffer_structured_query.asm
+index 97c7c30f..e82be5ac 100644
+--- a/reference-dxbc/test_resources_srv_indexed_buffer_structured_query.asm
++++ b/reference-dxbc/test_resources_srv_indexed_buffer_structured_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 23
++; Bound: 22
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_srv_indexed_buffer_typed_load.asm b/reference-dxbc/test_resources_srv_indexed_buffer_typed_load.asm
+index 16657202..46a464a8 100644
+--- a/reference-dxbc/test_resources_srv_indexed_buffer_typed_load.asm
++++ b/reference-dxbc/test_resources_srv_indexed_buffer_typed_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 54
++; Bound: 53
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledBuffer
+diff --git a/reference-dxbc/test_resources_srv_indexed_buffer_typed_query.asm b/reference-dxbc/test_resources_srv_indexed_buffer_typed_query.asm
+index de1d57e8..ccc9fb97 100644
+--- a/reference-dxbc/test_resources_srv_indexed_buffer_typed_query.asm
++++ b/reference-dxbc/test_resources_srv_indexed_buffer_typed_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 22
++; Bound: 21
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SampledBuffer
+diff --git a/reference-dxbc/test_resources_uav_buffer_raw_atomic.asm b/reference-dxbc/test_resources_uav_buffer_raw_atomic.asm
+index b8d887ab..033df362 100644
+--- a/reference-dxbc/test_resources_uav_buffer_raw_atomic.asm
++++ b/reference-dxbc/test_resources_uav_buffer_raw_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 132
++; Bound: 131
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_raw_load.asm b/reference-dxbc/test_resources_uav_buffer_raw_load.asm
+index 4b906680..ce242a1f 100644
+--- a/reference-dxbc/test_resources_uav_buffer_raw_load.asm
++++ b/reference-dxbc/test_resources_uav_buffer_raw_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 66
++; Bound: 65
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_raw_load_precise.asm b/reference-dxbc/test_resources_uav_buffer_raw_load_precise.asm
+index 4b906680..ce242a1f 100644
+--- a/reference-dxbc/test_resources_uav_buffer_raw_load_precise.asm
++++ b/reference-dxbc/test_resources_uav_buffer_raw_load_precise.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 66
++; Bound: 65
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_raw_query.asm b/reference-dxbc/test_resources_uav_buffer_raw_query.asm
+index 2d2066b1..54f0ea79 100644
+--- a/reference-dxbc/test_resources_uav_buffer_raw_query.asm
++++ b/reference-dxbc/test_resources_uav_buffer_raw_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 15
++; Bound: 14
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resources_uav_buffer_raw_store.asm b/reference-dxbc/test_resources_uav_buffer_raw_store.asm
+index 24dc5eaa..2d6eb42b 100644
+--- a/reference-dxbc/test_resources_uav_buffer_raw_store.asm
++++ b/reference-dxbc/test_resources_uav_buffer_raw_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 47
++; Bound: 46
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_structured_atomic.asm b/reference-dxbc/test_resources_uav_buffer_structured_atomic.asm
+index c58d1b8d..41ab4c95 100644
+--- a/reference-dxbc/test_resources_uav_buffer_structured_atomic.asm
++++ b/reference-dxbc/test_resources_uav_buffer_structured_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 115
++; Bound: 114
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_structured_load.asm b/reference-dxbc/test_resources_uav_buffer_structured_load.asm
+index d19c5dc1..75e7d056 100644
+--- a/reference-dxbc/test_resources_uav_buffer_structured_load.asm
++++ b/reference-dxbc/test_resources_uav_buffer_structured_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 91
++; Bound: 90
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_structured_load_precise.asm b/reference-dxbc/test_resources_uav_buffer_structured_load_precise.asm
+index d19c5dc1..75e7d056 100644
+--- a/reference-dxbc/test_resources_uav_buffer_structured_load_precise.asm
++++ b/reference-dxbc/test_resources_uav_buffer_structured_load_precise.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 91
++; Bound: 90
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_structured_query.asm b/reference-dxbc/test_resources_uav_buffer_structured_query.asm
+index 58727bd8..f2aa439c 100644
+--- a/reference-dxbc/test_resources_uav_buffer_structured_query.asm
++++ b/reference-dxbc/test_resources_uav_buffer_structured_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 17
++; Bound: 16
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageQuery
+diff --git a/reference-dxbc/test_resources_uav_buffer_structured_store.asm b/reference-dxbc/test_resources_uav_buffer_structured_store.asm
+index 1ecc916a..22798f8d 100644
+--- a/reference-dxbc/test_resources_uav_buffer_structured_store.asm
++++ b/reference-dxbc/test_resources_uav_buffer_structured_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 48
++; Bound: 47
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability SignedZeroInfNanPreserve
+diff --git a/reference-dxbc/test_resources_uav_buffer_typed_atomic.asm b/reference-dxbc/test_resources_uav_buffer_typed_atomic.asm
+index 4357a6ec..1ffd6277 100644
+--- a/reference-dxbc/test_resources_uav_buffer_typed_atomic.asm
++++ b/reference-dxbc/test_resources_uav_buffer_typed_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 59
++; Bound: 58
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_buffer_typed_load.asm b/reference-dxbc/test_resources_uav_buffer_typed_load.asm
+index 97eb37b2..e071a18b 100644
+--- a/reference-dxbc/test_resources_uav_buffer_typed_load.asm
++++ b/reference-dxbc/test_resources_uav_buffer_typed_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 49
++; Bound: 48
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_buffer_typed_load_precise.asm b/reference-dxbc/test_resources_uav_buffer_typed_load_precise.asm
+index 97eb37b2..e071a18b 100644
+--- a/reference-dxbc/test_resources_uav_buffer_typed_load_precise.asm
++++ b/reference-dxbc/test_resources_uav_buffer_typed_load_precise.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 49
++; Bound: 48
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_buffer_typed_query.asm b/reference-dxbc/test_resources_uav_buffer_typed_query.asm
+index d5db1b30..257cfda3 100644
+--- a/reference-dxbc/test_resources_uav_buffer_typed_query.asm
++++ b/reference-dxbc/test_resources_uav_buffer_typed_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 16
++; Bound: 15
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_buffer_typed_store.asm b/reference-dxbc/test_resources_uav_buffer_typed_store.asm
+index 73783495..2db56a1c 100644
+--- a/reference-dxbc/test_resources_uav_buffer_typed_store.asm
++++ b/reference-dxbc/test_resources_uav_buffer_typed_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 29
++; Bound: 28
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_raw_atomic.asm b/reference-dxbc/test_resources_uav_indexed_buffer_raw_atomic.asm
+index a47f84f8..d0558e8c 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_raw_atomic.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_raw_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 137
++; Bound: 136
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_raw_load.asm b/reference-dxbc/test_resources_uav_indexed_buffer_raw_load.asm
+index 7c0b7a8d..f8a5b878 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_raw_load.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_raw_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 74
++; Bound: 73
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_raw_query.asm b/reference-dxbc/test_resources_uav_indexed_buffer_raw_query.asm
+index bc5f2d10..a6e6b84f 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_raw_query.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_raw_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 21
++; Bound: 20
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_raw_store.asm b/reference-dxbc/test_resources_uav_indexed_buffer_raw_store.asm
+index b4b1774d..8bc330ef 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_raw_store.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_raw_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 52
++; Bound: 51
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_structured_atomic.asm b/reference-dxbc/test_resources_uav_indexed_buffer_structured_atomic.asm
+index bba8fb8b..389de548 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_structured_atomic.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_structured_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 120
++; Bound: 119
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_structured_load.asm b/reference-dxbc/test_resources_uav_indexed_buffer_structured_load.asm
+index 735432e8..b8fef60c 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_structured_load.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_structured_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 96
++; Bound: 95
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_structured_query.asm b/reference-dxbc/test_resources_uav_indexed_buffer_structured_query.asm
+index f969f8e3..ee8e3fce 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_structured_query.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_structured_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 23
++; Bound: 22
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_structured_store.asm b/reference-dxbc/test_resources_uav_indexed_buffer_structured_store.asm
+index 373cf11e..5990f6b1 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_structured_store.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_structured_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 53
++; Bound: 52
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability StorageBufferArrayDynamicIndexing
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_typed_atomic.asm b/reference-dxbc/test_resources_uav_indexed_buffer_typed_atomic.asm
+index f1b505af..ee6ab64b 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_typed_atomic.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_typed_atomic.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 64
++; Bound: 63
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_typed_load.asm b/reference-dxbc/test_resources_uav_indexed_buffer_typed_load.asm
+index 6f277a89..2872366a 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_typed_load.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_typed_load.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 54
++; Bound: 53
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_typed_query.asm b/reference-dxbc/test_resources_uav_indexed_buffer_typed_query.asm
+index 7b1c3034..81c81def 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_typed_query.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_typed_query.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 22
++; Bound: 21
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+diff --git a/reference-dxbc/test_resources_uav_indexed_buffer_typed_store.asm b/reference-dxbc/test_resources_uav_indexed_buffer_typed_store.asm
+index d769e80b..e40654fe 100644
+--- a/reference-dxbc/test_resources_uav_indexed_buffer_typed_store.asm
++++ b/reference-dxbc/test_resources_uav_indexed_buffer_typed_store.asm
+@@ -2,7 +2,7 @@ SPIR-V:
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 34
++; Bound: 33
+ ; Schema: 0
+                OpCapability Shader
+                OpCapability ImageBuffer
+-- 
+2.43.0
+

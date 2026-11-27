@@ -1,0 +1,1749 @@
+From 85b9a2a9f6efb6ac84e2eebe44d61cdf9f7762d9 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Fri, 6 Nov 2026 16:14:03 +0100
+Subject: [PATCH 051/117] Force user semantics for some awkward builtins.
+
+This is context dependent. If we write a builtin like array layer or
+viewport index, subsequent stage cannot read it unless it's pixel
+shader.
+---
+ CMakeLists.txt                                |   2 +-
+ dxil_converter.cpp                            |  30 +++
+ dxil_converter.hpp                            |   1 +
+ dxil_spirv.cpp                                |   5 +
+ dxil_spirv_c.cpp                              |   8 +
+ dxil_spirv_c.h                                |   7 +-
+ opcodes/converter_impl.hpp                    |   3 +
+ .../ds_layer_viewport.no-feed-raster.tese     | 162 +++++++++++++++
+ .../shaders/stages/ds_layer_viewport.tese     | 162 +++++++++++++++
+ .../shaders/stages/gs_layer_viewport.geom     | 145 ++++++++++++++
+ .../gs_layer_viewport.no-feed-raster.geom     | 145 ++++++++++++++
+ .../hs_layer_viewport.no-feed-raster.tesc     | 187 ++++++++++++++++++
+ .../shaders/stages/hs_layer_viewport.tesc     | 187 ++++++++++++++++++
+ .../vs_layer_viewport.no-feed-raster.vert     |  95 +++++++++
+ .../shaders/stages/vs_layer_viewport.vert     |  94 +++++++++
+ .../ds_layer_viewport.no-feed-raster.tese     |  22 +++
+ shaders/stages/ds_layer_viewport.tese         |  22 +++
+ shaders/stages/gs_layer_viewport.geom         |  26 +++
+ .../gs_layer_viewport.no-feed-raster.geom     |  26 +++
+ .../hs_layer_viewport.no-feed-raster.tesc     |  34 ++++
+ shaders/stages/hs_layer_viewport.tesc         |  34 ++++
+ .../vs_layer_viewport.no-feed-raster.vert     |  21 ++
+ shaders/stages/vs_layer_viewport.vert         |  21 ++
+ test_shaders.py                               |   2 +
+ 24 files changed, 1439 insertions(+), 2 deletions(-)
+ create mode 100644 reference/shaders/stages/ds_layer_viewport.no-feed-raster.tese
+ create mode 100644 reference/shaders/stages/ds_layer_viewport.tese
+ create mode 100644 reference/shaders/stages/gs_layer_viewport.geom
+ create mode 100644 reference/shaders/stages/gs_layer_viewport.no-feed-raster.geom
+ create mode 100644 reference/shaders/stages/hs_layer_viewport.no-feed-raster.tesc
+ create mode 100644 reference/shaders/stages/hs_layer_viewport.tesc
+ create mode 100644 reference/shaders/stages/vs_layer_viewport.no-feed-raster.vert
+ create mode 100644 reference/shaders/stages/vs_layer_viewport.vert
+ create mode 100644 shaders/stages/ds_layer_viewport.no-feed-raster.tese
+ create mode 100644 shaders/stages/ds_layer_viewport.tese
+ create mode 100644 shaders/stages/gs_layer_viewport.geom
+ create mode 100644 shaders/stages/gs_layer_viewport.no-feed-raster.geom
+ create mode 100644 shaders/stages/hs_layer_viewport.no-feed-raster.tesc
+ create mode 100644 shaders/stages/hs_layer_viewport.tesc
+ create mode 100644 shaders/stages/vs_layer_viewport.no-feed-raster.vert
+ create mode 100644 shaders/stages/vs_layer_viewport.vert
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index 849f41ce..e5ec3f41 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -163,7 +163,7 @@ if (DXIL_SPIRV_CLI)
+ endif()
+ 
+ set(DXIL_SPV_VERSION_MAJOR 2)
+-set(DXIL_SPV_VERSION_MINOR 77)
++set(DXIL_SPV_VERSION_MINOR 78)
+ set(DXIL_SPV_VERSION_PATCH 0)
+ set(DXIL_SPV_VERSION ${DXIL_SPV_VERSION_MAJOR}.${DXIL_SPV_VERSION_MINOR}.${DXIL_SPV_VERSION_PATCH})
+ set_target_properties(dxil-spirv-c-shared PROPERTIES
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index 98fb6938..a166d605 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -93,6 +93,11 @@ void Converter::set_patch_location_offset(uint32_t offset)
+ 	impl->patch_location_offset = offset;
+ }
+ 
++void Converter::set_can_feed_rasterizer(bool enable)
++{
++	impl->can_feed_rasterizer = enable;
++}
++
+ void Converter::get_workgroup_dimensions(uint32_t &x, uint32_t &y, uint32_t &z) const
+ {
+ 	x = impl->execution_mode_meta.workgroup_threads[0];
+@@ -4873,6 +4878,19 @@ static void build_geometry_stream_row_offsets(unsigned offsets[4], const llvm::M
+ 			offsets[row] += row_count_for_geometry_stream[i];
+ }
+ 
++static bool system_value_is_rasterizer_feeding_only(DXIL::Semantic semantic)
++{
++	switch (semantic)
++	{
++	case DXIL::Semantic::ViewPortArrayIndex:
++	case DXIL::Semantic::RenderTargetArrayIndex:
++		return true;
++
++	default:
++		return false;
++	}
++}
++
+ bool Converter::Impl::emit_stage_output_variables()
+ {
+ 	auto *node = entry_point_meta;
+@@ -4942,6 +4960,15 @@ bool Converter::Impl::emit_stage_output_variables()
+ 				(execution_model == spv::ExecutionModelGeometry && system_value == DXIL::Semantic::IsFrontFace) ||
+ 				(execution_model == spv::ExecutionModelTessellationEvaluation && system_value == DXIL::Semantic::ShadingRate);
+ 
++		// If we're not feeding the rasterizer, we have to demote it to a user variable since
++		// subsequent stage will not be able to read it with a Builtin decoration.
++	    // dxbc-spirv already does this transform by duplicating, so skip any hackery.
++		if (system_value_is_rasterizer_feeding_only(system_value) && !can_feed_rasterizer &&
++		    !module_is_dxbc_spirv(bitcode_parser.get_module()))
++		{
++		    is_nonsense_semantic = true;
++		}
++
+ 		if (options.quirks.ignore_primitive_shading_rate && system_value == DXIL::Semantic::ShadingRate)
+ 		{
+ 			masked_output = true;
+@@ -5761,6 +5788,9 @@ bool Converter::Impl::emit_stage_input_variables()
+ 		if (execution_model == spv::ExecutionModelTessellationEvaluation && system_value != DXIL::Semantic::DomainLocation)
+ 			system_value = DXIL::Semantic::User;
+ 
++		if (system_value_is_rasterizer_feeding_only(system_value) && execution_model != spv::ExecutionModelFragment)
++			system_value = DXIL::Semantic::User;
++
+ 		bool masked_input = false;
+ 		if (system_value == DXIL::Semantic::ShadingRate && options.quirks.ignore_primitive_shading_rate)
+ 			masked_input = true;
+diff --git a/dxil_converter.hpp b/dxil_converter.hpp
+index ab91bad8..86c60435 100644
+--- a/dxil_converter.hpp
++++ b/dxil_converter.hpp
+@@ -1109,6 +1109,7 @@ public:
+ 	void add_non_semantic_debug_info(const NonSemanticDebugInfo &info);
+ 
+ 	void set_patch_location_offset(uint32_t offset);
++	void set_can_feed_rasterizer(bool enable);
+ 
+ 	// After compilation, query CS workgroup size.
+ 	void get_workgroup_dimensions(uint32_t &x, uint32_t &y, uint32_t &z) const;
+diff --git a/dxil_spirv.cpp b/dxil_spirv.cpp
+index 13d3d5ca..fe517389 100644
+--- a/dxil_spirv.cpp
++++ b/dxil_spirv.cpp
+@@ -209,6 +209,7 @@ static void print_help()
+ 	     "\t[--view-index-to-view-instance-spec-id <id>]\n"
+ 	     "\t[--meta-descriptor descriptor kind set binding]\n"
+ 	     "\t[--ray-query-force-opacity-micromap]\n"
++	     "\t[--disable-feed-rasterizer]\n"
+ 	     "\t[--legacy-structurizer]\n");
+ }
+ 
+@@ -235,6 +236,7 @@ struct Arguments
+ 	bool debug_all_entry_points = false;
+ 	bool storage_input_output_16bit = false;
+ 	bool emit_source_name = false;
++	bool can_feed_rasterizer = true;
+ 	std::vector<unsigned> swizzles;
+ 
+ 	unsigned root_constant_inline_ubo_desc_set = 0;
+@@ -957,6 +959,7 @@ int main(int argc, char **argv)
+ 	});
+ 	cbs.add("--legacy-structurizer", [&](CLIParser &) { args.legacy_structurizer = true; });
+ 	cbs.add("--emit-source-name", [&](CLIParser &) { args.emit_source_name = true; });
++	cbs.add("--disable-feed-rasterizer", [&](CLIParser &) { args.can_feed_rasterizer = false; });
+ 	cbs.error_handler = [] { print_help(); };
+ 	cbs.default_handler = [&](const char *arg) { args.input_path = arg; };
+ 	CLIParser cli_parser(std::move(cbs), argc - 1, argv + 1);
+@@ -1393,6 +1396,8 @@ int main(int argc, char **argv)
+ 		dxil_spv_converter_add_option(converter, &source.base);
+ 	}
+ 
++	dxil_spv_converter_set_can_feed_rasterizer(converter, args.can_feed_rasterizer);
++
+ 	dxil_spv_converter_add_option(converter, &args.offset_buffer_layout.base);
+ 
+ 	unsigned num_entry_points = 1;
+diff --git a/dxil_spirv_c.cpp b/dxil_spirv_c.cpp
+index b52e1a8f..f59e0c71 100644
+--- a/dxil_spirv_c.cpp
++++ b/dxil_spirv_c.cpp
+@@ -424,6 +424,7 @@ struct dxil_spv_converter_s
+ 	bool uses_subgroup_size = false;
+ 	bool is_multiview_compatible = false;
+ 	bool legacy_structurizer = false;
++	bool can_feed_rasterizer = true;
+ 	uint32_t workgroup_size[3] = {};
+ 	uint32_t patch_vertex_count = 0;
+     uint32_t patch_location_offset = UINT32_MAX;
+@@ -765,6 +766,7 @@ dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter)
+ 
+ 	if (converter->patch_location_offset != UINT32_MAX)
+ 		dxil_converter.set_patch_location_offset(converter->patch_location_offset);
++	dxil_converter.set_can_feed_rasterizer(converter->can_feed_rasterizer);
+ 
+ 	for (auto &mapping : converter->root_parameter_mappings)
+ 		dxil_converter.add_root_parameter_mapping(mapping.first, mapping.second);
+@@ -1671,6 +1673,12 @@ void dxil_spv_converter_set_patch_location_offset(
+ 	converter->patch_location_offset = offset;
+ }
+ 
++void dxil_spv_converter_set_can_feed_rasterizer(
++		dxil_spv_converter converter, dxil_spv_bool enable)
++{
++	converter->can_feed_rasterizer = enable == DXIL_SPV_TRUE;
++}
++
+ unsigned dxil_spv_parsed_blob_get_num_rdat_subobjects(dxil_spv_parsed_blob blob)
+ {
+ 	return unsigned(blob->rdat_subobjects.size());
+diff --git a/dxil_spirv_c.h b/dxil_spirv_c.h
+index da93ba0f..5f4de3e9 100644
+--- a/dxil_spirv_c.h
++++ b/dxil_spirv_c.h
+@@ -34,7 +34,7 @@ extern "C" {
+ #endif
+ 
+ #define DXIL_SPV_API_VERSION_MAJOR 2
+-#define DXIL_SPV_API_VERSION_MINOR 77
++#define DXIL_SPV_API_VERSION_MINOR 78
+ #define DXIL_SPV_API_VERSION_PATCH 0
+ 
+ #define DXIL_SPV_DESCRIPTOR_QA_INTERFACE_VERSION 2
+@@ -1090,6 +1090,11 @@ DXIL_SPV_PUBLIC_API void dxil_spv_converter_add_non_semantic_debug_info(
+ DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_patch_location_offset(
+ 	dxil_spv_converter converter, unsigned offset);
+ 
++/* Default true. If forced to false, the shader may be fixed up to be compatible
++ * with some edge cases where e.g. builtins cannot be used. */
++DXIL_SPV_PUBLIC_API void dxil_spv_converter_set_can_feed_rasterizer(
++	dxil_spv_converter converter, dxil_spv_bool enable);
++
+ /* After setting up converter, runs the converted to SPIR-V. */
+ DXIL_SPV_PUBLIC_API dxil_spv_result dxil_spv_converter_run(dxil_spv_converter converter);
+ 
+diff --git a/opcodes/converter_impl.hpp b/opcodes/converter_impl.hpp
+index 02b2ba83..ba5e1093 100644
+--- a/opcodes/converter_impl.hpp
++++ b/opcodes/converter_impl.hpp
+@@ -502,6 +502,7 @@ struct Converter::Impl
+ 	unsigned root_descriptor_count = 0;
+ 	unsigned root_constant_num_words = 0;
+ 	bool root_constant_arrayed = false;
++	bool can_feed_rasterizer = true;
+ 	unsigned patch_location_offset = ~0u;
+ 	unsigned descriptor_qa_counter = 0;
+ 	spv::Id primitive_index_array_id = 0;
+@@ -883,6 +884,8 @@ struct Converter::Impl
+ 			bool enable = false;
+ 
+ 			// If false and multiview is enabled, it only means we're interested in ViewID potentially ...
++			// This is somewhat deprecated by the global set_can_feed_rasterizer() call.
++			// For sane behavior, match the two enable bits if possible.
+ 			bool last_pre_rasterization_stage = false;
+ 
+ 			// One u32 spec constant mapping 16 ViewIndices back to ViewID.
+diff --git a/reference/shaders/stages/ds_layer_viewport.no-feed-raster.tese b/reference/shaders/stages/ds_layer_viewport.no-feed-raster.tese
+new file mode 100644
+index 00000000..96809803
+--- /dev/null
++++ b/reference/shaders/stages/ds_layer_viewport.no-feed-raster.tese
+@@ -0,0 +1,162 @@
++#version 460
++layout(triangles) in;
++
++layout(location = 0) in vec4 SV_Position[];
++layout(location = 1) in uint SV_RenderTargetArrayIndex[];
++layout(location = 1, component = 1) in uint SV_ViewportArrayIndex[];
++layout(location = 1) flat out uint SV_RenderTargetArrayIndex_1;
++layout(location = 1, component = 1) flat out uint SV_ViewportArrayIndex_1;
++
++void main()
++{
++    gl_Position.x = ((SV_Position[1u].x * gl_TessCoord.y) + (SV_Position[0u].x * gl_TessCoord.x)) + (SV_Position[2u].x * gl_TessCoord.z);
++    gl_Position.y = ((SV_Position[1u].y * gl_TessCoord.y) + (SV_Position[0u].y * gl_TessCoord.x)) + (SV_Position[2u].y * gl_TessCoord.z);
++    gl_Position.z = ((SV_Position[1u].z * gl_TessCoord.y) + (SV_Position[0u].z * gl_TessCoord.x)) + (SV_Position[2u].z * gl_TessCoord.z);
++    gl_Position.w = ((SV_Position[1u].w * gl_TessCoord.y) + (SV_Position[0u].w * gl_TessCoord.x)) + (SV_Position[2u].w * gl_TessCoord.z);
++    SV_RenderTargetArrayIndex_1 = SV_RenderTargetArrayIndex[0u];
++    SV_ViewportArrayIndex_1 = SV_ViewportArrayIndex[1u];
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 96
++; Schema: 0
++OpCapability Shader
++OpCapability Tessellation
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint TessellationEvaluation %3 "main" %11 %14 %15 %17 %19 %20 %24 %28 %31
++OpExecutionMode %3 Triangles
++OpName %3 "main"
++OpName %11 "SV_Position"
++OpName %14 "SV_RenderTargetArrayIndex"
++OpName %15 "SV_ViewportArrayIndex"
++OpName %17 "SV_Position"
++OpName %19 "SV_RenderTargetArrayIndex"
++OpName %20 "SV_ViewportArrayIndex"
++OpName %24 "SV_TessFactor"
++OpName %28 "SV_InsideTessFactor"
++OpDecorate %11 Location 0
++OpDecorate %14 Location 1
++OpDecorate %15 Location 1
++OpDecorate %15 Component 1
++OpDecorate %17 BuiltIn Position
++OpDecorate %19 Flat
++OpDecorate %19 Location 1
++OpDecorate %20 Flat
++OpDecorate %20 Location 1
++OpDecorate %20 Component 1
++OpDecorate %24 BuiltIn TessLevelOuter
++OpDecorate %24 Patch
++OpDecorate %28 BuiltIn TessLevelInner
++OpDecorate %28 Patch
++OpDecorate %31 BuiltIn TessCoord
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeFloat 32
++%6 = OpTypeVector %5 4
++%7 = OpTypeInt 32 0
++%8 = OpConstant %7 3
++%9 = OpTypeArray %6 %8
++%10 = OpTypePointer Input %9
++%11 = OpVariable %10 Input
++%12 = OpTypeArray %7 %8
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpVariable %13 Input
++%16 = OpTypePointer Output %6
++%17 = OpVariable %16 Output
++%18 = OpTypePointer Output %7
++%19 = OpVariable %18 Output
++%20 = OpVariable %18 Output
++%21 = OpConstant %7 4
++%22 = OpTypeArray %5 %21
++%23 = OpTypePointer Input %22
++%24 = OpVariable %23 Input
++%25 = OpConstant %7 2
++%26 = OpTypeArray %5 %25
++%27 = OpTypePointer Input %26
++%28 = OpVariable %27 Input
++%29 = OpTypeVector %5 3
++%30 = OpTypePointer Input %29
++%31 = OpVariable %30 Input
++%32 = OpTypePointer Input %5
++%34 = OpConstant %7 0
++%37 = OpConstant %7 1
++%85 = OpTypePointer Input %7
++%90 = OpTypePointer Output %5
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %95
++%95 = OpLabel
++%33 = OpAccessChain %32 %31 %34
++%35 = OpLoad %5 %33
++%36 = OpAccessChain %32 %31 %37
++%38 = OpLoad %5 %36
++%39 = OpAccessChain %32 %31 %25
++%40 = OpLoad %5 %39
++%41 = OpAccessChain %32 %11 %34 %34
++%42 = OpLoad %5 %41
++%43 = OpAccessChain %32 %11 %34 %37
++%44 = OpLoad %5 %43
++%45 = OpAccessChain %32 %11 %34 %25
++%46 = OpLoad %5 %45
++%47 = OpAccessChain %32 %11 %34 %8
++%48 = OpLoad %5 %47
++%49 = OpFMul %5 %42 %35
++%50 = OpFMul %5 %44 %35
++%51 = OpFMul %5 %46 %35
++%52 = OpFMul %5 %48 %35
++%53 = OpAccessChain %32 %11 %37 %34
++%54 = OpLoad %5 %53
++%55 = OpAccessChain %32 %11 %37 %37
++%56 = OpLoad %5 %55
++%57 = OpAccessChain %32 %11 %37 %25
++%58 = OpLoad %5 %57
++%59 = OpAccessChain %32 %11 %37 %8
++%60 = OpLoad %5 %59
++%61 = OpFMul %5 %54 %38
++%62 = OpFMul %5 %56 %38
++%63 = OpFMul %5 %58 %38
++%64 = OpFMul %5 %60 %38
++%65 = OpFAdd %5 %61 %49
++%66 = OpFAdd %5 %62 %50
++%67 = OpFAdd %5 %63 %51
++%68 = OpFAdd %5 %64 %52
++%69 = OpAccessChain %32 %11 %25 %34
++%70 = OpLoad %5 %69
++%71 = OpAccessChain %32 %11 %25 %37
++%72 = OpLoad %5 %71
++%73 = OpAccessChain %32 %11 %25 %25
++%74 = OpLoad %5 %73
++%75 = OpAccessChain %32 %11 %25 %8
++%76 = OpLoad %5 %75
++%77 = OpFMul %5 %70 %40
++%78 = OpFMul %5 %72 %40
++%79 = OpFMul %5 %74 %40
++%80 = OpFMul %5 %76 %40
++%81 = OpFAdd %5 %65 %77
++%82 = OpFAdd %5 %66 %78
++%83 = OpFAdd %5 %67 %79
++%84 = OpFAdd %5 %68 %80
++%86 = OpAccessChain %85 %14 %34
++%87 = OpLoad %7 %86
++%88 = OpAccessChain %85 %15 %37
++%89 = OpLoad %7 %88
++%91 = OpAccessChain %90 %17 %34
++OpStore %91 %81
++%92 = OpAccessChain %90 %17 %37
++OpStore %92 %82
++%93 = OpAccessChain %90 %17 %25
++OpStore %93 %83
++%94 = OpAccessChain %90 %17 %8
++OpStore %94 %84
++OpStore %19 %87
++OpStore %20 %89
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/ds_layer_viewport.tese b/reference/shaders/stages/ds_layer_viewport.tese
+new file mode 100644
+index 00000000..6e0d6faa
+--- /dev/null
++++ b/reference/shaders/stages/ds_layer_viewport.tese
+@@ -0,0 +1,162 @@
++#version 460
++#extension GL_ARB_shader_viewport_layer_array : require
++layout(triangles) in;
++
++layout(location = 0) in vec4 SV_Position[];
++layout(location = 1) in uint SV_RenderTargetArrayIndex[];
++layout(location = 1, component = 1) in uint SV_ViewportArrayIndex[];
++
++void main()
++{
++    gl_Position.x = ((SV_Position[1u].x * gl_TessCoord.y) + (SV_Position[0u].x * gl_TessCoord.x)) + (SV_Position[2u].x * gl_TessCoord.z);
++    gl_Position.y = ((SV_Position[1u].y * gl_TessCoord.y) + (SV_Position[0u].y * gl_TessCoord.x)) + (SV_Position[2u].y * gl_TessCoord.z);
++    gl_Position.z = ((SV_Position[1u].z * gl_TessCoord.y) + (SV_Position[0u].z * gl_TessCoord.x)) + (SV_Position[2u].z * gl_TessCoord.z);
++    gl_Position.w = ((SV_Position[1u].w * gl_TessCoord.y) + (SV_Position[0u].w * gl_TessCoord.x)) + (SV_Position[2u].w * gl_TessCoord.z);
++    gl_Layer = int(SV_RenderTargetArrayIndex[0u]);
++    gl_ViewportIndex = int(SV_ViewportArrayIndex[1u]);
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 96
++; Schema: 0
++OpCapability Shader
++OpCapability Geometry
++OpCapability Tessellation
++OpCapability MultiViewport
++OpCapability ShaderViewportIndexLayerEXT
++OpCapability VulkanMemoryModel
++OpExtension "SPV_EXT_shader_viewport_index_layer"
++OpMemoryModel Logical Vulkan
++OpEntryPoint TessellationEvaluation %3 "main" %11 %14 %15 %17 %19 %20 %24 %28 %31
++OpExecutionMode %3 Triangles
++OpName %3 "main"
++OpName %11 "SV_Position"
++OpName %14 "SV_RenderTargetArrayIndex"
++OpName %15 "SV_ViewportArrayIndex"
++OpName %17 "SV_Position"
++OpName %19 "SV_RenderTargetArrayIndex"
++OpName %20 "SV_ViewportArrayIndex"
++OpName %24 "SV_TessFactor"
++OpName %28 "SV_InsideTessFactor"
++OpDecorate %11 Location 0
++OpDecorate %14 Location 1
++OpDecorate %15 Location 1
++OpDecorate %15 Component 1
++OpDecorate %17 BuiltIn Position
++OpDecorate %19 BuiltIn Layer
++OpDecorate %20 BuiltIn ViewportIndex
++OpDecorate %24 BuiltIn TessLevelOuter
++OpDecorate %24 Patch
++OpDecorate %28 BuiltIn TessLevelInner
++OpDecorate %28 Patch
++OpDecorate %31 BuiltIn TessCoord
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeFloat 32
++%6 = OpTypeVector %5 4
++%7 = OpTypeInt 32 0
++%8 = OpConstant %7 3
++%9 = OpTypeArray %6 %8
++%10 = OpTypePointer Input %9
++%11 = OpVariable %10 Input
++%12 = OpTypeArray %7 %8
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpVariable %13 Input
++%16 = OpTypePointer Output %6
++%17 = OpVariable %16 Output
++%18 = OpTypePointer Output %7
++%19 = OpVariable %18 Output
++%20 = OpVariable %18 Output
++%21 = OpConstant %7 4
++%22 = OpTypeArray %5 %21
++%23 = OpTypePointer Input %22
++%24 = OpVariable %23 Input
++%25 = OpConstant %7 2
++%26 = OpTypeArray %5 %25
++%27 = OpTypePointer Input %26
++%28 = OpVariable %27 Input
++%29 = OpTypeVector %5 3
++%30 = OpTypePointer Input %29
++%31 = OpVariable %30 Input
++%32 = OpTypePointer Input %5
++%34 = OpConstant %7 0
++%37 = OpConstant %7 1
++%85 = OpTypePointer Input %7
++%90 = OpTypePointer Output %5
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %95
++%95 = OpLabel
++%33 = OpAccessChain %32 %31 %34
++%35 = OpLoad %5 %33
++%36 = OpAccessChain %32 %31 %37
++%38 = OpLoad %5 %36
++%39 = OpAccessChain %32 %31 %25
++%40 = OpLoad %5 %39
++%41 = OpAccessChain %32 %11 %34 %34
++%42 = OpLoad %5 %41
++%43 = OpAccessChain %32 %11 %34 %37
++%44 = OpLoad %5 %43
++%45 = OpAccessChain %32 %11 %34 %25
++%46 = OpLoad %5 %45
++%47 = OpAccessChain %32 %11 %34 %8
++%48 = OpLoad %5 %47
++%49 = OpFMul %5 %42 %35
++%50 = OpFMul %5 %44 %35
++%51 = OpFMul %5 %46 %35
++%52 = OpFMul %5 %48 %35
++%53 = OpAccessChain %32 %11 %37 %34
++%54 = OpLoad %5 %53
++%55 = OpAccessChain %32 %11 %37 %37
++%56 = OpLoad %5 %55
++%57 = OpAccessChain %32 %11 %37 %25
++%58 = OpLoad %5 %57
++%59 = OpAccessChain %32 %11 %37 %8
++%60 = OpLoad %5 %59
++%61 = OpFMul %5 %54 %38
++%62 = OpFMul %5 %56 %38
++%63 = OpFMul %5 %58 %38
++%64 = OpFMul %5 %60 %38
++%65 = OpFAdd %5 %61 %49
++%66 = OpFAdd %5 %62 %50
++%67 = OpFAdd %5 %63 %51
++%68 = OpFAdd %5 %64 %52
++%69 = OpAccessChain %32 %11 %25 %34
++%70 = OpLoad %5 %69
++%71 = OpAccessChain %32 %11 %25 %37
++%72 = OpLoad %5 %71
++%73 = OpAccessChain %32 %11 %25 %25
++%74 = OpLoad %5 %73
++%75 = OpAccessChain %32 %11 %25 %8
++%76 = OpLoad %5 %75
++%77 = OpFMul %5 %70 %40
++%78 = OpFMul %5 %72 %40
++%79 = OpFMul %5 %74 %40
++%80 = OpFMul %5 %76 %40
++%81 = OpFAdd %5 %65 %77
++%82 = OpFAdd %5 %66 %78
++%83 = OpFAdd %5 %67 %79
++%84 = OpFAdd %5 %68 %80
++%86 = OpAccessChain %85 %14 %34
++%87 = OpLoad %7 %86
++%88 = OpAccessChain %85 %15 %37
++%89 = OpLoad %7 %88
++%91 = OpAccessChain %90 %17 %34
++OpStore %91 %81
++%92 = OpAccessChain %90 %17 %37
++OpStore %92 %82
++%93 = OpAccessChain %90 %17 %25
++OpStore %93 %83
++%94 = OpAccessChain %90 %17 %8
++OpStore %94 %84
++OpStore %19 %87
++OpStore %20 %89
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/gs_layer_viewport.geom b/reference/shaders/stages/gs_layer_viewport.geom
+new file mode 100644
+index 00000000..c903a779
+--- /dev/null
++++ b/reference/shaders/stages/gs_layer_viewport.geom
+@@ -0,0 +1,145 @@
++#version 460
++layout(triangles) in;
++layout(max_vertices = 3, triangle_strip) out;
++
++layout(location = 1) in uint SV_RenderTargetArrayIndex[3];
++layout(location = 1, component = 1) in uint SV_ViewportArrayIndex[3];
++layout(location = 1) flat out uvec2 COLOR;
++
++void main()
++{
++    uint _51 = 0u;
++    uint _23;
++    bool _49;
++    for (;;)
++    {
++        gl_Position.x = gl_in[_51].gl_Position.x;
++        gl_Position.y = gl_in[_51].gl_Position.y;
++        gl_Position.z = gl_in[_51].gl_Position.z;
++        gl_Position.w = gl_in[_51].gl_Position.w;
++        COLOR.x = SV_RenderTargetArrayIndex[_51];
++        COLOR.y = SV_ViewportArrayIndex[_51];
++        EmitVertex();
++        _23 = _51 + 1u;
++        _49 = _23 == 3u;
++        if (_49)
++        {
++            break;
++        }
++        else
++        {
++            _51 = _23;
++            continue;
++        }
++    }
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 59
++; Schema: 0
++OpCapability Shader
++OpCapability Geometry
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint Geometry %3 "main" %11 %14 %15 %17 %20
++OpExecutionMode %3 Invocations 1
++OpExecutionMode %3 OutputVertices 3
++OpExecutionMode %3 Triangles
++OpExecutionMode %3 OutputTriangleStrip
++OpName %3 "main"
++OpName %11 "SV_Position"
++OpName %14 "SV_RenderTargetArrayIndex"
++OpName %15 "SV_ViewportArrayIndex"
++OpName %17 "SV_Position"
++OpName %20 "COLOR"
++OpDecorate %11 BuiltIn Position
++OpDecorate %14 Location 1
++OpDecorate %15 Location 1
++OpDecorate %15 Component 1
++OpDecorate %17 BuiltIn Position
++OpDecorate %20 Flat
++OpDecorate %20 Location 1
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeFloat 32
++%6 = OpTypeVector %5 4
++%7 = OpTypeInt 32 0
++%8 = OpConstant %7 3
++%9 = OpTypeArray %6 %8
++%10 = OpTypePointer Input %9
++%11 = OpVariable %10 Input
++%12 = OpTypeArray %7 %8
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpVariable %13 Input
++%16 = OpTypePointer Output %6
++%17 = OpVariable %16 Output
++%18 = OpTypeVector %7 2
++%19 = OpTypePointer Output %18
++%20 = OpVariable %19 Output
++%22 = OpConstant %7 0
++%24 = OpTypePointer Input %5
++%28 = OpConstant %7 1
++%31 = OpConstant %7 2
++%35 = OpTypePointer Input %7
++%40 = OpTypePointer Output %5
++%45 = OpTypePointer Output %7
++%48 = OpTypeBool
++%50 = OpTypePointer Function %7
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%51 = OpVariable %50 Function
++OpBranch %52
++%52 = OpLabel
++OpStore %51 %22
++OpBranch %53
++%53 = OpLabel
++%21 = OpLoad %7 %51
++%25 = OpAccessChain %24 %11 %21 %22
++%26 = OpLoad %5 %25
++%27 = OpAccessChain %24 %11 %21 %28
++%29 = OpLoad %5 %27
++%30 = OpAccessChain %24 %11 %21 %31
++%32 = OpLoad %5 %30
++%33 = OpAccessChain %24 %11 %21 %8
++%34 = OpLoad %5 %33
++%36 = OpAccessChain %35 %14 %21
++%37 = OpLoad %7 %36
++%38 = OpAccessChain %35 %15 %21
++%39 = OpLoad %7 %38
++%41 = OpAccessChain %40 %17 %22
++OpStore %41 %26
++%42 = OpAccessChain %40 %17 %28
++OpStore %42 %29
++%43 = OpAccessChain %40 %17 %31
++OpStore %43 %32
++%44 = OpAccessChain %40 %17 %8
++OpStore %44 %34
++%46 = OpAccessChain %45 %20 %22
++OpStore %46 %37
++%47 = OpAccessChain %45 %20 %28
++OpStore %47 %39
++OpEmitVertex
++%23 = OpIAdd %7 %21 %28
++%49 = OpIEqual %48 %23 %8
++OpLoopMerge %56 %55 None
++OpBranch %54
++%54 = OpLabel
++OpSelectionMerge %58 None
++OpBranchConditional %49 %56 %55
++%58 = OpLabel
++OpUnreachable
++%55 = OpLabel
++OpStore %51 %23
++OpBranch %53
++%56 = OpLabel
++OpBranch %57
++%57 = OpLabel
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/gs_layer_viewport.no-feed-raster.geom b/reference/shaders/stages/gs_layer_viewport.no-feed-raster.geom
+new file mode 100644
+index 00000000..c903a779
+--- /dev/null
++++ b/reference/shaders/stages/gs_layer_viewport.no-feed-raster.geom
+@@ -0,0 +1,145 @@
++#version 460
++layout(triangles) in;
++layout(max_vertices = 3, triangle_strip) out;
++
++layout(location = 1) in uint SV_RenderTargetArrayIndex[3];
++layout(location = 1, component = 1) in uint SV_ViewportArrayIndex[3];
++layout(location = 1) flat out uvec2 COLOR;
++
++void main()
++{
++    uint _51 = 0u;
++    uint _23;
++    bool _49;
++    for (;;)
++    {
++        gl_Position.x = gl_in[_51].gl_Position.x;
++        gl_Position.y = gl_in[_51].gl_Position.y;
++        gl_Position.z = gl_in[_51].gl_Position.z;
++        gl_Position.w = gl_in[_51].gl_Position.w;
++        COLOR.x = SV_RenderTargetArrayIndex[_51];
++        COLOR.y = SV_ViewportArrayIndex[_51];
++        EmitVertex();
++        _23 = _51 + 1u;
++        _49 = _23 == 3u;
++        if (_49)
++        {
++            break;
++        }
++        else
++        {
++            _51 = _23;
++            continue;
++        }
++    }
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 59
++; Schema: 0
++OpCapability Shader
++OpCapability Geometry
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint Geometry %3 "main" %11 %14 %15 %17 %20
++OpExecutionMode %3 Invocations 1
++OpExecutionMode %3 OutputVertices 3
++OpExecutionMode %3 Triangles
++OpExecutionMode %3 OutputTriangleStrip
++OpName %3 "main"
++OpName %11 "SV_Position"
++OpName %14 "SV_RenderTargetArrayIndex"
++OpName %15 "SV_ViewportArrayIndex"
++OpName %17 "SV_Position"
++OpName %20 "COLOR"
++OpDecorate %11 BuiltIn Position
++OpDecorate %14 Location 1
++OpDecorate %15 Location 1
++OpDecorate %15 Component 1
++OpDecorate %17 BuiltIn Position
++OpDecorate %20 Flat
++OpDecorate %20 Location 1
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeFloat 32
++%6 = OpTypeVector %5 4
++%7 = OpTypeInt 32 0
++%8 = OpConstant %7 3
++%9 = OpTypeArray %6 %8
++%10 = OpTypePointer Input %9
++%11 = OpVariable %10 Input
++%12 = OpTypeArray %7 %8
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpVariable %13 Input
++%16 = OpTypePointer Output %6
++%17 = OpVariable %16 Output
++%18 = OpTypeVector %7 2
++%19 = OpTypePointer Output %18
++%20 = OpVariable %19 Output
++%22 = OpConstant %7 0
++%24 = OpTypePointer Input %5
++%28 = OpConstant %7 1
++%31 = OpConstant %7 2
++%35 = OpTypePointer Input %7
++%40 = OpTypePointer Output %5
++%45 = OpTypePointer Output %7
++%48 = OpTypeBool
++%50 = OpTypePointer Function %7
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++%51 = OpVariable %50 Function
++OpBranch %52
++%52 = OpLabel
++OpStore %51 %22
++OpBranch %53
++%53 = OpLabel
++%21 = OpLoad %7 %51
++%25 = OpAccessChain %24 %11 %21 %22
++%26 = OpLoad %5 %25
++%27 = OpAccessChain %24 %11 %21 %28
++%29 = OpLoad %5 %27
++%30 = OpAccessChain %24 %11 %21 %31
++%32 = OpLoad %5 %30
++%33 = OpAccessChain %24 %11 %21 %8
++%34 = OpLoad %5 %33
++%36 = OpAccessChain %35 %14 %21
++%37 = OpLoad %7 %36
++%38 = OpAccessChain %35 %15 %21
++%39 = OpLoad %7 %38
++%41 = OpAccessChain %40 %17 %22
++OpStore %41 %26
++%42 = OpAccessChain %40 %17 %28
++OpStore %42 %29
++%43 = OpAccessChain %40 %17 %31
++OpStore %43 %32
++%44 = OpAccessChain %40 %17 %8
++OpStore %44 %34
++%46 = OpAccessChain %45 %20 %22
++OpStore %46 %37
++%47 = OpAccessChain %45 %20 %28
++OpStore %47 %39
++OpEmitVertex
++%23 = OpIAdd %7 %21 %28
++%49 = OpIEqual %48 %23 %8
++OpLoopMerge %56 %55 None
++OpBranch %54
++%54 = OpLabel
++OpSelectionMerge %58 None
++OpBranchConditional %49 %56 %55
++%58 = OpLabel
++OpUnreachable
++%55 = OpLabel
++OpStore %51 %23
++OpBranch %53
++%56 = OpLabel
++OpBranch %57
++%57 = OpLabel
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/hs_layer_viewport.no-feed-raster.tesc b/reference/shaders/stages/hs_layer_viewport.no-feed-raster.tesc
+new file mode 100644
+index 00000000..7bcc1d85
+--- /dev/null
++++ b/reference/shaders/stages/hs_layer_viewport.no-feed-raster.tesc
+@@ -0,0 +1,187 @@
++#version 460
++layout(vertices = 3) out;
++
++layout(location = 1) in uint SV_RenderTargetArrayIndex[];
++layout(location = 1, component = 1) in uint SV_ViewportArrayIndex[];
++layout(location = 0) out vec4 SV_Position[3];
++layout(location = 1) out uint SV_RenderTargetArrayIndex_1[3];
++layout(location = 1, component = 1) out uint SV_ViewportArrayIndex_1[3];
++
++void hull_main()
++{
++    SV_Position[gl_InvocationID].x = gl_in[gl_InvocationID].gl_Position.x;
++    SV_Position[gl_InvocationID].y = gl_in[gl_InvocationID].gl_Position.y;
++    SV_Position[gl_InvocationID].z = gl_in[gl_InvocationID].gl_Position.z;
++    SV_Position[gl_InvocationID].w = gl_in[gl_InvocationID].gl_Position.w;
++    SV_RenderTargetArrayIndex_1[gl_InvocationID] = SV_RenderTargetArrayIndex[gl_InvocationID];
++    SV_ViewportArrayIndex_1[gl_InvocationID] = SV_ViewportArrayIndex[gl_InvocationID];
++}
++
++void patch_main()
++{
++    gl_TessLevelOuter[0u] = 1.0;
++    gl_TessLevelOuter[1u] = 1.0;
++    gl_TessLevelOuter[2u] = 1.0;
++    gl_TessLevelInner[0u] = 1.0;
++}
++
++void main()
++{
++    hull_main();
++    barrier();
++    if (gl_InvocationID == 0u)
++    {
++        patch_main();
++    }
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 85
++; Schema: 0
++OpCapability Shader
++OpCapability Tessellation
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint TessellationControl %3 "main" %11 %14 %15 %19 %22 %23 %27 %31 %37
++OpExecutionMode %3 Triangles
++OpExecutionMode %3 SpacingEqual
++OpExecutionMode %3 VertexOrderCcw
++OpExecutionMode %3 OutputVertices 3
++OpName %3 "main"
++OpName %11 "SV_Position"
++OpName %14 "SV_RenderTargetArrayIndex"
++OpName %15 "SV_ViewportArrayIndex"
++OpName %19 "SV_Position"
++OpName %22 "SV_RenderTargetArrayIndex"
++OpName %23 "SV_ViewportArrayIndex"
++OpName %27 "SV_TessFactor"
++OpName %31 "SV_InsideTessFactor"
++OpName %32 "hull_main"
++OpName %34 "patch_main"
++OpDecorate %11 BuiltIn Position
++OpDecorate %14 Location 1
++OpDecorate %15 Location 1
++OpDecorate %15 Component 1
++OpDecorate %19 Location 0
++OpDecorate %22 Location 1
++OpDecorate %23 Location 1
++OpDecorate %23 Component 1
++OpDecorate %27 BuiltIn TessLevelOuter
++OpDecorate %27 Patch
++OpDecorate %31 BuiltIn TessLevelInner
++OpDecorate %31 Patch
++OpDecorate %37 BuiltIn InvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeFloat 32
++%6 = OpTypeVector %5 4
++%7 = OpTypeInt 32 0
++%8 = OpConstant %7 32
++%9 = OpTypeArray %6 %8
++%10 = OpTypePointer Input %9
++%11 = OpVariable %10 Input
++%12 = OpTypeArray %7 %8
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpVariable %13 Input
++%16 = OpConstant %7 3
++%17 = OpTypeArray %6 %16
++%18 = OpTypePointer Output %17
++%19 = OpVariable %18 Output
++%20 = OpTypeArray %7 %16
++%21 = OpTypePointer Output %20
++%22 = OpVariable %21 Output
++%23 = OpVariable %21 Output
++%24 = OpConstant %7 4
++%25 = OpTypeArray %5 %24
++%26 = OpTypePointer Output %25
++%27 = OpVariable %26 Output
++%28 = OpConstant %7 2
++%29 = OpTypeArray %5 %28
++%30 = OpTypePointer Output %29
++%31 = OpVariable %30 Output
++%36 = OpTypePointer Input %7
++%37 = OpVariable %36 Input
++%39 = OpTypePointer Input %5
++%41 = OpConstant %7 0
++%44 = OpConstant %7 1
++%50 = OpTypePointer Output %5
++%61 = OpTypePointer Output %7
++%69 = OpConstant %5 1
++%75 = OpTypeBool
++%77 = OpConstant %7 4104
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %79
++%79 = OpLabel
++%73 = OpFunctionCall %1 %32
++%74 = OpLoad %7 %37
++%76 = OpIEqual %75 %74 %41
++OpControlBarrier %28 %28 %77
++OpSelectionMerge %81 None
++OpBranchConditional %76 %80 %81
++%80 = OpLabel
++%78 = OpFunctionCall %1 %34
++OpBranch %81
++%81 = OpLabel
++OpBranch %82
++%82 = OpLabel
++OpReturn
++OpFunctionEnd
++%32 = OpFunction %1 None %2
++%33 = OpLabel
++OpBranch %83
++%83 = OpLabel
++%38 = OpLoad %7 %37
++%40 = OpAccessChain %39 %11 %38 %41
++%42 = OpLoad %5 %40
++%43 = OpAccessChain %39 %11 %38 %44
++%45 = OpLoad %5 %43
++%46 = OpAccessChain %39 %11 %38 %28
++%47 = OpLoad %5 %46
++%48 = OpAccessChain %39 %11 %38 %16
++%49 = OpLoad %5 %48
++%52 = OpLoad %7 %37
++%51 = OpAccessChain %50 %19 %52 %41
++OpStore %51 %42
++%54 = OpLoad %7 %37
++%53 = OpAccessChain %50 %19 %54 %44
++OpStore %53 %45
++%56 = OpLoad %7 %37
++%55 = OpAccessChain %50 %19 %56 %28
++OpStore %55 %47
++%58 = OpLoad %7 %37
++%57 = OpAccessChain %50 %19 %58 %16
++OpStore %57 %49
++%59 = OpAccessChain %36 %14 %38
++%60 = OpLoad %7 %59
++%63 = OpLoad %7 %37
++%62 = OpAccessChain %61 %22 %63
++OpStore %62 %60
++%64 = OpAccessChain %36 %15 %38
++%65 = OpLoad %7 %64
++%67 = OpLoad %7 %37
++%66 = OpAccessChain %61 %23 %67
++OpStore %66 %65
++OpReturn
++OpFunctionEnd
++%34 = OpFunction %1 None %2
++%35 = OpLabel
++OpBranch %84
++%84 = OpLabel
++%68 = OpAccessChain %50 %27 %41
++OpStore %68 %69
++%70 = OpAccessChain %50 %27 %44
++OpStore %70 %69
++%71 = OpAccessChain %50 %27 %28
++OpStore %71 %69
++%72 = OpAccessChain %50 %31 %41
++OpStore %72 %69
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/hs_layer_viewport.tesc b/reference/shaders/stages/hs_layer_viewport.tesc
+new file mode 100644
+index 00000000..7bcc1d85
+--- /dev/null
++++ b/reference/shaders/stages/hs_layer_viewport.tesc
+@@ -0,0 +1,187 @@
++#version 460
++layout(vertices = 3) out;
++
++layout(location = 1) in uint SV_RenderTargetArrayIndex[];
++layout(location = 1, component = 1) in uint SV_ViewportArrayIndex[];
++layout(location = 0) out vec4 SV_Position[3];
++layout(location = 1) out uint SV_RenderTargetArrayIndex_1[3];
++layout(location = 1, component = 1) out uint SV_ViewportArrayIndex_1[3];
++
++void hull_main()
++{
++    SV_Position[gl_InvocationID].x = gl_in[gl_InvocationID].gl_Position.x;
++    SV_Position[gl_InvocationID].y = gl_in[gl_InvocationID].gl_Position.y;
++    SV_Position[gl_InvocationID].z = gl_in[gl_InvocationID].gl_Position.z;
++    SV_Position[gl_InvocationID].w = gl_in[gl_InvocationID].gl_Position.w;
++    SV_RenderTargetArrayIndex_1[gl_InvocationID] = SV_RenderTargetArrayIndex[gl_InvocationID];
++    SV_ViewportArrayIndex_1[gl_InvocationID] = SV_ViewportArrayIndex[gl_InvocationID];
++}
++
++void patch_main()
++{
++    gl_TessLevelOuter[0u] = 1.0;
++    gl_TessLevelOuter[1u] = 1.0;
++    gl_TessLevelOuter[2u] = 1.0;
++    gl_TessLevelInner[0u] = 1.0;
++}
++
++void main()
++{
++    hull_main();
++    barrier();
++    if (gl_InvocationID == 0u)
++    {
++        patch_main();
++    }
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 85
++; Schema: 0
++OpCapability Shader
++OpCapability Tessellation
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint TessellationControl %3 "main" %11 %14 %15 %19 %22 %23 %27 %31 %37
++OpExecutionMode %3 Triangles
++OpExecutionMode %3 SpacingEqual
++OpExecutionMode %3 VertexOrderCcw
++OpExecutionMode %3 OutputVertices 3
++OpName %3 "main"
++OpName %11 "SV_Position"
++OpName %14 "SV_RenderTargetArrayIndex"
++OpName %15 "SV_ViewportArrayIndex"
++OpName %19 "SV_Position"
++OpName %22 "SV_RenderTargetArrayIndex"
++OpName %23 "SV_ViewportArrayIndex"
++OpName %27 "SV_TessFactor"
++OpName %31 "SV_InsideTessFactor"
++OpName %32 "hull_main"
++OpName %34 "patch_main"
++OpDecorate %11 BuiltIn Position
++OpDecorate %14 Location 1
++OpDecorate %15 Location 1
++OpDecorate %15 Component 1
++OpDecorate %19 Location 0
++OpDecorate %22 Location 1
++OpDecorate %23 Location 1
++OpDecorate %23 Component 1
++OpDecorate %27 BuiltIn TessLevelOuter
++OpDecorate %27 Patch
++OpDecorate %31 BuiltIn TessLevelInner
++OpDecorate %31 Patch
++OpDecorate %37 BuiltIn InvocationId
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeFloat 32
++%6 = OpTypeVector %5 4
++%7 = OpTypeInt 32 0
++%8 = OpConstant %7 32
++%9 = OpTypeArray %6 %8
++%10 = OpTypePointer Input %9
++%11 = OpVariable %10 Input
++%12 = OpTypeArray %7 %8
++%13 = OpTypePointer Input %12
++%14 = OpVariable %13 Input
++%15 = OpVariable %13 Input
++%16 = OpConstant %7 3
++%17 = OpTypeArray %6 %16
++%18 = OpTypePointer Output %17
++%19 = OpVariable %18 Output
++%20 = OpTypeArray %7 %16
++%21 = OpTypePointer Output %20
++%22 = OpVariable %21 Output
++%23 = OpVariable %21 Output
++%24 = OpConstant %7 4
++%25 = OpTypeArray %5 %24
++%26 = OpTypePointer Output %25
++%27 = OpVariable %26 Output
++%28 = OpConstant %7 2
++%29 = OpTypeArray %5 %28
++%30 = OpTypePointer Output %29
++%31 = OpVariable %30 Output
++%36 = OpTypePointer Input %7
++%37 = OpVariable %36 Input
++%39 = OpTypePointer Input %5
++%41 = OpConstant %7 0
++%44 = OpConstant %7 1
++%50 = OpTypePointer Output %5
++%61 = OpTypePointer Output %7
++%69 = OpConstant %5 1
++%75 = OpTypeBool
++%77 = OpConstant %7 4104
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %79
++%79 = OpLabel
++%73 = OpFunctionCall %1 %32
++%74 = OpLoad %7 %37
++%76 = OpIEqual %75 %74 %41
++OpControlBarrier %28 %28 %77
++OpSelectionMerge %81 None
++OpBranchConditional %76 %80 %81
++%80 = OpLabel
++%78 = OpFunctionCall %1 %34
++OpBranch %81
++%81 = OpLabel
++OpBranch %82
++%82 = OpLabel
++OpReturn
++OpFunctionEnd
++%32 = OpFunction %1 None %2
++%33 = OpLabel
++OpBranch %83
++%83 = OpLabel
++%38 = OpLoad %7 %37
++%40 = OpAccessChain %39 %11 %38 %41
++%42 = OpLoad %5 %40
++%43 = OpAccessChain %39 %11 %38 %44
++%45 = OpLoad %5 %43
++%46 = OpAccessChain %39 %11 %38 %28
++%47 = OpLoad %5 %46
++%48 = OpAccessChain %39 %11 %38 %16
++%49 = OpLoad %5 %48
++%52 = OpLoad %7 %37
++%51 = OpAccessChain %50 %19 %52 %41
++OpStore %51 %42
++%54 = OpLoad %7 %37
++%53 = OpAccessChain %50 %19 %54 %44
++OpStore %53 %45
++%56 = OpLoad %7 %37
++%55 = OpAccessChain %50 %19 %56 %28
++OpStore %55 %47
++%58 = OpLoad %7 %37
++%57 = OpAccessChain %50 %19 %58 %16
++OpStore %57 %49
++%59 = OpAccessChain %36 %14 %38
++%60 = OpLoad %7 %59
++%63 = OpLoad %7 %37
++%62 = OpAccessChain %61 %22 %63
++OpStore %62 %60
++%64 = OpAccessChain %36 %15 %38
++%65 = OpLoad %7 %64
++%67 = OpLoad %7 %37
++%66 = OpAccessChain %61 %23 %67
++OpStore %66 %65
++OpReturn
++OpFunctionEnd
++%34 = OpFunction %1 None %2
++%35 = OpLabel
++OpBranch %84
++%84 = OpLabel
++%68 = OpAccessChain %50 %27 %41
++OpStore %68 %69
++%70 = OpAccessChain %50 %27 %44
++OpStore %70 %69
++%71 = OpAccessChain %50 %27 %28
++OpStore %71 %69
++%72 = OpAccessChain %50 %31 %41
++OpStore %72 %69
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/vs_layer_viewport.no-feed-raster.vert b/reference/shaders/stages/vs_layer_viewport.no-feed-raster.vert
+new file mode 100644
+index 00000000..9a7512a1
+--- /dev/null
++++ b/reference/shaders/stages/vs_layer_viewport.no-feed-raster.vert
+@@ -0,0 +1,95 @@
++#version 460
++
++layout(location = 1) flat out uint SV_RenderTargetArrayIndex;
++layout(location = 1, component = 1) flat out uint SV_ViewportArrayIndex;
++
++void main()
++{
++    uint _18 = uint(gl_VertexIndex) - uint(gl_BaseVertex);
++    gl_Position.x = (_18 == 0u) ? (-1.0) : ((_18 == 1u) ? 3.0 : (-1.0));
++    gl_Position.y = (_18 < 2u) ? (-1.0) : 3.0;
++    gl_Position.z = 0.0;
++    gl_Position.w = 1.0;
++    SV_RenderTargetArrayIndex = _18 + 1000u;
++    SV_ViewportArrayIndex = _18 + 10000u;
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 44
++; Schema: 0
++OpCapability Shader
++OpCapability DrawParameters
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint Vertex %3 "main" %7 %11 %13 %14 %16
++OpName %3 "main"
++OpName %7 "SV_VertexID"
++OpName %11 "SV_Position"
++OpName %13 "SV_RenderTargetArrayIndex"
++OpName %14 "SV_ViewportArrayIndex"
++OpDecorate %7 BuiltIn VertexIndex
++OpDecorate %11 BuiltIn Position
++OpDecorate %13 Flat
++OpDecorate %13 Location 1
++OpDecorate %14 Flat
++OpDecorate %14 Location 1
++OpDecorate %14 Component 1
++OpDecorate %16 BuiltIn BaseVertex
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypePointer Input %5
++%7 = OpVariable %6 Input
++%8 = OpTypeFloat 32
++%9 = OpTypeVector %8 4
++%10 = OpTypePointer Output %9
++%11 = OpVariable %10 Output
++%12 = OpTypePointer Output %5
++%13 = OpVariable %12 Output
++%14 = OpVariable %12 Output
++%16 = OpVariable %6 Input
++%19 = OpTypeBool
++%21 = OpConstant %5 0
++%23 = OpConstant %5 1
++%25 = OpConstant %8 3
++%26 = OpConstant %8 -1
++%29 = OpConstant %5 2
++%32 = OpConstant %5 1000
++%34 = OpConstant %5 10000
++%35 = OpTypePointer Output %8
++%39 = OpConstant %8 0
++%41 = OpConstant %5 3
++%42 = OpConstant %8 1
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %43
++%43 = OpLabel
++%15 = OpLoad %5 %7
++%17 = OpLoad %5 %16
++%18 = OpISub %5 %15 %17
++%20 = OpIEqual %19 %18 %21
++%22 = OpIEqual %19 %18 %23
++%24 = OpSelect %8 %22 %25 %26
++%27 = OpSelect %8 %20 %26 %24
++%28 = OpULessThan %19 %18 %29
++%30 = OpSelect %8 %28 %26 %25
++%31 = OpIAdd %5 %18 %32
++%33 = OpIAdd %5 %18 %34
++%36 = OpAccessChain %35 %11 %21
++OpStore %36 %27
++%37 = OpAccessChain %35 %11 %23
++OpStore %37 %30
++%38 = OpAccessChain %35 %11 %29
++OpStore %38 %39
++%40 = OpAccessChain %35 %11 %41
++OpStore %40 %42
++OpStore %13 %31
++OpStore %14 %33
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/stages/vs_layer_viewport.vert b/reference/shaders/stages/vs_layer_viewport.vert
+new file mode 100644
+index 00000000..b17931da
+--- /dev/null
++++ b/reference/shaders/stages/vs_layer_viewport.vert
+@@ -0,0 +1,94 @@
++#version 460
++#extension GL_ARB_shader_viewport_layer_array : require
++
++void main()
++{
++    uint _18 = uint(gl_VertexIndex) - uint(gl_BaseVertex);
++    gl_Position.x = (_18 == 0u) ? (-1.0) : ((_18 == 1u) ? 3.0 : (-1.0));
++    gl_Position.y = (_18 < 2u) ? (-1.0) : 3.0;
++    gl_Position.z = 0.0;
++    gl_Position.w = 1.0;
++    gl_Layer = int(_18 + 1000u);
++    gl_ViewportIndex = int(_18 + 10000u);
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 44
++; Schema: 0
++OpCapability Shader
++OpCapability Geometry
++OpCapability MultiViewport
++OpCapability DrawParameters
++OpCapability ShaderViewportIndexLayerEXT
++OpCapability VulkanMemoryModel
++OpExtension "SPV_EXT_shader_viewport_index_layer"
++OpMemoryModel Logical Vulkan
++OpEntryPoint Vertex %3 "main" %7 %11 %13 %14 %16
++OpName %3 "main"
++OpName %7 "SV_VertexID"
++OpName %11 "SV_Position"
++OpName %13 "SV_RenderTargetArrayIndex"
++OpName %14 "SV_ViewportArrayIndex"
++OpDecorate %7 BuiltIn VertexIndex
++OpDecorate %11 BuiltIn Position
++OpDecorate %13 BuiltIn Layer
++OpDecorate %14 BuiltIn ViewportIndex
++OpDecorate %16 BuiltIn BaseVertex
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypePointer Input %5
++%7 = OpVariable %6 Input
++%8 = OpTypeFloat 32
++%9 = OpTypeVector %8 4
++%10 = OpTypePointer Output %9
++%11 = OpVariable %10 Output
++%12 = OpTypePointer Output %5
++%13 = OpVariable %12 Output
++%14 = OpVariable %12 Output
++%16 = OpVariable %6 Input
++%19 = OpTypeBool
++%21 = OpConstant %5 0
++%23 = OpConstant %5 1
++%25 = OpConstant %8 3
++%26 = OpConstant %8 -1
++%29 = OpConstant %5 2
++%32 = OpConstant %5 1000
++%34 = OpConstant %5 10000
++%35 = OpTypePointer Output %8
++%39 = OpConstant %8 0
++%41 = OpConstant %5 3
++%42 = OpConstant %8 1
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %43
++%43 = OpLabel
++%15 = OpLoad %5 %7
++%17 = OpLoad %5 %16
++%18 = OpISub %5 %15 %17
++%20 = OpIEqual %19 %18 %21
++%22 = OpIEqual %19 %18 %23
++%24 = OpSelect %8 %22 %25 %26
++%27 = OpSelect %8 %20 %26 %24
++%28 = OpULessThan %19 %18 %29
++%30 = OpSelect %8 %28 %26 %25
++%31 = OpIAdd %5 %18 %32
++%33 = OpIAdd %5 %18 %34
++%36 = OpAccessChain %35 %11 %21
++OpStore %36 %27
++%37 = OpAccessChain %35 %11 %23
++OpStore %37 %30
++%38 = OpAccessChain %35 %11 %29
++OpStore %38 %39
++%40 = OpAccessChain %35 %11 %41
++OpStore %40 %42
++OpStore %13 %31
++OpStore %14 %33
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/shaders/stages/ds_layer_viewport.no-feed-raster.tese b/shaders/stages/ds_layer_viewport.no-feed-raster.tese
+new file mode 100644
+index 00000000..faa2027f
+--- /dev/null
++++ b/shaders/stages/ds_layer_viewport.no-feed-raster.tese
+@@ -0,0 +1,22 @@
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++struct HSPatchOut
++{
++	float edges[3] : SV_TessFactor;
++	float inside[1] : SV_InsideTessFactor;
++};
++
++[domain("tri")]
++VSOut main(OutputPatch<VSOut, 3> patch, float3 coord : SV_DomainLocation, HSPatchOut pc)
++{
++	VSOut vout;
++	vout.pos = patch[0].pos * coord.x + patch[1].pos * coord.y + patch[2].pos * coord.z;
++	vout.layer = patch[0].layer;
++	vout.viewport = patch[1].viewport;
++	return vout;
++}
+diff --git a/shaders/stages/ds_layer_viewport.tese b/shaders/stages/ds_layer_viewport.tese
+new file mode 100644
+index 00000000..faa2027f
+--- /dev/null
++++ b/shaders/stages/ds_layer_viewport.tese
+@@ -0,0 +1,22 @@
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++struct HSPatchOut
++{
++	float edges[3] : SV_TessFactor;
++	float inside[1] : SV_InsideTessFactor;
++};
++
++[domain("tri")]
++VSOut main(OutputPatch<VSOut, 3> patch, float3 coord : SV_DomainLocation, HSPatchOut pc)
++{
++	VSOut vout;
++	vout.pos = patch[0].pos * coord.x + patch[1].pos * coord.y + patch[2].pos * coord.z;
++	vout.layer = patch[0].layer;
++	vout.viewport = patch[1].viewport;
++	return vout;
++}
+diff --git a/shaders/stages/gs_layer_viewport.geom b/shaders/stages/gs_layer_viewport.geom
+new file mode 100644
+index 00000000..6ea98fb5
+--- /dev/null
++++ b/shaders/stages/gs_layer_viewport.geom
+@@ -0,0 +1,26 @@
++struct VSIn
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint2 color : COLOR;
++};
++
++[maxvertexcount(3)]
++void main(triangle VSIn tri[3], inout TriangleStream<VSOut> vout)
++{
++	for (int i = 0; i < 3; i++)
++	{
++		VSOut v;
++		v.pos = tri[i].pos;
++		v.color = uint2(tri[i].layer, tri[i].viewport);
++		vout.Append(v);
++	}
++}
++
++
+diff --git a/shaders/stages/gs_layer_viewport.no-feed-raster.geom b/shaders/stages/gs_layer_viewport.no-feed-raster.geom
+new file mode 100644
+index 00000000..6ea98fb5
+--- /dev/null
++++ b/shaders/stages/gs_layer_viewport.no-feed-raster.geom
+@@ -0,0 +1,26 @@
++struct VSIn
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint2 color : COLOR;
++};
++
++[maxvertexcount(3)]
++void main(triangle VSIn tri[3], inout TriangleStream<VSOut> vout)
++{
++	for (int i = 0; i < 3; i++)
++	{
++		VSOut v;
++		v.pos = tri[i].pos;
++		v.color = uint2(tri[i].layer, tri[i].viewport);
++		vout.Append(v);
++	}
++}
++
++
+diff --git a/shaders/stages/hs_layer_viewport.no-feed-raster.tesc b/shaders/stages/hs_layer_viewport.no-feed-raster.tesc
+new file mode 100644
+index 00000000..9b6f48b6
+--- /dev/null
++++ b/shaders/stages/hs_layer_viewport.no-feed-raster.tesc
+@@ -0,0 +1,34 @@
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++struct HSPatchOut
++{
++	float edges[3] : SV_TessFactor;
++	float inside[1] : SV_InsideTessFactor;
++};
++
++HSPatchOut patch_main(OutputPatch<VSOut, 3> cp)
++{
++	HSPatchOut o;
++	int i;
++	for (i = 0; i < 3; i++)
++		o.edges[i] = 1.0;
++	for (i = 0; i < 1; i++)
++		o.inside[i] = 1.0;
++	return o;
++}
++
++[domain("tri")]
++[outputcontrolpoints(3)]
++[partitioning("integer")]
++[outputtopology("triangle_ccw")]
++[patchconstantfunc("patch_main")]
++VSOut main(InputPatch<VSOut, 3> input, uint i : SV_OutputControlPointID)
++{
++	return input[i];
++}
++
+diff --git a/shaders/stages/hs_layer_viewport.tesc b/shaders/stages/hs_layer_viewport.tesc
+new file mode 100644
+index 00000000..9b6f48b6
+--- /dev/null
++++ b/shaders/stages/hs_layer_viewport.tesc
+@@ -0,0 +1,34 @@
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++struct HSPatchOut
++{
++	float edges[3] : SV_TessFactor;
++	float inside[1] : SV_InsideTessFactor;
++};
++
++HSPatchOut patch_main(OutputPatch<VSOut, 3> cp)
++{
++	HSPatchOut o;
++	int i;
++	for (i = 0; i < 3; i++)
++		o.edges[i] = 1.0;
++	for (i = 0; i < 1; i++)
++		o.inside[i] = 1.0;
++	return o;
++}
++
++[domain("tri")]
++[outputcontrolpoints(3)]
++[partitioning("integer")]
++[outputtopology("triangle_ccw")]
++[patchconstantfunc("patch_main")]
++VSOut main(InputPatch<VSOut, 3> input, uint i : SV_OutputControlPointID)
++{
++	return input[i];
++}
++
+diff --git a/shaders/stages/vs_layer_viewport.no-feed-raster.vert b/shaders/stages/vs_layer_viewport.no-feed-raster.vert
+new file mode 100644
+index 00000000..fbd6ead9
+--- /dev/null
++++ b/shaders/stages/vs_layer_viewport.no-feed-raster.vert
+@@ -0,0 +1,21 @@
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++VSOut main(uint vid : SV_VertexID)
++{
++	VSOut vout;
++	if (vid == 0)
++		vout.pos = float4(-1, -1, 0, 1);
++	else if (vid == 1)
++		vout.pos = float4(3, -1, 0, 1);
++	else
++		vout.pos = float4(-1, 3, 0, 1);
++
++	vout.layer = vid + 1000;
++	vout.viewport = vid + 10000;
++	return vout;
++}
+diff --git a/shaders/stages/vs_layer_viewport.vert b/shaders/stages/vs_layer_viewport.vert
+new file mode 100644
+index 00000000..fbd6ead9
+--- /dev/null
++++ b/shaders/stages/vs_layer_viewport.vert
+@@ -0,0 +1,21 @@
++struct VSOut
++{
++	float4 pos : SV_Position;
++	uint layer : SV_RenderTargetArrayIndex;
++	uint viewport : SV_ViewportArrayIndex;
++};
++
++VSOut main(uint vid : SV_VertexID)
++{
++	VSOut vout;
++	if (vid == 0)
++		vout.pos = float4(-1, -1, 0, 1);
++	else if (vid == 1)
++		vout.pos = float4(3, -1, 0, 1);
++	else
++		vout.pos = float4(-1, 3, 0, 1);
++
++	vout.layer = vid + 1000;
++	vout.viewport = vid + 10000;
++	return vout;
++}
+diff --git a/test_shaders.py b/test_shaders.py
+index 20d5bf05..6f502a0a 100755
+--- a/test_shaders.py
++++ b/test_shaders.py
+@@ -290,6 +290,8 @@ def cross_compile_dxil(shader, args, paths, is_asm):
+         hlsl_cmd += ['--ray-query-force-opacity-micromap']
+     if '.sf-fp16-conv.' in shader:
+         hlsl_cmd += ['--shader-quirk', '17']
++    if '.no-feed-raster.' in shader:
++        hlsl_cmd += ['--disable-feed-rasterizer']
+ 
+     subprocess.check_call(hlsl_cmd)
+     if is_asm:
+-- 
+2.43.0
+

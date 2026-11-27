@@ -1,0 +1,26 @@
+From 7544d04923b8ddb4dbe98ed0d2a0276827073e29 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 9 Nov 2026 15:04:16 +0100
+Subject: [PATCH 054/117] Don't use typed for sparse feedback in DXBC.
+
+We handle that ourselves.
+---
+ bc/module_dxbc_ir.cpp | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/bc/module_dxbc_ir.cpp b/bc/module_dxbc_ir.cpp
+index 4b7b160a..8798e81a 100644
+--- a/bc/module_dxbc_ir.cpp
++++ b/bc/module_dxbc_ir.cpp
+@@ -4005,7 +4005,7 @@ Module *parseDXBCBinary(LLVMContext &context, const void* data, size_t size)
+ 
+ 	options.bufferOptions.useTypedForRaw = false;
+ 	options.bufferOptions.useTypedForStructured = false;
+-	options.bufferOptions.useTypedForSparseFeedback = true;
++	options.bufferOptions.useTypedForSparseFeedback = false;
+ 	options.bufferOptions.useRawForTypedAtomic = false;
+ 
+ 	options.scalarizeOptions.subDwordVectors = true;
+-- 
+2.43.0
+

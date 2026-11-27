@@ -1,0 +1,4265 @@
+From a513aa091baa6d235f798844412772f0df418a82 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 2 Nov 2026 19:56:40 +0100
+Subject: [PATCH 033/117] Rewrite VkMM auto av-vis strategy.
+
+Always use auto-visibility. Never rely on Av+Vis in memory barriers.
+It seems we have been working with wrong knowledge so far.
+---
+ dxil_converter.cpp                            |  40 +-
+ opcodes/converter_impl.hpp                    |   1 +
+ opcodes/dxil/dxil_common.cpp                  |  16 +-
+ opcodes/dxil/dxil_common.hpp                  |   2 +
+ opcodes/dxil/dxil_compute.cpp                 |  44 +-
+ opcodes/dxil/dxil_workgraph.cpp               |  30 +-
+ opcodes/opcodes_llvm_builtins.cpp             |  21 +-
+ ..._fp32_conversions.sm66.ssbo.full-wmma.comp |  73 ++--
+ .../ags/cs_wmma_lds_transpose.sm66.ssbo.comp  |  45 +-
+ ...omplex-loop.auto-group-shared-barrier.comp |  58 +--
+ ...er-to-inner.auto-group-shared-barrier.comp |  67 +--
+ ...er-to-outer.auto-group-shared-barrier.comp |  35 +-
+ ...er-to-inner.auto-group-shared-barrier.comp |  53 +--
+ ...-block-loop.auto-group-shared-barrier.comp |  38 +-
+ ...ingle-block.auto-group-shared-barrier.comp |  38 +-
+ .../wave-size-dependent-loop-unroll.comp      |  10 +-
+ reference/shaders/dxil-builtin/barrier.comp   |   6 +-
+ ...r-derivatives-single-thread.sm66.ssbo.comp | 246 +++++------
+ ...shader-derivatives.noderivs.sm66.ssbo.comp | 402 +++++++++---------
+ .../dxil-builtin/msaa-uav.sm67.noglsl.comp    |  30 +-
+ .../pixel-shader-memory-barrier.frag          | 108 +++--
+ ...sc.bindless.heap-raw-va-cbv.sm66.ssbo.comp |   2 +-
+ ...ustness.heap-robustness-cbv.sm66.ssbo.comp |   2 +-
+ ...sc.bindless.heap-robustness.sm66.ssbo.comp |   2 +-
+ .../misc.bindless.sm66.ssbo.comp              |   2 +-
+ ...ustness-cbv.heap-raw-va-cbv.sm66.ssbo.comp |   2 +-
+ .../constant-expression-cast.comp             |   2 +-
+ .../llvm-builtin/constant-expression-gep.comp |   6 +-
+ .../shaders/llvm-builtin/groupshared.comp     |  26 +-
+ .../long-vector-storage.sm69.ssbo.comp        |  44 +-
+ .../uav-coherent-global.ssbo.sm69.comp        |  93 ++++
+ .../uav-coherent-local.ssbo.sm69.comp         |  90 ++++
+ .../uav-coherent-promotion.bindless.ssbo.comp |   8 +-
+ ...herent-promotion.root-descriptor.ssbo.comp |   8 +-
+ ...coherent-promotion.sm66.bindless.ssbo.comp |  12 +-
+ .../uav-coherent-promotion.sm66.ssbo.comp     |  12 +-
+ .../uav-coherent-promotion.ssbo.comp          |  86 ++--
+ .../uav-coherent.root-descriptor.ssbo.comp    |   7 +-
+ .../memory-model/uav-coherent.sm66.ssbo.comp  |  11 +-
+ .../memory-model/uav-coherent.ssbo.comp       |   7 +-
+ .../min16-alloca-groupshared.sm60.comp        |  26 +-
+ .../atomics-64bit-groupshared.ssbo.sm66.comp  |   6 +-
+ reference/shaders/stages/mesh-basic-line.mesh |  10 +-
+ reference/shaders/stages/mesh-basic.mesh      |  10 +-
+ ...ss_group_sharing.vkmm.node.inline-ubo.comp |   6 +-
+ reference/shaders/vkmm/groupshared.vkmm.comp  |   6 +-
+ ...coherent-promotion.bindless.ssbo.vkmm.comp |   8 +-
+ ...t-promotion.root-descriptor.ssbo.vkmm.comp |   8 +-
+ ...ent-promotion.sm66.bindless.ssbo.vkmm.comp |  12 +-
+ ...uav-coherent-promotion.sm66.ssbo.vkmm.comp |  12 +-
+ .../uav-coherent-promotion.ssbo.vkmm.comp     |  86 ++--
+ ...av-coherent.root-descriptor.ssbo.vkmm.comp |   7 +-
+ .../uav-coherent.sm66.ssbo.vkmm.comp          |  11 +-
+ .../memory-model/uav-coherent.ssbo.vkmm.comp  |   7 +-
+ .../uav-coherent-global.ssbo.sm69.comp        |  12 +
+ .../uav-coherent-local.ssbo.sm69.comp         |  12 +
+ 56 files changed, 1123 insertions(+), 901 deletions(-)
+ create mode 100644 reference/shaders/memory-model/uav-coherent-global.ssbo.sm69.comp
+ create mode 100644 reference/shaders/memory-model/uav-coherent-local.ssbo.sm69.comp
+ create mode 100644 shaders/memory-model/uav-coherent-global.ssbo.sm69.comp
+ create mode 100644 shaders/memory-model/uav-coherent-local.ssbo.sm69.comp
+
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index f0f5c442..86329dfc 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -1838,6 +1838,7 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
+ 
+ 		// ROV implies coherent in Vulkan memory models.
+ 		bool globally_coherent = get_constant_metadata(uav, 7) != 0 || is_rov;
++		bool locally_coherent = false;
+ 
+ 		llvm::MDNode *tags = nullptr;
+ 		if (uav->getNumOperands() >= 11 && uav->getOperand(10))
+@@ -1860,23 +1861,17 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
+ 			has_counter = true;
+ 
+ 		// If the shader has device-memory memory barriers, we need to support this.
+-		// GLSL450 memory model does not do this for us by default.
++		// GLSL450 or Vulkan memory model does not do this for us by default.
+ 		//   coherent: memory variable where reads and writes are coherent with reads and
+ 		//             writes from other shader invocations
+-		// We have two options:
+-		// - slap Coherent on it.
+-		// - Use Vulkan memory model and make use of MakeVisibleKHR/MakeAvailableKHR flags in a OpMemoryBarrier.
+-		//   This would flush and invalidate any incoherent caches as necessary.
+-		// For now, slapping coherent on all UAVs is good enough.
+-		// When we move to full Vulkan memory model we can do a slightly better job.
+-		// If no UAV actually needs globallycoherent we can demote any barriers to workgroup barriers,
+-		// which is hopefully more optimal if the compiler understands the intent ...
+-		// Only promote resources which actually need some kind of coherence.
+-		if (shader_analysis.require_uav_thread_group_coherence &&
+-		    access_meta.has_written && access_meta.has_read &&
+-		    execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
+-		{
+-			globally_coherent = true;
++		// For VkMM, always use MakeVisible/MakeAvailable when accessing these resources,
++		// and use either QueueFamily or Workgroup scope for the auto-visibility.
++		if (shader_analysis.require_uav_thread_group_coherence && access_meta.has_written && access_meta.has_read)
++		{
++			if (execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
++				globally_coherent = true;
++			else if (execution_mode_meta.memory_model == spv::MemoryModelVulkan && !globally_coherent)
++				locally_coherent = true;
+ 		}
+ 
+ 		if (resource_kind == DXIL::ResourceKind::FeedbackTexture2D ||
+@@ -2046,7 +2041,8 @@ bool Converter::Impl::emit_uavs(const llvm::MDNode *uavs, const llvm::MDNode *re
+ 		{
+ 			// For UAV we just slap it on everything.
+ 			vkmm.non_private = true;
+-			vkmm.auto_visibility = globally_coherent || is_rov;
++			vkmm.auto_visibility = globally_coherent || locally_coherent || is_rov;
++			vkmm.scope = locally_coherent ? spv::ScopeWorkgroup : spv::ScopeQueueFamily;
+ 		}
+ 
+ 		if (local_root_signature_entry >= 0)
+@@ -3664,10 +3660,20 @@ bool Converter::Impl::emit_global_heaps()
+ 		annotation->reference.coherent = annotation->coherent || annotation->rov;
+ 		annotation->reference.rov = annotation->rov;
+ 
++		bool locally_coherent = false;
++		if (execution_mode_meta.memory_model == spv::MemoryModelVulkan &&
++		    info.type == DXIL::ResourceType::UAV &&
++		    !annotation->coherent && !annotation->rov &&
++		    shader_analysis.require_uav_thread_group_coherence)
++		{
++			locally_coherent = true;
++		}
++
+ 		if (execution_mode_meta.memory_model == spv::MemoryModelVulkan)
+ 		{
+ 			annotation->reference.vkmm.non_private = info.type == DXIL::ResourceType::UAV;
+-			annotation->reference.vkmm.auto_visibility = annotation->coherent || annotation->rov;
++			annotation->reference.vkmm.auto_visibility = annotation->coherent || annotation->rov || locally_coherent;
++			annotation->reference.vkmm.scope = locally_coherent ? spv::ScopeWorkgroup : spv::ScopeQueueFamily;
+ 		}
+ 
+ 		if (aliased_access.requires_alias_decoration)
+diff --git a/opcodes/converter_impl.hpp b/opcodes/converter_impl.hpp
+index eeb0a788..94c97e34 100644
+--- a/opcodes/converter_impl.hpp
++++ b/opcodes/converter_impl.hpp
+@@ -89,6 +89,7 @@ struct ReferenceVkMemoryModel
+ {
+ 	bool non_private = false;
+ 	bool auto_visibility = false;
++	spv::Scope scope = spv::ScopeQueueFamily;
+ };
+ 
+ static inline DXIL::ComponentType raw_width_to_component_type(RawType type, RawWidth raw_width)
+diff --git a/opcodes/dxil/dxil_common.cpp b/opcodes/dxil/dxil_common.cpp
+index 7daaeb47..4d40886d 100644
+--- a/opcodes/dxil/dxil_common.cpp
++++ b/opcodes/dxil/dxil_common.cpp
+@@ -702,7 +702,7 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
+ 			op->add_literal(mm_flags);
+ 
+ 		if (vkmm.auto_visibility)
+-			op->add_id(impl.builder().makeUintConstant(spv::ScopeQueueFamily));
++			op->add_id(impl.builder().makeUintConstant(vkmm.scope));
+ 	}
+ }
+ 
+@@ -734,4 +734,18 @@ uint32_t log2i_floor(uint32_t value)
+ 	return 32;
+ #endif
+ }
++
++bool stage_supports_workgroups(Converter::Impl &impl)
++{
++	switch (impl.execution_model)
++	{
++	case spv::ExecutionModelGLCompute:
++	case spv::ExecutionModelMeshEXT:
++	case spv::ExecutionModelTaskEXT:
++		return true;
++
++	default:
++		return false;
++	}
++}
+ } // namespace dxil_spv
+diff --git a/opcodes/dxil/dxil_common.hpp b/opcodes/dxil/dxil_common.hpp
+index 6c7bda58..5bcdd15c 100644
+--- a/opcodes/dxil/dxil_common.hpp
++++ b/opcodes/dxil/dxil_common.hpp
+@@ -89,4 +89,6 @@ void add_vkmm_access_qualifiers(Converter::Impl &impl, Operation *op, const Refe
+ unsigned access_mask_to_vecsize(unsigned mask);
+ 
+ uint32_t log2i_floor(uint32_t value);
++
++bool stage_supports_workgroups(Converter::Impl &impl);
+ }
+diff --git a/opcodes/dxil/dxil_compute.cpp b/opcodes/dxil/dxil_compute.cpp
+index 432cd9cb..bcf22954 100644
+--- a/opcodes/dxil/dxil_compute.cpp
++++ b/opcodes/dxil/dxil_compute.cpp
+@@ -29,20 +29,6 @@
+ 
+ namespace dxil_spv
+ {
+-static bool stage_supports_workgroups(Converter::Impl &impl)
+-{
+-	switch (impl.execution_model)
+-	{
+-	case spv::ExecutionModelGLCompute:
+-	case spv::ExecutionModelMeshEXT:
+-	case spv::ExecutionModelTaskEXT:
+-		return true;
+-
+-	default:
+-		return false;
+-	}
+-}
+-
+ bool emit_barrier_instruction(Converter::Impl &impl, const llvm::CallInst *instruction)
+ {
+ 	auto &builder = impl.builder();
+@@ -57,24 +43,17 @@ bool emit_barrier_instruction(Converter::Impl &impl, const llvm::CallInst *instr
+ 	if (is_sync)
+ 		op->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
+ 
+-	// We might only need to ensure coherency within the workgroup, in which case we can narrow the scope.
+-	// DXC emits AccessUAVGlobal all the time, so try to demote to UAVThreadGroup when appropriate.
+-	// For non-compute, we want Invocation, but spec specifically bans that for anything other than Relaxed.
+-	// Subgroup is technically fine for our needs.
+-	spv::Scope memory_scope = stage_supports_workgroups(impl) ? spv::ScopeWorkgroup : spv::ScopeSubgroup;
++	// Unless we observe device scoped barrier, keep the scope narrow.
++	spv::Scope memory_scope = stage_supports_workgroups(impl) ? spv::ScopeWorkgroup : spv::ScopeInvocation;
+ 
+ 	bool needs_device_scope_uav =
+ 	    (operation & DXIL::AccessUAVGlobal) != 0 && impl.execution_mode_meta.declares_globallycoherent_uav;
+ 
+-	// We only ever need explicit Vis/Avail in workgroup scope for VkMM.
+-	// globallycoherent is handled per-operation,
+-	// and we only need acquire release to ensure ordering.
+-	if (impl.execution_mode_meta.memory_model == spv::MemoryModelGLSL450 && needs_device_scope_uav)
+-		memory_scope = spv::ScopeDevice;
++	if (needs_device_scope_uav)
++		memory_scope = impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan ? spv::ScopeQueueFamily : spv::ScopeDevice;
+ 
+ 	op->add_id(builder.makeUintConstant(memory_scope));
+ 
+-	// AcquireReleaseMask doesn't care about scope.
+ 	uint32_t semantics = spv::MemorySemanticsAcquireReleaseMask;
+ 
+ 	// Game workaround. Sometimes a game might forget to insert device memory barrier in the proper place ._.
+@@ -88,21 +67,12 @@ bool emit_barrier_instruction(Converter::Impl &impl, const llvm::CallInst *instr
+ 
+ 	if (has_uav_barrier)
+ 		semantics |= spv::MemorySemanticsImageMemoryMask | spv::MemorySemanticsUniformMemoryMask;
+-
+-	if (stage_supports_workgroups(impl))
+-	{
+-		if ((operation & DXIL::AccessGroupShared) != 0)
+-			semantics |= spv::MemorySemanticsWorkgroupMemoryMask;
+-
+-		// We never implicitly need to make things visible in VkMM in non-compute stages.
+-		// globallycoherent is handled per-op.
+-		if (impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan)
+-			semantics |= spv::MemorySemanticsMakeAvailableMask | spv::MemorySemanticsMakeVisibleMask;
+-	}
++	if (stage_supports_workgroups(impl) && (operation & DXIL::AccessGroupShared) != 0)
++		semantics |= spv::MemorySemanticsWorkgroupMemoryMask;
+ 
+ 	op->add_id(builder.makeUintConstant(semantics));
+ 
+-	if (semantics != spv::MemorySemanticsAcquireReleaseMask || is_sync)
++	if (memory_scope != spv::ScopeInvocation || is_sync)
+ 		impl.add(op);
+ 
+ 	return true;
+diff --git a/opcodes/dxil/dxil_workgraph.cpp b/opcodes/dxil/dxil_workgraph.cpp
+index 8fdd67a4..b4a0466b 100644
+--- a/opcodes/dxil/dxil_workgraph.cpp
++++ b/opcodes/dxil/dxil_workgraph.cpp
+@@ -385,18 +385,16 @@ static bool emit_barrier(Converter::Impl &impl, uint32_t memory_flags, uint32_t
+ 	if (is_sync)
+ 		op->add_id(builder.makeUintConstant(spv::ScopeWorkgroup));
+ 
+-	bool needs_device_memory_scope = false;
++	// Unless we observe device scoped barrier, keep the scope narrow.
++	spv::Scope memory_scope = stage_supports_workgroups(impl) ? spv::ScopeWorkgroup : spv::ScopeInvocation;
++
+ 	if ((semantic_flags & DXIL::DeviceScopeBit) != 0)
+-		needs_device_memory_scope = true;
+-
+-	// We only ever need explicit Vis/Avail in workgroup scope for VkMM.
+-	// globallycoherent is handled per-operation,
+-	// and we only need acquire release to ensure ordering.
+-	spv::Scope memory_scope;
+-	if (needs_device_memory_scope && impl.execution_mode_meta.memory_model == spv::MemoryModelGLSL450)
+-		memory_scope = spv::ScopeDevice;
+-	else
+-		memory_scope = spv::ScopeWorkgroup;
++	{
++		memory_scope =
++				impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan
++					? spv::ScopeQueueFamily
++					: spv::ScopeDevice;
++	}
+ 
+ 	op->add_id(builder.makeUintConstant(memory_scope));
+ 
+@@ -405,14 +403,14 @@ static bool emit_barrier(Converter::Impl &impl, uint32_t memory_flags, uint32_t
+ 		semantics |= spv::MemorySemanticsUniformMemoryMask;
+ 	if ((memory_flags & DXIL::MemoryTypeUavBit) != 0)
+ 		semantics |= spv::MemorySemanticsImageMemoryMask;
+-	if ((memory_flags & DXIL::MemoryTypeGroupSharedBit) != 0)
+-		semantics |= spv::MemorySemanticsWorkgroupMemoryMask;
+ 
+-	if (impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan)
+-		semantics |= spv::MemorySemanticsMakeAvailableMask | spv::MemorySemanticsMakeVisibleMask;
++	if (stage_supports_workgroups(impl) && (memory_flags & DXIL::MemoryTypeGroupSharedBit) != 0)
++		semantics |= spv::MemorySemanticsWorkgroupMemoryMask;
+ 
+ 	op->add_id(builder.makeUintConstant(semantics));
+-	impl.add(op);
++
++	if (memory_scope != spv::ScopeInvocation || is_sync)
++		impl.add(op);
+ 
+ 	return true;
+ }
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index bb857f2c..10829d2e 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -1881,9 +1881,11 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
+ 
+ 	if (remapped_type_id != 0)
+ 	{
++		bool auto_visibility = addr_space == DXIL::AddressSpace::GroupShared;
++
+ 		Operation *load_op = impl.allocate(spv::OpLoad, remapped_type_id);
+ 		load_op->add_id(value_id);
+-		add_vkmm_access_qualifiers(impl, load_op, { non_private });
++		add_vkmm_access_qualifiers(impl, load_op, { non_private, auto_visibility, spv::ScopeWorkgroup });
+ 		impl.add(load_op);
+ 
+ 		if (needs_group_shared_auto_barrier(impl, instruction->getPointerOperand()))
+@@ -1916,6 +1918,7 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
+ 		}
+ 
+ 		bool auto_visibility = false;
++		spv::Scope auto_scope = spv::ScopeQueueFamily;
+ 
+ 		// For NodeIO, we always have to tag with aligned mask.
+ 		if (addr_space == DXIL::AddressSpace::PhysicalNodeIO)
+@@ -1928,8 +1931,13 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
+ 
+ 			auto_visibility = vkmm_requires_auto_visibility(impl, instruction->getPointerOperand());
+ 		}
++		else if (addr_space == DXIL::AddressSpace::GroupShared)
++		{
++			auto_visibility = true;
++			auto_scope = spv::ScopeWorkgroup;
++		}
+ 
+-		add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility });
++		add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility, auto_scope });
+ 
+ 		if (op->op == spv::PseudoOpMaskedLoad)
+ 		{
+@@ -1990,6 +1998,7 @@ bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instru
+ 	                   storage != spv::StorageClassTaskPayloadWorkgroupEXT &&
+ 	                   impl.execution_mode_meta.memory_model == spv::MemoryModelVulkan;
+ 	bool auto_visibility = false;
++	spv::Scope auto_scope = spv::ScopeQueueFamily;
+ 
+ 	// For NodeIO, we always have to tag with aligned mask.
+ 	if (addr_space == DXIL::AddressSpace::PhysicalNodeIO)
+@@ -2002,8 +2011,14 @@ bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instru
+ 
+ 		auto_visibility = vkmm_requires_auto_visibility(impl, instruction->getOperand(1));
+ 	}
++	else if (storage == spv::StorageClassWorkgroup)
++	{
++		// Groupshared is implicitly coherent.
++		auto_visibility = true;
++		auto_scope = spv::ScopeWorkgroup;
++	}
+ 
+-	add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility });
++	add_vkmm_access_qualifiers(impl, op, { non_private, auto_visibility, auto_scope });
+ 
+ 	if (op->op == spv::PseudoOpMaskedStore)
+ 	{
+diff --git a/reference/shaders/ags/cs_wmma_fp8_fp32_conversions.sm66.ssbo.full-wmma.comp b/reference/shaders/ags/cs_wmma_fp8_fp32_conversions.sm66.ssbo.full-wmma.comp
+index 1545610e..acba7439 100644
+--- a/reference/shaders/ags/cs_wmma_fp8_fp32_conversions.sm66.ssbo.full-wmma.comp
++++ b/reference/shaders/ags/cs_wmma_fp8_fp32_conversions.sm66.ssbo.full-wmma.comp
+@@ -33,13 +33,13 @@ void main()
+     barrier();
+     subgroupMemoryBarrierShared();
+     subgroupBarrier();
+-    coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseAccumulator> _44;
+-    coopMatLoad(_44, _24, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
++    coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseAccumulator> _45;
++    coopMatLoad(_45, _24, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+     subgroupMemoryBarrierShared();
+     subgroupBarrier();
+     if (gl_LocalInvocationIndex == 0u)
+     {
+-        _20._m0[ByteAddressMask(gl_WorkGroupID.x, 4u)] = floatBitsToUint((coopmat<float, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseAccumulator>(_44))[0]);
++        _20._m0[ByteAddressMask(gl_WorkGroupID.x, 4u)] = floatBitsToUint((coopmat<float, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseAccumulator>(_45))[0]);
+     }
+ }
+ 
+@@ -50,7 +50,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 67
++; Bound: 68
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability Float16
+@@ -69,9 +69,9 @@ OpExecutionMode %15 LocalSize 32 1 1
+ OpExecutionMode %15 DenormPreserve 16
+ OpName %15 "main"
+ OpName %18 "SSBO"
+-OpName %54 "ByteAddressMask"
+-OpName %52 "index"
+-OpName %53 "stride"
++OpName %55 "ByteAddressMask"
++OpName %53 "index"
++OpName %54 "stride"
+ OpDecorate %17 ArrayStride 4
+ OpMemberDecorate %18 0 Offset 0
+ OpDecorate %18 Block
+@@ -110,16 +110,17 @@ OpDecorate %30 BuiltIn WorkgroupId
+ %34 = OpTypeInt 8 0
+ %39 = OpTypePointer Workgroup %2
+ %41 = OpConstant %2 32
+-%42 = OpConstant %2 24840
+-%48 = OpTypeBool
+-%51 = OpTypeFunction %2 %2 %2
+-%57 = OpConstant %2 4294967295
+-%60 = OpConstant %2 4
+-%61 = OpTypePointer StorageBuffer %2
++%42 = OpConstant %2 264
++%44 = OpConstant %2 24840
++%49 = OpTypeBool
++%52 = OpTypeFunction %2 %2 %2
++%58 = OpConstant %2 4294967295
++%61 = OpConstant %2 4
++%62 = OpTypePointer StorageBuffer %2
+ %15 = OpFunction %13 None %14
+ %16 = OpLabel
+-OpBranch %63
+-%63 = OpLabel
++OpBranch %64
++%64 = OpLabel
+ %27 = OpLoad %2 %26
+ %31 = OpAccessChain %25 %30 %3
+ %32 = OpLoad %2 %31
+@@ -131,32 +132,32 @@ OpBranch %63
+ OpCooperativeMatrixStoreKHR %40 %38 %3 %41 NonPrivatePointer
+ OpControlBarrier %9 %9 %42
+ %43 = OpAccessChain %39 %24 %3
+-OpControlBarrier %6 %6 %42
+-%44 = OpCooperativeMatrixLoadKHR %10 %43 %3 %41 NonPrivatePointer
+-OpControlBarrier %6 %6 %42
+-%45 = OpFConvert %12 %44
+-%46 = OpCompositeExtract %11 %45 0
+-%47 = OpBitcast %2 %46
+-%49 = OpIEqual %48 %27 %3
+-OpSelectionMerge %65 None
+-OpBranchConditional %49 %64 %65
+-%64 = OpLabel
+-%50 = OpShiftLeftLogical %2 %32 %9
+-%59 = OpFunctionCall %2 %54 %32 %60
+-%62 = OpAccessChain %61 %20 %3 %59
+-OpStore %62 %47 NonPrivatePointer
+-OpBranch %65
++OpControlBarrier %6 %6 %44
++%45 = OpCooperativeMatrixLoadKHR %10 %43 %3 %41 NonPrivatePointer
++OpControlBarrier %6 %6 %44
++%46 = OpFConvert %12 %45
++%47 = OpCompositeExtract %11 %46 0
++%48 = OpBitcast %2 %47
++%50 = OpIEqual %49 %27 %3
++OpSelectionMerge %66 None
++OpBranchConditional %50 %65 %66
+ %65 = OpLabel
++%51 = OpShiftLeftLogical %2 %32 %9
++%60 = OpFunctionCall %2 %55 %32 %61
++%63 = OpAccessChain %62 %20 %3 %60
++OpStore %63 %48 NonPrivatePointer
+ OpBranch %66
+ %66 = OpLabel
++OpBranch %67
++%67 = OpLabel
+ OpReturn
+ OpFunctionEnd
+-%54 = OpFunction %2 None %51
+-%52 = OpFunctionParameter %2
++%55 = OpFunction %2 None %52
+ %53 = OpFunctionParameter %2
+-%55 = OpLabel
+-%56 = OpUDiv %2 %57 %53
+-%58 = OpBitwiseAnd %2 %52 %56
+-OpReturnValue %58
++%54 = OpFunctionParameter %2
++%56 = OpLabel
++%57 = OpUDiv %2 %58 %54
++%59 = OpBitwiseAnd %2 %53 %57
++OpReturnValue %59
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/ags/cs_wmma_lds_transpose.sm66.ssbo.comp b/reference/shaders/ags/cs_wmma_lds_transpose.sm66.ssbo.comp
+index e0e7dfd1..58651317 100644
+--- a/reference/shaders/ags/cs_wmma_lds_transpose.sm66.ssbo.comp
++++ b/reference/shaders/ags/cs_wmma_lds_transpose.sm66.ssbo.comp
+@@ -34,17 +34,17 @@ void main()
+     barrier();
+     subgroupMemoryBarrierShared();
+     subgroupBarrier();
+-    coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseA> _38;
+-    coopMatLoad(_38, _28, 0u, 32u, gl_CooperativeMatrixLayoutColumnMajor);
++    coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseA> _39;
++    coopMatLoad(_39, _28, 0u, 32u, gl_CooperativeMatrixLayoutColumnMajor);
+     subgroupMemoryBarrierShared();
+     subgroupBarrier();
+     subgroupMemoryBarrierShared();
+     subgroupBarrier();
+-    coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _40;
+-    coopMatLoad(_40, _28, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
++    coopmat<float16_t, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseB> _41;
++    coopMatLoad(_41, _28, 0u, 32u, gl_CooperativeMatrixLayoutRowMajor);
+     subgroupMemoryBarrierShared();
+     subgroupBarrier();
+-    coopMatStore(coopMatMulAdd(_38, _40, coopmat<float, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseAccumulator>(0.0), 0), _24._m0, 0u, 64u, gl_CooperativeMatrixLayoutRowMajor);
++    coopMatStore(coopMatMulAdd(_39, _41, coopmat<float, gl_ScopeSubgroup, 16u, 16u, gl_MatrixUseAccumulator>(0.0), 0), _24._m0, 0u, 64u, gl_CooperativeMatrixLayoutRowMajor);
+ }
+ 
+ 
+@@ -54,7 +54,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 47
++; Bound: 48
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability Float16
+@@ -115,30 +115,31 @@ OpDecorate %24 NonReadable
+ %30 = OpTypePointer StorageBuffer %16
+ %32 = OpConstant %2 32
+ %34 = OpTypePointer Workgroup %2
+-%36 = OpConstant %2 24840
+-%41 = OpConstant %9 0
+-%42 = OpConstantComposite %11 %41
+-%45 = OpConstant %2 64
++%36 = OpConstant %2 264
++%38 = OpConstant %2 24840
++%42 = OpConstant %9 0
++%43 = OpConstantComposite %11 %42
++%46 = OpConstant %2 64
+ %14 = OpFunction %12 None %13
+ %15 = OpLabel
+-OpBranch %46
+-%46 = OpLabel
++OpBranch %47
++%47 = OpLabel
+ %31 = OpAccessChain %30 %20 %3 %3
+ %33 = OpCooperativeMatrixLoadKHR %5 %31 %3 %32 NonPrivatePointer
+ %35 = OpAccessChain %34 %28 %3
+ OpCooperativeMatrixStoreKHR %35 %33 %3 %32 NonPrivatePointer
+ OpControlBarrier %10 %10 %36
+ %37 = OpAccessChain %34 %28 %3
+-OpControlBarrier %6 %6 %36
+-%38 = OpCooperativeMatrixLoadKHR %5 %37 %7 %32 NonPrivatePointer
+-OpControlBarrier %6 %6 %36
+-%39 = OpAccessChain %34 %28 %3
+-OpControlBarrier %6 %6 %36
+-%40 = OpCooperativeMatrixLoadKHR %8 %39 %3 %32 NonPrivatePointer
+-OpControlBarrier %6 %6 %36
+-%43 = OpCooperativeMatrixMulAddKHR %11 %38 %40 %42
+-%44 = OpAccessChain %30 %24 %3 %3
+-OpCooperativeMatrixStoreKHR %44 %43 %3 %45 NonPrivatePointer
++OpControlBarrier %6 %6 %38
++%39 = OpCooperativeMatrixLoadKHR %5 %37 %7 %32 NonPrivatePointer
++OpControlBarrier %6 %6 %38
++%40 = OpAccessChain %34 %28 %3
++OpControlBarrier %6 %6 %38
++%41 = OpCooperativeMatrixLoadKHR %8 %40 %3 %32 NonPrivatePointer
++OpControlBarrier %6 %6 %38
++%44 = OpCooperativeMatrixMulAddKHR %11 %39 %41 %43
++%45 = OpAccessChain %30 %24 %3 %3
++OpCooperativeMatrixStoreKHR %45 %44 %3 %46 NonPrivatePointer
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/auto-barrier/complex-loop.auto-group-shared-barrier.comp b/reference/shaders/auto-barrier/complex-loop.auto-group-shared-barrier.comp
+index af9fde43..1cbc804f 100644
+--- a/reference/shaders/auto-barrier/complex-loop.auto-group-shared-barrier.comp
++++ b/reference/shaders/auto-barrier/complex-loop.auto-group-shared-barrier.comp
+@@ -23,25 +23,25 @@ void main()
+         imageStore(_8, int(gl_LocalInvocationIndex), uvec4(_12[gl_LocalInvocationIndex ^ 31u]));
+         imageStore(_8, int(gl_LocalInvocationIndex), uvec4(_12[gl_LocalInvocationIndex ^ 15u]));
+         _46 = 0u;
+-        uint _35;
++        uint _36;
+         bool _42;
+         for (;;)
+         {
+-            uint _34 = _46;
++            uint _35 = _46;
+             subgroupMemoryBarrierShared();
+             subgroupBarrier();
+-            uint _36 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
+-            uint _39 = atomicOr(_12[gl_LocalInvocationIndex], _36);
++            uint _37 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
++            uint _39 = atomicOr(_12[gl_LocalInvocationIndex], _37);
+             uint _40 = atomicXor(_12[gl_LocalInvocationIndex], _39);
+-            _35 = _34 + 1u;
+-            _42 = _35 == 4u;
++            _36 = _35 + 1u;
++            _42 = _36 == 4u;
+             if (_42)
+             {
+                 break;
+             }
+             else
+             {
+-                _46 = _35;
++                _46 = _36;
+                 continue;
+             }
+         }
+@@ -96,10 +96,10 @@ OpDecorate %15 BuiltIn LocalInvocationIndex
+ %18 = OpConstant %5 0
+ %20 = OpTypePointer Workgroup %5
+ %22 = OpConstant %5 40
+-%24 = OpConstant %5 31
+-%27 = OpTypeVector %5 4
+-%30 = OpConstant %5 15
+-%37 = OpConstant %5 2
++%23 = OpConstant %5 2
++%25 = OpConstant %5 31
++%28 = OpTypeVector %5 4
++%31 = OpConstant %5 15
+ %38 = OpConstant %5 1
+ %41 = OpTypeBool
+ %43 = OpConstant %5 4
+@@ -120,29 +120,29 @@ OpBranch %49
+ %17 = OpLoad %5 %47
+ OpControlBarrier %57 %57 %58
+ %21 = OpAccessChain %20 %12 %16
+-OpStore %21 %22 NonPrivatePointer
+-%23 = OpBitwiseXor %5 %16 %24
+-%25 = OpAccessChain %20 %12 %23
++OpStore %21 %22 MakePointerAvailable|NonPrivatePointer %23
++%24 = OpBitwiseXor %5 %16 %25
++%26 = OpAccessChain %20 %12 %24
+ OpControlBarrier %57 %57 %58
+-%26 = OpLoad %5 %25 NonPrivatePointer
+-%28 = OpCompositeConstruct %27 %26 %26 %26 %26
+-OpImageWrite %13 %16 %28 NonPrivateTexel
+-%29 = OpBitwiseXor %5 %16 %30
+-%31 = OpAccessChain %20 %12 %29
+-%32 = OpLoad %5 %31 NonPrivatePointer
+-%33 = OpCompositeConstruct %27 %32 %32 %32 %32
+-OpImageWrite %13 %16 %33 NonPrivateTexel
++%27 = OpLoad %5 %26 MakePointerVisible|NonPrivatePointer %23
++%29 = OpCompositeConstruct %28 %27 %27 %27 %27
++OpImageWrite %13 %16 %29 NonPrivateTexel
++%30 = OpBitwiseXor %5 %16 %31
++%32 = OpAccessChain %20 %12 %30
++%33 = OpLoad %5 %32 MakePointerVisible|NonPrivatePointer %23
++%34 = OpCompositeConstruct %28 %33 %33 %33 %33
++OpImageWrite %13 %16 %34 NonPrivateTexel
+ OpStore %46 %18
+ OpLoopMerge %55 %54 None
+ OpBranch %50
+ %50 = OpLabel
+-%34 = OpLoad %5 %46
++%35 = OpLoad %5 %46
+ OpControlBarrier %57 %57 %58
+-%36 = OpAtomicIAdd %5 %21 %37 %18 %38
+-%39 = OpAtomicOr %5 %21 %37 %18 %36
+-%40 = OpAtomicXor %5 %21 %37 %18 %39
+-%35 = OpIAdd %5 %34 %38
+-%42 = OpIEqual %41 %35 %43
++%37 = OpAtomicIAdd %5 %21 %23 %18 %38
++%39 = OpAtomicOr %5 %21 %23 %18 %37
++%40 = OpAtomicXor %5 %21 %23 %18 %39
++%36 = OpIAdd %5 %35 %38
++%42 = OpIEqual %41 %36 %43
+ OpLoopMerge %53 %52 None
+ OpBranch %51
+ %51 = OpLabel
+@@ -151,7 +151,7 @@ OpBranchConditional %42 %53 %52
+ %59 = OpLabel
+ OpUnreachable
+ %52 = OpLabel
+-OpStore %46 %35
++OpStore %46 %36
+ OpBranch %50
+ %53 = OpLabel
+ %19 = OpIAdd %5 %17 %38
+diff --git a/reference/shaders/auto-barrier/inner-to-inner.auto-group-shared-barrier.comp b/reference/shaders/auto-barrier/inner-to-inner.auto-group-shared-barrier.comp
+index 2b1cab42..8310d3a7 100644
+--- a/reference/shaders/auto-barrier/inner-to-inner.auto-group-shared-barrier.comp
++++ b/reference/shaders/auto-barrier/inner-to-inner.auto-group-shared-barrier.comp
+@@ -39,7 +39,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 56
++; Bound: 57
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -73,58 +73,59 @@ OpDecorate %17 BuiltIn LocalInvocationIndex
+ %25 = OpTypeVector %5 4
+ %29 = OpConstant %5 1
+ %30 = OpTypePointer Workgroup %5
+-%39 = OpConstant %5 50
+-%41 = OpConstant %5 31
+-%54 = OpConstant %5 3
+-%55 = OpConstant %5 24840
++%32 = OpConstant %5 2
++%40 = OpConstant %5 50
++%42 = OpConstant %5 31
++%55 = OpConstant %5 3
++%56 = OpConstant %5 24840
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+-OpBranch %45
+-%45 = OpLabel
++OpBranch %46
++%46 = OpLabel
+ %14 = OpLoad %6 %9
+ %15 = OpLoad %6 %8
+ %18 = OpLoad %5 %17
+ %20 = OpULessThan %19 %18 %21
+ %22 = OpIAdd %5 %18 %23
+-OpSelectionMerge %48 None
+-OpBranchConditional %20 %47 %46
+-%46 = OpLabel
++OpSelectionMerge %49 None
++OpBranchConditional %20 %48 %47
++%47 = OpLabel
+ %24 = OpIAdd %5 %18 %23
+ %26 = OpImageRead %25 %14 %24 NonPrivateTexel
+ %27 = OpCompositeExtract %5 %26 0
+ %28 = OpBitwiseXor %5 %18 %29
+ %31 = OpAccessChain %30 %13 %28
+-OpStore %31 %27 NonPrivatePointer
+-OpBranch %48
+-%47 = OpLabel
+-%32 = OpIAdd %5 %18 %23
+-%33 = OpImageRead %25 %15 %32 NonPrivateTexel
+-%34 = OpCompositeExtract %5 %33 0
+-%35 = OpAccessChain %30 %13 %18
+-OpStore %35 %34 NonPrivatePointer
+-OpBranch %48
++OpStore %31 %27 MakePointerAvailable|NonPrivatePointer %32
++OpBranch %49
+ %48 = OpLabel
+-OpControlBarrier %54 %54 %55
+-OpSelectionMerge %52 None
+-OpBranchConditional %20 %49 %52
++%33 = OpIAdd %5 %18 %23
++%34 = OpImageRead %25 %15 %33 NonPrivateTexel
++%35 = OpCompositeExtract %5 %34 0
++%36 = OpAccessChain %30 %13 %18
++OpStore %36 %35 MakePointerAvailable|NonPrivatePointer %32
++OpBranch %49
+ %49 = OpLabel
+-%36 = OpImageRead %25 %15 %18 NonPrivateTexel
+-%37 = OpCompositeExtract %5 %36 0
+-%38 = OpIEqual %19 %37 %39
+-OpSelectionMerge %51 None
+-OpBranchConditional %38 %50 %51
++OpControlBarrier %55 %55 %56
++OpSelectionMerge %53 None
++OpBranchConditional %20 %50 %53
+ %50 = OpLabel
+-%40 = OpBitwiseXor %5 %18 %41
+-%42 = OpAccessChain %30 %13 %40
+-%43 = OpLoad %5 %42 NonPrivatePointer
+-%44 = OpCompositeConstruct %25 %43 %43 %43 %43
+-OpImageWrite %15 %18 %44 NonPrivateTexel
+-OpBranch %51
++%37 = OpImageRead %25 %15 %18 NonPrivateTexel
++%38 = OpCompositeExtract %5 %37 0
++%39 = OpIEqual %19 %38 %40
++OpSelectionMerge %52 None
++OpBranchConditional %39 %51 %52
+ %51 = OpLabel
++%41 = OpBitwiseXor %5 %18 %42
++%43 = OpAccessChain %30 %13 %41
++%44 = OpLoad %5 %43 MakePointerVisible|NonPrivatePointer %32
++%45 = OpCompositeConstruct %25 %44 %44 %44 %44
++OpImageWrite %15 %18 %45 NonPrivateTexel
+ OpBranch %52
+ %52 = OpLabel
+ OpBranch %53
+ %53 = OpLabel
++OpBranch %54
++%54 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/auto-barrier/inner-to-outer.auto-group-shared-barrier.comp b/reference/shaders/auto-barrier/inner-to-outer.auto-group-shared-barrier.comp
+index 5d08c80e..7b43b84c 100644
+--- a/reference/shaders/auto-barrier/inner-to-outer.auto-group-shared-barrier.comp
++++ b/reference/shaders/auto-barrier/inner-to-outer.auto-group-shared-barrier.comp
+@@ -30,7 +30,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 33
++; Bound: 34
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -56,35 +56,36 @@ OpDecorate %13 BuiltIn LocalInvocationIndex
+ %17 = OpConstant %5 16
+ %18 = OpTypeVector %5 4
+ %22 = OpConstant %5 50
+-%31 = OpConstant %5 3
+-%32 = OpConstant %5 24840
++%24 = OpConstant %5 2
++%32 = OpConstant %5 3
++%33 = OpConstant %5 24840
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+-OpBranch %25
+-%25 = OpLabel
++OpBranch %26
++%26 = OpLabel
+ %11 = OpLoad %6 %8
+ %14 = OpLoad %5 %13
+ %16 = OpULessThan %15 %14 %17
+-OpSelectionMerge %29 None
+-OpBranchConditional %16 %26 %29
+-%26 = OpLabel
++OpSelectionMerge %30 None
++OpBranchConditional %16 %27 %30
++%27 = OpLabel
+ %19 = OpImageRead %18 %11 %14 NonPrivateTexel
+ %20 = OpCompositeExtract %5 %19 0
+ %21 = OpIEqual %15 %20 %22
+-OpSelectionMerge %28 None
+-OpBranchConditional %21 %27 %28
+-%27 = OpLabel
+-OpStore %10 %22 NonPrivatePointer
+-OpBranch %28
++OpSelectionMerge %29 None
++OpBranchConditional %21 %28 %29
+ %28 = OpLabel
++OpStore %10 %22 NonPrivatePointer
+ OpBranch %29
+ %29 = OpLabel
+ OpBranch %30
+ %30 = OpLabel
+-OpControlBarrier %31 %31 %32
+-%23 = OpLoad %5 %10 NonPrivatePointer
+-%24 = OpCompositeConstruct %18 %23 %23 %23 %23
+-OpImageWrite %11 %14 %24 NonPrivateTexel
++OpBranch %31
++%31 = OpLabel
++OpControlBarrier %32 %32 %33
++%23 = OpLoad %5 %10 MakePointerVisible|NonPrivatePointer %24
++%25 = OpCompositeConstruct %18 %23 %23 %23 %23
++OpImageWrite %11 %14 %25 NonPrivateTexel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/auto-barrier/outer-to-inner.auto-group-shared-barrier.comp b/reference/shaders/auto-barrier/outer-to-inner.auto-group-shared-barrier.comp
+index 676c59d7..106d7b8e 100644
+--- a/reference/shaders/auto-barrier/outer-to-inner.auto-group-shared-barrier.comp
++++ b/reference/shaders/auto-barrier/outer-to-inner.auto-group-shared-barrier.comp
+@@ -30,7 +30,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 45
++; Bound: 46
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -57,16 +57,17 @@ OpDecorate %15 BuiltIn LocalInvocationIndex
+ %18 = OpConstant %5 1024
+ %20 = OpTypeVector %5 4
+ %23 = OpTypePointer Workgroup %5
+-%25 = OpTypeBool
+-%27 = OpConstant %5 16
+-%31 = OpConstant %5 50
+-%33 = OpConstant %5 31
+-%43 = OpConstant %5 3
+-%44 = OpConstant %5 24840
++%25 = OpConstant %5 2
++%26 = OpTypeBool
++%28 = OpConstant %5 16
++%32 = OpConstant %5 50
++%34 = OpConstant %5 31
++%44 = OpConstant %5 3
++%45 = OpConstant %5 24840
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+-OpBranch %37
+-%37 = OpLabel
++OpBranch %38
++%38 = OpLabel
+ %13 = OpLoad %6 %8
+ %16 = OpLoad %5 %15
+ %17 = OpIAdd %5 %16 %18
+@@ -74,29 +75,29 @@ OpBranch %37
+ %21 = OpImageRead %20 %13 %19 NonPrivateTexel
+ %22 = OpCompositeExtract %5 %21 0
+ %24 = OpAccessChain %23 %12 %16
+-OpStore %24 %22 NonPrivatePointer
+-%26 = OpULessThan %25 %16 %27
+-OpControlBarrier %43 %43 %44
+-OpSelectionMerge %41 None
+-OpBranchConditional %26 %38 %41
+-%38 = OpLabel
+-%28 = OpImageRead %20 %13 %16 NonPrivateTexel
+-%29 = OpCompositeExtract %5 %28 0
+-%30 = OpIEqual %25 %29 %31
+-OpSelectionMerge %40 None
+-OpBranchConditional %30 %39 %40
++OpStore %24 %22 MakePointerAvailable|NonPrivatePointer %25
++%27 = OpULessThan %26 %16 %28
++OpControlBarrier %44 %44 %45
++OpSelectionMerge %42 None
++OpBranchConditional %27 %39 %42
+ %39 = OpLabel
+-%32 = OpBitwiseXor %5 %16 %33
+-%34 = OpAccessChain %23 %12 %32
+-%35 = OpLoad %5 %34 NonPrivatePointer
+-%36 = OpCompositeConstruct %20 %35 %35 %35 %35
+-OpImageWrite %13 %16 %36 NonPrivateTexel
+-OpBranch %40
++%29 = OpImageRead %20 %13 %16 NonPrivateTexel
++%30 = OpCompositeExtract %5 %29 0
++%31 = OpIEqual %26 %30 %32
++OpSelectionMerge %41 None
++OpBranchConditional %31 %40 %41
+ %40 = OpLabel
++%33 = OpBitwiseXor %5 %16 %34
++%35 = OpAccessChain %23 %12 %33
++%36 = OpLoad %5 %35 MakePointerVisible|NonPrivatePointer %25
++%37 = OpCompositeConstruct %20 %36 %36 %36 %36
++OpImageWrite %13 %16 %37 NonPrivateTexel
+ OpBranch %41
+ %41 = OpLabel
+ OpBranch %42
+ %42 = OpLabel
++OpBranch %43
++%43 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/auto-barrier/single-block-loop.auto-group-shared-barrier.comp b/reference/shaders/auto-barrier/single-block-loop.auto-group-shared-barrier.comp
+index b6770bc5..4fcc3bdc 100644
+--- a/reference/shaders/auto-barrier/single-block-loop.auto-group-shared-barrier.comp
++++ b/reference/shaders/auto-barrier/single-block-loop.auto-group-shared-barrier.comp
+@@ -21,7 +21,7 @@ void main()
+         imageStore(_8, int(gl_LocalInvocationIndex), uvec4(_12[gl_LocalInvocationIndex ^ 15u]));
+         subgroupMemoryBarrierShared();
+         subgroupBarrier();
+-        uint _34 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
++        uint _35 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
+         uint _37 = atomicOr(_12[gl_LocalInvocationIndex], 1u);
+         uint _38 = atomicXor(_12[gl_LocalInvocationIndex], 1u);
+         _19 = _17 + 1u;
+@@ -78,10 +78,10 @@ OpDecorate %15 BuiltIn LocalInvocationIndex
+ %18 = OpConstant %5 0
+ %20 = OpTypePointer Workgroup %5
+ %22 = OpConstant %5 40
+-%24 = OpConstant %5 31
+-%27 = OpTypeVector %5 4
+-%30 = OpConstant %5 15
+-%35 = OpConstant %5 2
++%23 = OpConstant %5 2
++%25 = OpConstant %5 31
++%28 = OpTypeVector %5 4
++%31 = OpConstant %5 15
+ %36 = OpConstant %5 1
+ %39 = OpTypeBool
+ %41 = OpConstant %5 4
+@@ -100,22 +100,22 @@ OpBranch %45
+ %45 = OpLabel
+ %17 = OpLoad %5 %43
+ %21 = OpAccessChain %20 %12 %16
+-OpStore %21 %22 NonPrivatePointer
+-%23 = OpBitwiseXor %5 %16 %24
+-%25 = OpAccessChain %20 %12 %23
++OpStore %21 %22 MakePointerAvailable|NonPrivatePointer %23
++%24 = OpBitwiseXor %5 %16 %25
++%26 = OpAccessChain %20 %12 %24
+ OpControlBarrier %50 %50 %51
+-%26 = OpLoad %5 %25 NonPrivatePointer
+-%28 = OpCompositeConstruct %27 %26 %26 %26 %26
+-OpImageWrite %13 %16 %28 NonPrivateTexel
+-%29 = OpBitwiseXor %5 %16 %30
+-%31 = OpAccessChain %20 %12 %29
+-%32 = OpLoad %5 %31 NonPrivatePointer
+-%33 = OpCompositeConstruct %27 %32 %32 %32 %32
+-OpImageWrite %13 %16 %33 NonPrivateTexel
++%27 = OpLoad %5 %26 MakePointerVisible|NonPrivatePointer %23
++%29 = OpCompositeConstruct %28 %27 %27 %27 %27
++OpImageWrite %13 %16 %29 NonPrivateTexel
++%30 = OpBitwiseXor %5 %16 %31
++%32 = OpAccessChain %20 %12 %30
++%33 = OpLoad %5 %32 MakePointerVisible|NonPrivatePointer %23
++%34 = OpCompositeConstruct %28 %33 %33 %33 %33
++OpImageWrite %13 %16 %34 NonPrivateTexel
+ OpControlBarrier %50 %50 %51
+-%34 = OpAtomicIAdd %5 %21 %35 %18 %36
+-%37 = OpAtomicOr %5 %21 %35 %18 %36
+-%38 = OpAtomicXor %5 %21 %35 %18 %36
++%35 = OpAtomicIAdd %5 %21 %23 %18 %36
++%37 = OpAtomicOr %5 %21 %23 %18 %36
++%38 = OpAtomicXor %5 %21 %23 %18 %36
+ %19 = OpIAdd %5 %17 %36
+ %40 = OpIEqual %39 %19 %41
+ OpControlBarrier %50 %50 %51
+diff --git a/reference/shaders/auto-barrier/single-block.auto-group-shared-barrier.comp b/reference/shaders/auto-barrier/single-block.auto-group-shared-barrier.comp
+index d335b8da..9ab907c1 100644
+--- a/reference/shaders/auto-barrier/single-block.auto-group-shared-barrier.comp
++++ b/reference/shaders/auto-barrier/single-block.auto-group-shared-barrier.comp
+@@ -15,7 +15,7 @@ void main()
+     imageStore(_8, int(gl_LocalInvocationIndex), uvec4(_12[gl_LocalInvocationIndex ^ 15u]));
+     subgroupMemoryBarrierShared();
+     subgroupBarrier();
+-    uint _31 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
++    uint _32 = atomicAdd(_12[gl_LocalInvocationIndex], 1u);
+     uint _35 = atomicOr(_12[gl_LocalInvocationIndex], 1u);
+     uint _36 = atomicXor(_12[gl_LocalInvocationIndex], 1u);
+ }
+@@ -57,10 +57,10 @@ OpDecorate %15 BuiltIn LocalInvocationIndex
+ %15 = OpVariable %14 Input
+ %17 = OpTypePointer Workgroup %5
+ %19 = OpConstant %5 40
+-%21 = OpConstant %5 31
+-%24 = OpTypeVector %5 4
+-%27 = OpConstant %5 15
+-%32 = OpConstant %5 2
++%20 = OpConstant %5 2
++%22 = OpConstant %5 31
++%25 = OpTypeVector %5 4
++%28 = OpConstant %5 15
+ %33 = OpConstant %5 0
+ %34 = OpConstant %5 1
+ %38 = OpConstant %5 3
+@@ -72,22 +72,22 @@ OpBranch %37
+ %13 = OpLoad %6 %8
+ %16 = OpLoad %5 %15
+ %18 = OpAccessChain %17 %12 %16
+-OpStore %18 %19 NonPrivatePointer
+-%20 = OpBitwiseXor %5 %16 %21
+-%22 = OpAccessChain %17 %12 %20
++OpStore %18 %19 MakePointerAvailable|NonPrivatePointer %20
++%21 = OpBitwiseXor %5 %16 %22
++%23 = OpAccessChain %17 %12 %21
+ OpControlBarrier %38 %38 %39
+-%23 = OpLoad %5 %22 NonPrivatePointer
+-%25 = OpCompositeConstruct %24 %23 %23 %23 %23
+-OpImageWrite %13 %16 %25 NonPrivateTexel
+-%26 = OpBitwiseXor %5 %16 %27
+-%28 = OpAccessChain %17 %12 %26
+-%29 = OpLoad %5 %28 NonPrivatePointer
+-%30 = OpCompositeConstruct %24 %29 %29 %29 %29
+-OpImageWrite %13 %16 %30 NonPrivateTexel
++%24 = OpLoad %5 %23 MakePointerVisible|NonPrivatePointer %20
++%26 = OpCompositeConstruct %25 %24 %24 %24 %24
++OpImageWrite %13 %16 %26 NonPrivateTexel
++%27 = OpBitwiseXor %5 %16 %28
++%29 = OpAccessChain %17 %12 %27
++%30 = OpLoad %5 %29 MakePointerVisible|NonPrivatePointer %20
++%31 = OpCompositeConstruct %25 %30 %30 %30 %30
++OpImageWrite %13 %16 %31 NonPrivateTexel
+ OpControlBarrier %38 %38 %39
+-%31 = OpAtomicIAdd %5 %18 %32 %33 %34
+-%35 = OpAtomicOr %5 %18 %32 %33 %34
+-%36 = OpAtomicXor %5 %18 %32 %33 %34
++%32 = OpAtomicIAdd %5 %18 %20 %33 %34
++%35 = OpAtomicOr %5 %18 %20 %33 %34
++%36 = OpAtomicXor %5 %18 %20 %33 %34
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp b/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp
+index 76e471c4..63db00ae 100644
+--- a/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp
++++ b/reference/shaders/control-flow/wave-size-dependent-loop-unroll.comp
+@@ -245,7 +245,7 @@ OpDecorate %22 BuiltIn SubgroupSize
+ %140 = OpConstant %5 31
+ %141 = OpConstant %10 31
+ %144 = OpConstantTrue %32
+-%145 = OpConstant %5 24840
++%145 = OpConstant %5 264
+ %169 = OpTypeVector %5 4
+ %178 = OpTypePointer Function %5
+ %180 = OpTypePointer Function %32
+@@ -386,19 +386,19 @@ OpBranch %199
+ %148 = OpIMul %5 %146 %53
+ %149 = OpIAdd %5 %20 %148
+ %150 = OpAccessChain %39 %13 %149
+-%151 = OpLoad %10 %150 NonPrivatePointer
++%151 = OpLoad %10 %150 MakePointerVisible|NonPrivatePointer %46
+ %152 = OpIMul %5 %146 %53
+ %153 = OpIAdd %5 %43 %152
+ %154 = OpAccessChain %39 %13 %153
+-%155 = OpLoad %10 %154 NonPrivatePointer
++%155 = OpLoad %10 %154 MakePointerVisible|NonPrivatePointer %46
+ %156 = OpIMul %5 %146 %53
+ %157 = OpIAdd %5 %46 %156
+ %158 = OpAccessChain %39 %13 %157
+-%159 = OpLoad %10 %158 NonPrivatePointer
++%159 = OpLoad %10 %158 MakePointerVisible|NonPrivatePointer %46
+ %160 = OpIMul %5 %146 %53
+ %161 = OpIAdd %5 %49 %160
+ %162 = OpAccessChain %39 %13 %161
+-%163 = OpLoad %10 %162 NonPrivatePointer
++%163 = OpLoad %10 %162 MakePointerVisible|NonPrivatePointer %46
+ %164 = OpIMul %5 %21 %53
+ %165 = OpBitcast %5 %151
+ %166 = OpBitcast %5 %155
+diff --git a/reference/shaders/dxil-builtin/barrier.comp b/reference/shaders/dxil-builtin/barrier.comp
+index 66a2be06..1008c350 100644
+--- a/reference/shaders/dxil-builtin/barrier.comp
++++ b/reference/shaders/dxil-builtin/barrier.comp
+@@ -49,13 +49,13 @@ OpDecorate %8 NonReadable
+ %11 = OpConstant %5 5
+ %12 = OpTypeVector %5 4
+ %14 = OpConstant %5 2
+-%15 = OpConstant %5 24840
++%15 = OpConstant %5 264
+ %16 = OpConstant %5 10
+-%18 = OpConstant %5 26952
++%18 = OpConstant %5 2376
+ %19 = OpConstant %5 15
+ %21 = OpConstant %5 20
+ %23 = OpConstant %5 30
+-%25 = OpConstant %5 26696
++%25 = OpConstant %5 2120
+ %26 = OpConstant %5 40
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+diff --git a/reference/shaders/dxil-builtin/compute-shader-derivatives-single-thread.sm66.ssbo.comp b/reference/shaders/dxil-builtin/compute-shader-derivatives-single-thread.sm66.ssbo.comp
+index f59eea41..eac8ec25 100644
+--- a/reference/shaders/dxil-builtin/compute-shader-derivatives-single-thread.sm66.ssbo.comp
++++ b/reference/shaders/dxil-builtin/compute-shader-derivatives-single-thread.sm66.ssbo.comp
+@@ -142,13 +142,13 @@ OpDecorate %32 BuiltIn GlobalInvocationId
+ %51 = OpTypeVector %5 4
+ %53 = OpTypeVector %5 2
+ %56 = OpTypePointer StorageBuffer %21
+-%65 = OpTypeSampledImage %9
+-%68 = OpTypeVector %5 3
+-%79 = OpTypeSampledImage %12
+-%92 = OpTypeSampledImage %15
+-%105 = OpTypeSampledImage %18
+-%116 = OpConstant %21 2
+-%117 = OpConstant %21 26696
++%59 = OpConstant %21 2
++%66 = OpTypeSampledImage %9
++%69 = OpTypeVector %5 3
++%80 = OpTypeSampledImage %12
++%93 = OpTypeSampledImage %15
++%106 = OpTypeSampledImage %18
++%117 = OpConstant %21 2120
+ %180 = OpTypeImage %5 2D 1 0 0 1 Unknown
+ %181 = OpTypeSampledImage %180
+ %195 = OpTypeImage %5 2D 1 1 0 1 Unknown
+@@ -175,65 +175,65 @@ OpBranch %322
+ %52 = OpImageSampleExplicitLod %51 %49 %54 Lod %50
+ %55 = OpCompositeExtract %5 %52 0
+ %57 = OpAccessChain %56 %25 %35 %36
+-%58 = OpLoad %21 %57 NonPrivatePointer
+-%59 = OpBitcast %5 %58
+-%60 = OpFAdd %5 %59 %55
+-%61 = OpBitcast %21 %60
+-%62 = OpAccessChain %56 %25 %35 %36
+-OpStore %62 %61 NonPrivatePointer
+-%63 = OpLoad %9 %11
+-%64 = OpLoad %26 %28
+-%66 = OpSampledImage %65 %63 %64
+-%69 = OpCompositeConstruct %68 %38 %40 %42
+-%67 = OpImageSampleExplicitLod %51 %66 %69 Lod %50
+-%70 = OpCompositeExtract %5 %67 0
+-%71 = OpAccessChain %56 %25 %35 %36
+-%72 = OpLoad %21 %71 NonPrivatePointer
+-%73 = OpBitcast %5 %72
+-%74 = OpFAdd %5 %73 %70
+-%75 = OpBitcast %21 %74
+-%76 = OpAccessChain %56 %25 %35 %36
+-OpStore %76 %75 NonPrivatePointer
+-%77 = OpLoad %12 %14
+-%78 = OpLoad %26 %28
+-%80 = OpSampledImage %79 %77 %78
+-%82 = OpCompositeConstruct %68 %38 %40 %42
+-%81 = OpImageSampleExplicitLod %51 %80 %82 Lod %50
+-%83 = OpCompositeExtract %5 %81 0
+-%84 = OpAccessChain %56 %25 %35 %36
+-%85 = OpLoad %21 %84 NonPrivatePointer
+-%86 = OpBitcast %5 %85
+-%87 = OpFAdd %5 %86 %83
+-%88 = OpBitcast %21 %87
+-%89 = OpAccessChain %56 %25 %35 %36
+-OpStore %89 %88 NonPrivatePointer
+-%90 = OpLoad %15 %17
+-%91 = OpLoad %26 %28
+-%93 = OpSampledImage %92 %90 %91
+-%95 = OpCompositeConstruct %51 %38 %40 %42 %44
+-%94 = OpImageSampleExplicitLod %51 %93 %95 Lod %50
+-%96 = OpCompositeExtract %5 %94 0
+-%97 = OpAccessChain %56 %25 %35 %36
+-%98 = OpLoad %21 %97 NonPrivatePointer
+-%99 = OpBitcast %5 %98
+-%100 = OpFAdd %5 %99 %96
+-%101 = OpBitcast %21 %100
+-%102 = OpAccessChain %56 %25 %35 %36
+-OpStore %102 %101 NonPrivatePointer
+-%103 = OpLoad %18 %20
+-%104 = OpLoad %26 %28
+-%106 = OpSampledImage %105 %103 %104
+-%108 = OpCompositeConstruct %68 %38 %40 %42
+-%107 = OpImageSampleExplicitLod %51 %106 %108 Lod %50
+-%109 = OpCompositeExtract %5 %107 0
+-%110 = OpAccessChain %56 %25 %35 %36
+-%111 = OpLoad %21 %110 NonPrivatePointer
+-%112 = OpBitcast %5 %111
+-%113 = OpFAdd %5 %112 %109
+-%114 = OpBitcast %21 %113
+-%115 = OpAccessChain %56 %25 %35 %36
+-OpStore %115 %114 NonPrivatePointer
+-OpControlBarrier %116 %116 %117
++%58 = OpLoad %21 %57 MakePointerVisible|NonPrivatePointer %59
++%60 = OpBitcast %5 %58
++%61 = OpFAdd %5 %60 %55
++%62 = OpBitcast %21 %61
++%63 = OpAccessChain %56 %25 %35 %36
++OpStore %63 %62 MakePointerAvailable|NonPrivatePointer %59
++%64 = OpLoad %9 %11
++%65 = OpLoad %26 %28
++%67 = OpSampledImage %66 %64 %65
++%70 = OpCompositeConstruct %69 %38 %40 %42
++%68 = OpImageSampleExplicitLod %51 %67 %70 Lod %50
++%71 = OpCompositeExtract %5 %68 0
++%72 = OpAccessChain %56 %25 %35 %36
++%73 = OpLoad %21 %72 MakePointerVisible|NonPrivatePointer %59
++%74 = OpBitcast %5 %73
++%75 = OpFAdd %5 %74 %71
++%76 = OpBitcast %21 %75
++%77 = OpAccessChain %56 %25 %35 %36
++OpStore %77 %76 MakePointerAvailable|NonPrivatePointer %59
++%78 = OpLoad %12 %14
++%79 = OpLoad %26 %28
++%81 = OpSampledImage %80 %78 %79
++%83 = OpCompositeConstruct %69 %38 %40 %42
++%82 = OpImageSampleExplicitLod %51 %81 %83 Lod %50
++%84 = OpCompositeExtract %5 %82 0
++%85 = OpAccessChain %56 %25 %35 %36
++%86 = OpLoad %21 %85 MakePointerVisible|NonPrivatePointer %59
++%87 = OpBitcast %5 %86
++%88 = OpFAdd %5 %87 %84
++%89 = OpBitcast %21 %88
++%90 = OpAccessChain %56 %25 %35 %36
++OpStore %90 %89 MakePointerAvailable|NonPrivatePointer %59
++%91 = OpLoad %15 %17
++%92 = OpLoad %26 %28
++%94 = OpSampledImage %93 %91 %92
++%96 = OpCompositeConstruct %51 %38 %40 %42 %44
++%95 = OpImageSampleExplicitLod %51 %94 %96 Lod %50
++%97 = OpCompositeExtract %5 %95 0
++%98 = OpAccessChain %56 %25 %35 %36
++%99 = OpLoad %21 %98 MakePointerVisible|NonPrivatePointer %59
++%100 = OpBitcast %5 %99
++%101 = OpFAdd %5 %100 %97
++%102 = OpBitcast %21 %101
++%103 = OpAccessChain %56 %25 %35 %36
++OpStore %103 %102 MakePointerAvailable|NonPrivatePointer %59
++%104 = OpLoad %18 %20
++%105 = OpLoad %26 %28
++%107 = OpSampledImage %106 %104 %105
++%109 = OpCompositeConstruct %69 %38 %40 %42
++%108 = OpImageSampleExplicitLod %51 %107 %109 Lod %50
++%110 = OpCompositeExtract %5 %108 0
++%111 = OpAccessChain %56 %25 %35 %36
++%112 = OpLoad %21 %111 MakePointerVisible|NonPrivatePointer %59
++%113 = OpBitcast %5 %112
++%114 = OpFAdd %5 %113 %110
++%115 = OpBitcast %21 %114
++%116 = OpAccessChain %56 %25 %35 %36
++OpStore %116 %115 MakePointerAvailable|NonPrivatePointer %59
++OpControlBarrier %59 %59 %117
+ %118 = OpLoad %6 %8
+ %119 = OpLoad %26 %28
+ %120 = OpSampledImage %48 %118 %119
+@@ -241,65 +241,65 @@ OpControlBarrier %116 %116 %117
+ %121 = OpImageSampleExplicitLod %51 %120 %122 Lod %50
+ %123 = OpCompositeExtract %5 %121 0
+ %124 = OpAccessChain %56 %25 %35 %36
+-%125 = OpLoad %21 %124 NonPrivatePointer
++%125 = OpLoad %21 %124 MakePointerVisible|NonPrivatePointer %59
+ %126 = OpBitcast %5 %125
+ %127 = OpFAdd %5 %126 %123
+ %128 = OpBitcast %21 %127
+ %129 = OpAccessChain %56 %25 %35 %36
+-OpStore %129 %128 NonPrivatePointer
++OpStore %129 %128 MakePointerAvailable|NonPrivatePointer %59
+ %130 = OpLoad %9 %11
+ %131 = OpLoad %26 %28
+-%132 = OpSampledImage %65 %130 %131
+-%134 = OpCompositeConstruct %68 %38 %40 %42
++%132 = OpSampledImage %66 %130 %131
++%134 = OpCompositeConstruct %69 %38 %40 %42
+ %133 = OpImageSampleExplicitLod %51 %132 %134 Lod %50
+ %135 = OpCompositeExtract %5 %133 0
+ %136 = OpAccessChain %56 %25 %35 %36
+-%137 = OpLoad %21 %136 NonPrivatePointer
++%137 = OpLoad %21 %136 MakePointerVisible|NonPrivatePointer %59
+ %138 = OpBitcast %5 %137
+ %139 = OpFAdd %5 %138 %135
+ %140 = OpBitcast %21 %139
+ %141 = OpAccessChain %56 %25 %35 %36
+-OpStore %141 %140 NonPrivatePointer
++OpStore %141 %140 MakePointerAvailable|NonPrivatePointer %59
+ %142 = OpLoad %12 %14
+ %143 = OpLoad %26 %28
+-%144 = OpSampledImage %79 %142 %143
+-%146 = OpCompositeConstruct %68 %38 %40 %42
++%144 = OpSampledImage %80 %142 %143
++%146 = OpCompositeConstruct %69 %38 %40 %42
+ %145 = OpImageSampleExplicitLod %51 %144 %146 Lod %50
+ %147 = OpCompositeExtract %5 %145 0
+ %148 = OpAccessChain %56 %25 %35 %36
+-%149 = OpLoad %21 %148 NonPrivatePointer
++%149 = OpLoad %21 %148 MakePointerVisible|NonPrivatePointer %59
+ %150 = OpBitcast %5 %149
+ %151 = OpFAdd %5 %150 %147
+ %152 = OpBitcast %21 %151
+ %153 = OpAccessChain %56 %25 %35 %36
+-OpStore %153 %152 NonPrivatePointer
++OpStore %153 %152 MakePointerAvailable|NonPrivatePointer %59
+ %154 = OpLoad %15 %17
+ %155 = OpLoad %26 %28
+-%156 = OpSampledImage %92 %154 %155
++%156 = OpSampledImage %93 %154 %155
+ %158 = OpCompositeConstruct %51 %38 %40 %42 %44
+ %157 = OpImageSampleExplicitLod %51 %156 %158 Lod %50
+ %159 = OpCompositeExtract %5 %157 0
+ %160 = OpAccessChain %56 %25 %35 %36
+-%161 = OpLoad %21 %160 NonPrivatePointer
++%161 = OpLoad %21 %160 MakePointerVisible|NonPrivatePointer %59
+ %162 = OpBitcast %5 %161
+ %163 = OpFAdd %5 %162 %159
+ %164 = OpBitcast %21 %163
+ %165 = OpAccessChain %56 %25 %35 %36
+-OpStore %165 %164 NonPrivatePointer
++OpStore %165 %164 MakePointerAvailable|NonPrivatePointer %59
+ %166 = OpLoad %18 %20
+ %167 = OpLoad %26 %28
+-%168 = OpSampledImage %105 %166 %167
+-%170 = OpCompositeConstruct %68 %38 %40 %42
++%168 = OpSampledImage %106 %166 %167
++%170 = OpCompositeConstruct %69 %38 %40 %42
+ %169 = OpImageSampleExplicitLod %51 %168 %170 Lod %50
+ %171 = OpCompositeExtract %5 %169 0
+ %172 = OpAccessChain %56 %25 %35 %36
+-%173 = OpLoad %21 %172 NonPrivatePointer
++%173 = OpLoad %21 %172 MakePointerVisible|NonPrivatePointer %59
+ %174 = OpBitcast %5 %173
+ %175 = OpFAdd %5 %174 %171
+ %176 = OpBitcast %21 %175
+ %177 = OpAccessChain %56 %25 %35 %36
+-OpStore %177 %176 NonPrivatePointer
+-OpControlBarrier %116 %116 %117
++OpStore %177 %176 MakePointerAvailable|NonPrivatePointer %59
++OpControlBarrier %59 %59 %117
+ %178 = OpLoad %6 %8
+ %179 = OpLoad %26 %29
+ %182 = OpSampledImage %181 %178 %179
+@@ -308,40 +308,40 @@ OpControlBarrier %116 %116 %117
+ %185 = OpCompositeConstruct %51 %183 %183 %183 %183
+ %186 = OpCompositeExtract %5 %185 0
+ %187 = OpAccessChain %56 %25 %35 %36
+-%188 = OpLoad %21 %187 NonPrivatePointer
++%188 = OpLoad %21 %187 MakePointerVisible|NonPrivatePointer %59
+ %189 = OpBitcast %5 %188
+ %190 = OpFAdd %5 %189 %186
+ %191 = OpBitcast %21 %190
+ %192 = OpAccessChain %56 %25 %35 %36
+-OpStore %192 %191 NonPrivatePointer
++OpStore %192 %191 MakePointerAvailable|NonPrivatePointer %59
+ %193 = OpLoad %9 %11
+ %194 = OpLoad %26 %29
+ %197 = OpSampledImage %196 %193 %194
+-%199 = OpCompositeConstruct %68 %38 %40 %42
++%199 = OpCompositeConstruct %69 %38 %40 %42
+ %198 = OpImageSampleDrefExplicitLod %5 %197 %199 %44 Lod %50
+ %200 = OpCompositeConstruct %51 %198 %198 %198 %198
+ %201 = OpCompositeExtract %5 %200 0
+ %202 = OpAccessChain %56 %25 %35 %36
+-%203 = OpLoad %21 %202 NonPrivatePointer
++%203 = OpLoad %21 %202 MakePointerVisible|NonPrivatePointer %59
+ %204 = OpBitcast %5 %203
+ %205 = OpFAdd %5 %204 %201
+ %206 = OpBitcast %21 %205
+ %207 = OpAccessChain %56 %25 %35 %36
+-OpStore %207 %206 NonPrivatePointer
++OpStore %207 %206 MakePointerAvailable|NonPrivatePointer %59
+ %208 = OpLoad %12 %14
+ %209 = OpLoad %26 %29
+ %212 = OpSampledImage %211 %208 %209
+-%214 = OpCompositeConstruct %68 %38 %40 %42
++%214 = OpCompositeConstruct %69 %38 %40 %42
+ %213 = OpImageSampleDrefExplicitLod %5 %212 %214 %44 Lod %50
+ %215 = OpCompositeConstruct %51 %213 %213 %213 %213
+ %216 = OpCompositeExtract %5 %215 0
+ %217 = OpAccessChain %56 %25 %35 %36
+-%218 = OpLoad %21 %217 NonPrivatePointer
++%218 = OpLoad %21 %217 MakePointerVisible|NonPrivatePointer %59
+ %219 = OpBitcast %5 %218
+ %220 = OpFAdd %5 %219 %216
+ %221 = OpBitcast %21 %220
+ %222 = OpAccessChain %56 %25 %35 %36
+-OpStore %222 %221 NonPrivatePointer
++OpStore %222 %221 MakePointerAvailable|NonPrivatePointer %59
+ %223 = OpLoad %15 %17
+ %224 = OpLoad %26 %29
+ %227 = OpSampledImage %226 %223 %224
+@@ -350,113 +350,113 @@ OpStore %222 %221 NonPrivatePointer
+ %230 = OpCompositeConstruct %51 %228 %228 %228 %228
+ %231 = OpCompositeExtract %5 %230 0
+ %232 = OpAccessChain %56 %25 %35 %36
+-%233 = OpLoad %21 %232 NonPrivatePointer
++%233 = OpLoad %21 %232 MakePointerVisible|NonPrivatePointer %59
+ %234 = OpBitcast %5 %233
+ %235 = OpFAdd %5 %234 %231
+ %236 = OpBitcast %21 %235
+ %237 = OpAccessChain %56 %25 %35 %36
+-OpStore %237 %236 NonPrivatePointer
+-OpControlBarrier %116 %116 %117
++OpStore %237 %236 MakePointerAvailable|NonPrivatePointer %59
++OpControlBarrier %59 %59 %117
+ %238 = OpAccessChain %56 %25 %35 %36
+-%239 = OpLoad %21 %238 NonPrivatePointer
++%239 = OpLoad %21 %238 MakePointerVisible|NonPrivatePointer %59
+ %240 = OpBitcast %5 %239
+ %241 = OpFAdd %5 %240 %50
+ %242 = OpBitcast %21 %241
+ %243 = OpAccessChain %56 %25 %35 %36
+-OpStore %243 %242 NonPrivatePointer
++OpStore %243 %242 MakePointerAvailable|NonPrivatePointer %59
+ %244 = OpAccessChain %56 %25 %35 %36
+-%245 = OpLoad %21 %244 NonPrivatePointer
++%245 = OpLoad %21 %244 MakePointerVisible|NonPrivatePointer %59
+ %246 = OpBitcast %5 %245
+ %247 = OpFAdd %5 %246 %50
+ %248 = OpBitcast %21 %247
+ %249 = OpAccessChain %56 %25 %35 %36
+-OpStore %249 %248 NonPrivatePointer
+-OpControlBarrier %116 %116 %117
++OpStore %249 %248 MakePointerAvailable|NonPrivatePointer %59
++OpControlBarrier %59 %59 %117
+ %250 = OpAccessChain %56 %25 %35 %36
+-%251 = OpLoad %21 %250 NonPrivatePointer
++%251 = OpLoad %21 %250 MakePointerVisible|NonPrivatePointer %59
+ %252 = OpBitcast %5 %251
+ %253 = OpFAdd %5 %252 %50
+ %254 = OpBitcast %21 %253
+ %255 = OpAccessChain %56 %25 %35 %36
+-OpStore %255 %254 NonPrivatePointer
++OpStore %255 %254 MakePointerAvailable|NonPrivatePointer %59
+ %256 = OpAccessChain %56 %25 %35 %36
+-%257 = OpLoad %21 %256 NonPrivatePointer
++%257 = OpLoad %21 %256 MakePointerVisible|NonPrivatePointer %59
+ %258 = OpBitcast %5 %257
+ %259 = OpFAdd %5 %258 %50
+ %260 = OpBitcast %21 %259
+ %261 = OpAccessChain %56 %25 %35 %36
+-OpStore %261 %260 NonPrivatePointer
+-OpControlBarrier %116 %116 %117
++OpStore %261 %260 MakePointerAvailable|NonPrivatePointer %59
++OpControlBarrier %59 %59 %117
+ %262 = OpAccessChain %56 %25 %35 %36
+-%263 = OpLoad %21 %262 NonPrivatePointer
++%263 = OpLoad %21 %262 MakePointerVisible|NonPrivatePointer %59
+ %264 = OpBitcast %5 %263
+ %265 = OpFAdd %5 %264 %50
+ %266 = OpBitcast %21 %265
+ %267 = OpAccessChain %56 %25 %35 %36
+-OpStore %267 %266 NonPrivatePointer
++OpStore %267 %266 MakePointerAvailable|NonPrivatePointer %59
+ %268 = OpAccessChain %56 %25 %35 %36
+-%269 = OpLoad %21 %268 NonPrivatePointer
++%269 = OpLoad %21 %268 MakePointerVisible|NonPrivatePointer %59
+ %270 = OpBitcast %5 %269
+ %271 = OpFAdd %5 %270 %50
+ %272 = OpBitcast %21 %271
+ %273 = OpAccessChain %56 %25 %35 %36
+-OpStore %273 %272 NonPrivatePointer
+-OpControlBarrier %116 %116 %117
++OpStore %273 %272 MakePointerAvailable|NonPrivatePointer %59
++OpControlBarrier %59 %59 %117
+ %274 = OpLoad %6 %8
+ %275 = OpLoad %26 %28
+ %276 = OpAccessChain %56 %25 %35 %36
+-%277 = OpLoad %21 %276 NonPrivatePointer
++%277 = OpLoad %21 %276 MakePointerVisible|NonPrivatePointer %59
+ %278 = OpBitcast %5 %277
+ %279 = OpFAdd %5 %278 %50
+ %280 = OpBitcast %21 %279
+ %281 = OpAccessChain %56 %25 %35 %36
+-OpStore %281 %280 NonPrivatePointer
++OpStore %281 %280 MakePointerAvailable|NonPrivatePointer %59
+ %282 = OpLoad %9 %11
+ %283 = OpLoad %26 %28
+ %284 = OpAccessChain %56 %25 %35 %36
+-%285 = OpLoad %21 %284 NonPrivatePointer
++%285 = OpLoad %21 %284 MakePointerVisible|NonPrivatePointer %59
+ %286 = OpBitcast %5 %285
+ %287 = OpFAdd %5 %286 %50
+ %288 = OpBitcast %21 %287
+ %289 = OpAccessChain %56 %25 %35 %36
+-OpStore %289 %288 NonPrivatePointer
++OpStore %289 %288 MakePointerAvailable|NonPrivatePointer %59
+ %290 = OpLoad %18 %20
+ %291 = OpLoad %26 %28
+ %292 = OpAccessChain %56 %25 %35 %36
+-%293 = OpLoad %21 %292 NonPrivatePointer
++%293 = OpLoad %21 %292 MakePointerVisible|NonPrivatePointer %59
+ %294 = OpBitcast %5 %293
+ %295 = OpFAdd %5 %294 %50
+ %296 = OpBitcast %21 %295
+ %297 = OpAccessChain %56 %25 %35 %36
+-OpStore %297 %296 NonPrivatePointer
+-OpControlBarrier %116 %116 %117
++OpStore %297 %296 MakePointerAvailable|NonPrivatePointer %59
++OpControlBarrier %59 %59 %117
+ %298 = OpLoad %6 %8
+ %299 = OpLoad %26 %28
+ %300 = OpAccessChain %56 %25 %35 %36
+-%301 = OpLoad %21 %300 NonPrivatePointer
++%301 = OpLoad %21 %300 MakePointerVisible|NonPrivatePointer %59
+ %302 = OpBitcast %5 %301
+ %303 = OpFAdd %5 %302 %50
+ %304 = OpBitcast %21 %303
+ %305 = OpAccessChain %56 %25 %35 %36
+-OpStore %305 %304 NonPrivatePointer
++OpStore %305 %304 MakePointerAvailable|NonPrivatePointer %59
+ %306 = OpLoad %9 %11
+ %307 = OpLoad %26 %28
+ %308 = OpAccessChain %56 %25 %35 %36
+-%309 = OpLoad %21 %308 NonPrivatePointer
++%309 = OpLoad %21 %308 MakePointerVisible|NonPrivatePointer %59
+ %310 = OpBitcast %5 %309
+ %311 = OpFAdd %5 %310 %50
+ %312 = OpBitcast %21 %311
+ %313 = OpAccessChain %56 %25 %35 %36
+-OpStore %313 %312 NonPrivatePointer
++OpStore %313 %312 MakePointerAvailable|NonPrivatePointer %59
+ %314 = OpLoad %18 %20
+ %315 = OpLoad %26 %28
+ %316 = OpAccessChain %56 %25 %35 %36
+-%317 = OpLoad %21 %316 NonPrivatePointer
++%317 = OpLoad %21 %316 MakePointerVisible|NonPrivatePointer %59
+ %318 = OpBitcast %5 %317
+ %319 = OpFAdd %5 %318 %50
+ %320 = OpBitcast %21 %319
+ %321 = OpAccessChain %56 %25 %35 %36
+-OpStore %321 %320 NonPrivatePointer
++OpStore %321 %320 MakePointerAvailable|NonPrivatePointer %59
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/dxil-builtin/compute-shader-derivatives.noderivs.sm66.ssbo.comp b/reference/shaders/dxil-builtin/compute-shader-derivatives.noderivs.sm66.ssbo.comp
+index b10f6923..c18b5771 100644
+--- a/reference/shaders/dxil-builtin/compute-shader-derivatives.noderivs.sm66.ssbo.comp
++++ b/reference/shaders/dxil-builtin/compute-shader-derivatives.noderivs.sm66.ssbo.comp
+@@ -26,14 +26,14 @@ void main()
+     float _44 = _37 * 0.4000000059604644775390625;
+     vec2 _53 = vec2(_38, _40);
+     _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(sampler2D(_8, _28), vec2(_38, _40), _53 - subgroupQuadSwapHorizontal(_53), _53 - subgroupQuadSwapVertical(_53)).x);
+-    vec2 _74 = vec2(_38, _40);
+-    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(sampler2DArray(_11, _28), vec3(_38, _40, _42), _74 - subgroupQuadSwapHorizontal(_74), _74 - subgroupQuadSwapVertical(_74)).x);
+-    vec3 _93 = vec3(_38, _40, _42);
+-    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(samplerCube(_14, _28), vec3(_38, _40, _42), _93 - subgroupQuadSwapHorizontal(_93), _93 - subgroupQuadSwapVertical(_93)).x);
+-    vec3 _111 = vec3(_38, _40, _42);
+-    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(samplerCubeArray(_17, _28), vec4(_38, _40, _42, _44), _111 - subgroupQuadSwapHorizontal(_111), _111 - subgroupQuadSwapVertical(_111)).x);
+-    vec3 _129 = vec3(_38, _40, _42);
+-    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(sampler3D(_20, _28), vec3(_38, _40, _42), _129 - subgroupQuadSwapHorizontal(_129), _129 - subgroupQuadSwapVertical(_129)).x);
++    vec2 _75 = vec2(_38, _40);
++    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(sampler2DArray(_11, _28), vec3(_38, _40, _42), _75 - subgroupQuadSwapHorizontal(_75), _75 - subgroupQuadSwapVertical(_75)).x);
++    vec3 _94 = vec3(_38, _40, _42);
++    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(samplerCube(_14, _28), vec3(_38, _40, _42), _94 - subgroupQuadSwapHorizontal(_94), _94 - subgroupQuadSwapVertical(_94)).x);
++    vec3 _112 = vec3(_38, _40, _42);
++    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(samplerCubeArray(_17, _28), vec4(_38, _40, _42, _44), _112 - subgroupQuadSwapHorizontal(_112), _112 - subgroupQuadSwapVertical(_112)).x);
++    vec3 _130 = vec3(_38, _40, _42);
++    _25._m0[gl_GlobalInvocationID.x] = floatBitsToUint(uintBitsToFloat(_25._m0[gl_GlobalInvocationID.x]) + textureGrad(sampler3D(_20, _28), vec3(_38, _40, _42), _130 - subgroupQuadSwapHorizontal(_130), _130 - subgroupQuadSwapVertical(_130)).x);
+     groupMemoryBarrier();
+     barrier();
+     vec2 _148 = vec2(_38, _40);
+@@ -196,13 +196,13 @@ OpDecorate %365 BuiltIn SubgroupLocalInvocationId
+ %55 = OpConstant %21 3
+ %57 = OpConstant %21 1
+ %63 = OpTypePointer StorageBuffer %21
+-%72 = OpTypeSampledImage %9
+-%80 = OpTypeVector %5 3
+-%91 = OpTypeSampledImage %12
+-%109 = OpTypeSampledImage %15
+-%127 = OpTypeSampledImage %18
+-%143 = OpConstant %21 2
+-%144 = OpConstant %21 26696
++%66 = OpConstant %21 2
++%73 = OpTypeSampledImage %9
++%81 = OpTypeVector %5 3
++%92 = OpTypeSampledImage %12
++%110 = OpTypeSampledImage %15
++%128 = OpTypeSampledImage %18
++%144 = OpConstant %21 2120
+ %248 = OpTypeImage %5 2D 1 0 0 1 Unknown
+ %249 = OpTypeSampledImage %248
+ %268 = OpTypeImage %5 2D 1 1 0 1 Unknown
+@@ -244,85 +244,85 @@ OpBranch %550
+ %60 = OpImageSampleExplicitLod %51 %49 %61 Grad %58 %59
+ %62 = OpCompositeExtract %5 %60 0
+ %64 = OpAccessChain %63 %25 %35 %36
+-%65 = OpLoad %21 %64 NonPrivatePointer
+-%66 = OpBitcast %5 %65
+-%67 = OpFAdd %5 %66 %62
+-%68 = OpBitcast %21 %67
+-%69 = OpAccessChain %63 %25 %35 %36
+-OpStore %69 %68 NonPrivatePointer
+-%70 = OpLoad %9 %11
+-%71 = OpLoad %26 %28
+-%73 = OpSampledImage %72 %70 %71
+-%74 = OpCompositeConstruct %52 %38 %40
+-%75 = OpGroupNonUniformQuadSwap %52 %55 %74 %35
+-%76 = OpGroupNonUniformQuadSwap %52 %55 %74 %57
+-%77 = OpFSub %52 %74 %75
+-%78 = OpFSub %52 %74 %76
+-%81 = OpCompositeConstruct %80 %38 %40 %42
+-%79 = OpImageSampleExplicitLod %51 %73 %81 Grad %77 %78
+-%82 = OpCompositeExtract %5 %79 0
+-%83 = OpAccessChain %63 %25 %35 %36
+-%84 = OpLoad %21 %83 NonPrivatePointer
+-%85 = OpBitcast %5 %84
+-%86 = OpFAdd %5 %85 %82
+-%87 = OpBitcast %21 %86
+-%88 = OpAccessChain %63 %25 %35 %36
+-OpStore %88 %87 NonPrivatePointer
+-%89 = OpLoad %12 %14
+-%90 = OpLoad %26 %28
+-%92 = OpSampledImage %91 %89 %90
+-%93 = OpCompositeConstruct %80 %38 %40 %42
+-%94 = OpGroupNonUniformQuadSwap %80 %55 %93 %35
+-%95 = OpGroupNonUniformQuadSwap %80 %55 %93 %57
+-%96 = OpFSub %80 %93 %94
+-%97 = OpFSub %80 %93 %95
+-%99 = OpCompositeConstruct %80 %38 %40 %42
+-%98 = OpImageSampleExplicitLod %51 %92 %99 Grad %96 %97
+-%100 = OpCompositeExtract %5 %98 0
+-%101 = OpAccessChain %63 %25 %35 %36
+-%102 = OpLoad %21 %101 NonPrivatePointer
+-%103 = OpBitcast %5 %102
+-%104 = OpFAdd %5 %103 %100
+-%105 = OpBitcast %21 %104
+-%106 = OpAccessChain %63 %25 %35 %36
+-OpStore %106 %105 NonPrivatePointer
+-%107 = OpLoad %15 %17
+-%108 = OpLoad %26 %28
+-%110 = OpSampledImage %109 %107 %108
+-%111 = OpCompositeConstruct %80 %38 %40 %42
+-%112 = OpGroupNonUniformQuadSwap %80 %55 %111 %35
+-%113 = OpGroupNonUniformQuadSwap %80 %55 %111 %57
+-%114 = OpFSub %80 %111 %112
+-%115 = OpFSub %80 %111 %113
+-%117 = OpCompositeConstruct %51 %38 %40 %42 %44
+-%116 = OpImageSampleExplicitLod %51 %110 %117 Grad %114 %115
+-%118 = OpCompositeExtract %5 %116 0
+-%119 = OpAccessChain %63 %25 %35 %36
+-%120 = OpLoad %21 %119 NonPrivatePointer
+-%121 = OpBitcast %5 %120
+-%122 = OpFAdd %5 %121 %118
+-%123 = OpBitcast %21 %122
+-%124 = OpAccessChain %63 %25 %35 %36
+-OpStore %124 %123 NonPrivatePointer
+-%125 = OpLoad %18 %20
+-%126 = OpLoad %26 %28
+-%128 = OpSampledImage %127 %125 %126
+-%129 = OpCompositeConstruct %80 %38 %40 %42
+-%130 = OpGroupNonUniformQuadSwap %80 %55 %129 %35
+-%131 = OpGroupNonUniformQuadSwap %80 %55 %129 %57
+-%132 = OpFSub %80 %129 %130
+-%133 = OpFSub %80 %129 %131
+-%135 = OpCompositeConstruct %80 %38 %40 %42
+-%134 = OpImageSampleExplicitLod %51 %128 %135 Grad %132 %133
+-%136 = OpCompositeExtract %5 %134 0
+-%137 = OpAccessChain %63 %25 %35 %36
+-%138 = OpLoad %21 %137 NonPrivatePointer
+-%139 = OpBitcast %5 %138
+-%140 = OpFAdd %5 %139 %136
+-%141 = OpBitcast %21 %140
+-%142 = OpAccessChain %63 %25 %35 %36
+-OpStore %142 %141 NonPrivatePointer
+-OpControlBarrier %143 %143 %144
++%65 = OpLoad %21 %64 MakePointerVisible|NonPrivatePointer %66
++%67 = OpBitcast %5 %65
++%68 = OpFAdd %5 %67 %62
++%69 = OpBitcast %21 %68
++%70 = OpAccessChain %63 %25 %35 %36
++OpStore %70 %69 MakePointerAvailable|NonPrivatePointer %66
++%71 = OpLoad %9 %11
++%72 = OpLoad %26 %28
++%74 = OpSampledImage %73 %71 %72
++%75 = OpCompositeConstruct %52 %38 %40
++%76 = OpGroupNonUniformQuadSwap %52 %55 %75 %35
++%77 = OpGroupNonUniformQuadSwap %52 %55 %75 %57
++%78 = OpFSub %52 %75 %76
++%79 = OpFSub %52 %75 %77
++%82 = OpCompositeConstruct %81 %38 %40 %42
++%80 = OpImageSampleExplicitLod %51 %74 %82 Grad %78 %79
++%83 = OpCompositeExtract %5 %80 0
++%84 = OpAccessChain %63 %25 %35 %36
++%85 = OpLoad %21 %84 MakePointerVisible|NonPrivatePointer %66
++%86 = OpBitcast %5 %85
++%87 = OpFAdd %5 %86 %83
++%88 = OpBitcast %21 %87
++%89 = OpAccessChain %63 %25 %35 %36
++OpStore %89 %88 MakePointerAvailable|NonPrivatePointer %66
++%90 = OpLoad %12 %14
++%91 = OpLoad %26 %28
++%93 = OpSampledImage %92 %90 %91
++%94 = OpCompositeConstruct %81 %38 %40 %42
++%95 = OpGroupNonUniformQuadSwap %81 %55 %94 %35
++%96 = OpGroupNonUniformQuadSwap %81 %55 %94 %57
++%97 = OpFSub %81 %94 %95
++%98 = OpFSub %81 %94 %96
++%100 = OpCompositeConstruct %81 %38 %40 %42
++%99 = OpImageSampleExplicitLod %51 %93 %100 Grad %97 %98
++%101 = OpCompositeExtract %5 %99 0
++%102 = OpAccessChain %63 %25 %35 %36
++%103 = OpLoad %21 %102 MakePointerVisible|NonPrivatePointer %66
++%104 = OpBitcast %5 %103
++%105 = OpFAdd %5 %104 %101
++%106 = OpBitcast %21 %105
++%107 = OpAccessChain %63 %25 %35 %36
++OpStore %107 %106 MakePointerAvailable|NonPrivatePointer %66
++%108 = OpLoad %15 %17
++%109 = OpLoad %26 %28
++%111 = OpSampledImage %110 %108 %109
++%112 = OpCompositeConstruct %81 %38 %40 %42
++%113 = OpGroupNonUniformQuadSwap %81 %55 %112 %35
++%114 = OpGroupNonUniformQuadSwap %81 %55 %112 %57
++%115 = OpFSub %81 %112 %113
++%116 = OpFSub %81 %112 %114
++%118 = OpCompositeConstruct %51 %38 %40 %42 %44
++%117 = OpImageSampleExplicitLod %51 %111 %118 Grad %115 %116
++%119 = OpCompositeExtract %5 %117 0
++%120 = OpAccessChain %63 %25 %35 %36
++%121 = OpLoad %21 %120 MakePointerVisible|NonPrivatePointer %66
++%122 = OpBitcast %5 %121
++%123 = OpFAdd %5 %122 %119
++%124 = OpBitcast %21 %123
++%125 = OpAccessChain %63 %25 %35 %36
++OpStore %125 %124 MakePointerAvailable|NonPrivatePointer %66
++%126 = OpLoad %18 %20
++%127 = OpLoad %26 %28
++%129 = OpSampledImage %128 %126 %127
++%130 = OpCompositeConstruct %81 %38 %40 %42
++%131 = OpGroupNonUniformQuadSwap %81 %55 %130 %35
++%132 = OpGroupNonUniformQuadSwap %81 %55 %130 %57
++%133 = OpFSub %81 %130 %131
++%134 = OpFSub %81 %130 %132
++%136 = OpCompositeConstruct %81 %38 %40 %42
++%135 = OpImageSampleExplicitLod %51 %129 %136 Grad %133 %134
++%137 = OpCompositeExtract %5 %135 0
++%138 = OpAccessChain %63 %25 %35 %36
++%139 = OpLoad %21 %138 MakePointerVisible|NonPrivatePointer %66
++%140 = OpBitcast %5 %139
++%141 = OpFAdd %5 %140 %137
++%142 = OpBitcast %21 %141
++%143 = OpAccessChain %63 %25 %35 %36
++OpStore %143 %142 MakePointerAvailable|NonPrivatePointer %66
++OpControlBarrier %66 %66 %144
+ %145 = OpLoad %6 %8
+ %146 = OpLoad %26 %28
+ %147 = OpSampledImage %48 %145 %146
+@@ -338,15 +338,15 @@ OpControlBarrier %143 %143 %144
+ %157 = OpImageSampleExplicitLod %51 %147 %158 Grad %155 %156
+ %159 = OpCompositeExtract %5 %157 0
+ %160 = OpAccessChain %63 %25 %35 %36
+-%161 = OpLoad %21 %160 NonPrivatePointer
++%161 = OpLoad %21 %160 MakePointerVisible|NonPrivatePointer %66
+ %162 = OpBitcast %5 %161
+ %163 = OpFAdd %5 %162 %159
+ %164 = OpBitcast %21 %163
+ %165 = OpAccessChain %63 %25 %35 %36
+-OpStore %165 %164 NonPrivatePointer
++OpStore %165 %164 MakePointerAvailable|NonPrivatePointer %66
+ %166 = OpLoad %9 %11
+ %167 = OpLoad %26 %28
+-%168 = OpSampledImage %72 %166 %167
++%168 = OpSampledImage %73 %166 %167
+ %169 = OpCompositeConstruct %52 %38 %40
+ %170 = OpGroupNonUniformQuadSwap %52 %55 %169 %35
+ %171 = OpGroupNonUniformQuadSwap %52 %55 %169 %57
+@@ -355,80 +355,80 @@ OpStore %165 %164 NonPrivatePointer
+ %174 = OpExtInst %5 %153 Exp2 %44
+ %175 = OpVectorTimesScalar %52 %172 %174
+ %176 = OpVectorTimesScalar %52 %173 %174
+-%178 = OpCompositeConstruct %80 %38 %40 %42
++%178 = OpCompositeConstruct %81 %38 %40 %42
+ %177 = OpImageSampleExplicitLod %51 %168 %178 Grad %175 %176
+ %179 = OpCompositeExtract %5 %177 0
+ %180 = OpAccessChain %63 %25 %35 %36
+-%181 = OpLoad %21 %180 NonPrivatePointer
++%181 = OpLoad %21 %180 MakePointerVisible|NonPrivatePointer %66
+ %182 = OpBitcast %5 %181
+ %183 = OpFAdd %5 %182 %179
+ %184 = OpBitcast %21 %183
+ %185 = OpAccessChain %63 %25 %35 %36
+-OpStore %185 %184 NonPrivatePointer
++OpStore %185 %184 MakePointerAvailable|NonPrivatePointer %66
+ %186 = OpLoad %12 %14
+ %187 = OpLoad %26 %28
+-%188 = OpSampledImage %91 %186 %187
+-%189 = OpCompositeConstruct %80 %38 %40 %42
+-%190 = OpGroupNonUniformQuadSwap %80 %55 %189 %35
+-%191 = OpGroupNonUniformQuadSwap %80 %55 %189 %57
+-%192 = OpFSub %80 %189 %190
+-%193 = OpFSub %80 %189 %191
++%188 = OpSampledImage %92 %186 %187
++%189 = OpCompositeConstruct %81 %38 %40 %42
++%190 = OpGroupNonUniformQuadSwap %81 %55 %189 %35
++%191 = OpGroupNonUniformQuadSwap %81 %55 %189 %57
++%192 = OpFSub %81 %189 %190
++%193 = OpFSub %81 %189 %191
+ %194 = OpExtInst %5 %153 Exp2 %44
+-%195 = OpVectorTimesScalar %80 %192 %194
+-%196 = OpVectorTimesScalar %80 %193 %194
+-%198 = OpCompositeConstruct %80 %38 %40 %42
++%195 = OpVectorTimesScalar %81 %192 %194
++%196 = OpVectorTimesScalar %81 %193 %194
++%198 = OpCompositeConstruct %81 %38 %40 %42
+ %197 = OpImageSampleExplicitLod %51 %188 %198 Grad %195 %196
+ %199 = OpCompositeExtract %5 %197 0
+ %200 = OpAccessChain %63 %25 %35 %36
+-%201 = OpLoad %21 %200 NonPrivatePointer
++%201 = OpLoad %21 %200 MakePointerVisible|NonPrivatePointer %66
+ %202 = OpBitcast %5 %201
+ %203 = OpFAdd %5 %202 %199
+ %204 = OpBitcast %21 %203
+ %205 = OpAccessChain %63 %25 %35 %36
+-OpStore %205 %204 NonPrivatePointer
++OpStore %205 %204 MakePointerAvailable|NonPrivatePointer %66
+ %206 = OpLoad %15 %17
+ %207 = OpLoad %26 %28
+-%208 = OpSampledImage %109 %206 %207
+-%209 = OpCompositeConstruct %80 %38 %40 %42
+-%210 = OpGroupNonUniformQuadSwap %80 %55 %209 %35
+-%211 = OpGroupNonUniformQuadSwap %80 %55 %209 %57
+-%212 = OpFSub %80 %209 %210
+-%213 = OpFSub %80 %209 %211
++%208 = OpSampledImage %110 %206 %207
++%209 = OpCompositeConstruct %81 %38 %40 %42
++%210 = OpGroupNonUniformQuadSwap %81 %55 %209 %35
++%211 = OpGroupNonUniformQuadSwap %81 %55 %209 %57
++%212 = OpFSub %81 %209 %210
++%213 = OpFSub %81 %209 %211
+ %214 = OpExtInst %5 %153 Exp2 %44
+-%215 = OpVectorTimesScalar %80 %212 %214
+-%216 = OpVectorTimesScalar %80 %213 %214
++%215 = OpVectorTimesScalar %81 %212 %214
++%216 = OpVectorTimesScalar %81 %213 %214
+ %218 = OpCompositeConstruct %51 %38 %40 %42 %44
+ %217 = OpImageSampleExplicitLod %51 %208 %218 Grad %215 %216
+ %219 = OpCompositeExtract %5 %217 0
+ %220 = OpAccessChain %63 %25 %35 %36
+-%221 = OpLoad %21 %220 NonPrivatePointer
++%221 = OpLoad %21 %220 MakePointerVisible|NonPrivatePointer %66
+ %222 = OpBitcast %5 %221
+ %223 = OpFAdd %5 %222 %219
+ %224 = OpBitcast %21 %223
+ %225 = OpAccessChain %63 %25 %35 %36
+-OpStore %225 %224 NonPrivatePointer
++OpStore %225 %224 MakePointerAvailable|NonPrivatePointer %66
+ %226 = OpLoad %18 %20
+ %227 = OpLoad %26 %28
+-%228 = OpSampledImage %127 %226 %227
+-%229 = OpCompositeConstruct %80 %38 %40 %42
+-%230 = OpGroupNonUniformQuadSwap %80 %55 %229 %35
+-%231 = OpGroupNonUniformQuadSwap %80 %55 %229 %57
+-%232 = OpFSub %80 %229 %230
+-%233 = OpFSub %80 %229 %231
++%228 = OpSampledImage %128 %226 %227
++%229 = OpCompositeConstruct %81 %38 %40 %42
++%230 = OpGroupNonUniformQuadSwap %81 %55 %229 %35
++%231 = OpGroupNonUniformQuadSwap %81 %55 %229 %57
++%232 = OpFSub %81 %229 %230
++%233 = OpFSub %81 %229 %231
+ %234 = OpExtInst %5 %153 Exp2 %44
+-%235 = OpVectorTimesScalar %80 %232 %234
+-%236 = OpVectorTimesScalar %80 %233 %234
+-%238 = OpCompositeConstruct %80 %38 %40 %42
++%235 = OpVectorTimesScalar %81 %232 %234
++%236 = OpVectorTimesScalar %81 %233 %234
++%238 = OpCompositeConstruct %81 %38 %40 %42
+ %237 = OpImageSampleExplicitLod %51 %228 %238 Grad %235 %236
+ %239 = OpCompositeExtract %5 %237 0
+ %240 = OpAccessChain %63 %25 %35 %36
+-%241 = OpLoad %21 %240 NonPrivatePointer
++%241 = OpLoad %21 %240 MakePointerVisible|NonPrivatePointer %66
+ %242 = OpBitcast %5 %241
+ %243 = OpFAdd %5 %242 %239
+ %244 = OpBitcast %21 %243
+ %245 = OpAccessChain %63 %25 %35 %36
+-OpStore %245 %244 NonPrivatePointer
+-OpControlBarrier %143 %143 %144
++OpStore %245 %244 MakePointerAvailable|NonPrivatePointer %66
++OpControlBarrier %66 %66 %144
+ %246 = OpLoad %6 %8
+ %247 = OpLoad %26 %29
+ %250 = OpSampledImage %249 %246 %247
+@@ -442,12 +442,12 @@ OpControlBarrier %143 %143 %144
+ %258 = OpCompositeConstruct %51 %256 %256 %256 %256
+ %259 = OpCompositeExtract %5 %258 0
+ %260 = OpAccessChain %63 %25 %35 %36
+-%261 = OpLoad %21 %260 NonPrivatePointer
++%261 = OpLoad %21 %260 MakePointerVisible|NonPrivatePointer %66
+ %262 = OpBitcast %5 %261
+ %263 = OpFAdd %5 %262 %259
+ %264 = OpBitcast %21 %263
+ %265 = OpAccessChain %63 %25 %35 %36
+-OpStore %265 %264 NonPrivatePointer
++OpStore %265 %264 MakePointerAvailable|NonPrivatePointer %66
+ %266 = OpLoad %9 %11
+ %267 = OpLoad %26 %29
+ %270 = OpSampledImage %269 %266 %267
+@@ -456,98 +456,98 @@ OpStore %265 %264 NonPrivatePointer
+ %273 = OpGroupNonUniformQuadSwap %52 %55 %271 %57
+ %274 = OpFSub %52 %271 %272
+ %275 = OpFSub %52 %271 %273
+-%277 = OpCompositeConstruct %80 %38 %40 %42
++%277 = OpCompositeConstruct %81 %38 %40 %42
+ %276 = OpImageSampleDrefExplicitLod %5 %270 %277 %44 Grad %274 %275
+ %278 = OpCompositeConstruct %51 %276 %276 %276 %276
+ %279 = OpCompositeExtract %5 %278 0
+ %280 = OpAccessChain %63 %25 %35 %36
+-%281 = OpLoad %21 %280 NonPrivatePointer
++%281 = OpLoad %21 %280 MakePointerVisible|NonPrivatePointer %66
+ %282 = OpBitcast %5 %281
+ %283 = OpFAdd %5 %282 %279
+ %284 = OpBitcast %21 %283
+ %285 = OpAccessChain %63 %25 %35 %36
+-OpStore %285 %284 NonPrivatePointer
++OpStore %285 %284 MakePointerAvailable|NonPrivatePointer %66
+ %286 = OpLoad %12 %14
+ %287 = OpLoad %26 %29
+ %290 = OpSampledImage %289 %286 %287
+-%291 = OpCompositeConstruct %80 %38 %40 %42
+-%292 = OpGroupNonUniformQuadSwap %80 %55 %291 %35
+-%293 = OpGroupNonUniformQuadSwap %80 %55 %291 %57
+-%294 = OpFSub %80 %291 %292
+-%295 = OpFSub %80 %291 %293
+-%297 = OpCompositeConstruct %80 %38 %40 %42
++%291 = OpCompositeConstruct %81 %38 %40 %42
++%292 = OpGroupNonUniformQuadSwap %81 %55 %291 %35
++%293 = OpGroupNonUniformQuadSwap %81 %55 %291 %57
++%294 = OpFSub %81 %291 %292
++%295 = OpFSub %81 %291 %293
++%297 = OpCompositeConstruct %81 %38 %40 %42
+ %296 = OpImageSampleDrefExplicitLod %5 %290 %297 %44 Grad %294 %295
+ %298 = OpCompositeConstruct %51 %296 %296 %296 %296
+ %299 = OpCompositeExtract %5 %298 0
+ %300 = OpAccessChain %63 %25 %35 %36
+-%301 = OpLoad %21 %300 NonPrivatePointer
++%301 = OpLoad %21 %300 MakePointerVisible|NonPrivatePointer %66
+ %302 = OpBitcast %5 %301
+ %303 = OpFAdd %5 %302 %299
+ %304 = OpBitcast %21 %303
+ %305 = OpAccessChain %63 %25 %35 %36
+-OpStore %305 %304 NonPrivatePointer
++OpStore %305 %304 MakePointerAvailable|NonPrivatePointer %66
+ %306 = OpLoad %15 %17
+ %307 = OpLoad %26 %29
+ %310 = OpSampledImage %309 %306 %307
+-%311 = OpCompositeConstruct %80 %38 %40 %42
+-%312 = OpGroupNonUniformQuadSwap %80 %55 %311 %35
+-%313 = OpGroupNonUniformQuadSwap %80 %55 %311 %57
+-%314 = OpFSub %80 %311 %312
+-%315 = OpFSub %80 %311 %313
++%311 = OpCompositeConstruct %81 %38 %40 %42
++%312 = OpGroupNonUniformQuadSwap %81 %55 %311 %35
++%313 = OpGroupNonUniformQuadSwap %81 %55 %311 %57
++%314 = OpFSub %81 %311 %312
++%315 = OpFSub %81 %311 %313
+ %317 = OpCompositeConstruct %51 %38 %40 %42 %44
+ %316 = OpImageSampleDrefExplicitLod %5 %310 %317 %44 Grad %314 %315
+ %318 = OpCompositeConstruct %51 %316 %316 %316 %316
+ %319 = OpCompositeExtract %5 %318 0
+ %320 = OpAccessChain %63 %25 %35 %36
+-%321 = OpLoad %21 %320 NonPrivatePointer
++%321 = OpLoad %21 %320 MakePointerVisible|NonPrivatePointer %66
+ %322 = OpBitcast %5 %321
+ %323 = OpFAdd %5 %322 %319
+ %324 = OpBitcast %21 %323
+ %325 = OpAccessChain %63 %25 %35 %36
+-OpStore %325 %324 NonPrivatePointer
+-OpControlBarrier %143 %143 %144
++OpStore %325 %324 MakePointerAvailable|NonPrivatePointer %66
++OpControlBarrier %66 %66 %144
+ %326 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %35
+ %327 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %57
+ %328 = OpFSub %5 %327 %326
+ %329 = OpAccessChain %63 %25 %35 %36
+-%330 = OpLoad %21 %329 NonPrivatePointer
++%330 = OpLoad %21 %329 MakePointerVisible|NonPrivatePointer %66
+ %331 = OpBitcast %5 %330
+ %332 = OpFAdd %5 %331 %328
+ %333 = OpBitcast %21 %332
+ %334 = OpAccessChain %63 %25 %35 %36
+-OpStore %334 %333 NonPrivatePointer
++OpStore %334 %333 MakePointerAvailable|NonPrivatePointer %66
+ %335 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %35
+-%336 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %143
++%336 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %66
+ %337 = OpFSub %5 %336 %335
+ %338 = OpAccessChain %63 %25 %35 %36
+-%339 = OpLoad %21 %338 NonPrivatePointer
++%339 = OpLoad %21 %338 MakePointerVisible|NonPrivatePointer %66
+ %340 = OpBitcast %5 %339
+ %341 = OpFAdd %5 %340 %337
+ %342 = OpBitcast %21 %341
+ %343 = OpAccessChain %63 %25 %35 %36
+-OpStore %343 %342 NonPrivatePointer
+-OpControlBarrier %143 %143 %144
++OpStore %343 %342 MakePointerAvailable|NonPrivatePointer %66
++OpControlBarrier %66 %66 %144
+ %344 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %35
+ %345 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %57
+ %346 = OpFSub %5 %345 %344
+ %347 = OpAccessChain %63 %25 %35 %36
+-%348 = OpLoad %21 %347 NonPrivatePointer
++%348 = OpLoad %21 %347 MakePointerVisible|NonPrivatePointer %66
+ %349 = OpBitcast %5 %348
+ %350 = OpFAdd %5 %349 %346
+ %351 = OpBitcast %21 %350
+ %352 = OpAccessChain %63 %25 %35 %36
+-OpStore %352 %351 NonPrivatePointer
++OpStore %352 %351 MakePointerAvailable|NonPrivatePointer %66
+ %353 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %35
+-%354 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %143
++%354 = OpGroupNonUniformQuadBroadcast %5 %55 %44 %66
+ %355 = OpFSub %5 %354 %353
+ %356 = OpAccessChain %63 %25 %35 %36
+-%357 = OpLoad %21 %356 NonPrivatePointer
++%357 = OpLoad %21 %356 MakePointerVisible|NonPrivatePointer %66
+ %358 = OpBitcast %5 %357
+ %359 = OpFAdd %5 %358 %355
+ %360 = OpBitcast %21 %359
+ %361 = OpAccessChain %63 %25 %35 %36
+-OpStore %361 %360 NonPrivatePointer
+-OpControlBarrier %143 %143 %144
++OpStore %361 %360 MakePointerAvailable|NonPrivatePointer %66
++OpControlBarrier %66 %66 %144
+ %362 = OpGroupNonUniformQuadSwap %5 %55 %44 %35
+ %363 = OpFSub %5 %362 %44
+ %364 = OpGroupNonUniformQuadSwap %5 %55 %363 %35
+@@ -556,27 +556,27 @@ OpControlBarrier %143 %143 %144
+ %369 = OpINotEqual %368 %367 %35
+ %370 = OpSelect %5 %369 %364 %363
+ %371 = OpAccessChain %63 %25 %35 %36
+-%372 = OpLoad %21 %371 NonPrivatePointer
++%372 = OpLoad %21 %371 MakePointerVisible|NonPrivatePointer %66
+ %373 = OpBitcast %5 %372
+ %374 = OpFAdd %5 %373 %370
+ %375 = OpBitcast %21 %374
+ %376 = OpAccessChain %63 %25 %35 %36
+-OpStore %376 %375 NonPrivatePointer
++OpStore %376 %375 MakePointerAvailable|NonPrivatePointer %66
+ %377 = OpGroupNonUniformQuadSwap %5 %55 %44 %57
+ %378 = OpFSub %5 %377 %44
+ %379 = OpGroupNonUniformQuadSwap %5 %55 %378 %57
+ %380 = OpLoad %21 %365
+-%381 = OpBitwiseAnd %21 %380 %143
++%381 = OpBitwiseAnd %21 %380 %66
+ %382 = OpINotEqual %368 %381 %35
+ %383 = OpSelect %5 %382 %379 %378
+ %384 = OpAccessChain %63 %25 %35 %36
+-%385 = OpLoad %21 %384 NonPrivatePointer
++%385 = OpLoad %21 %384 MakePointerVisible|NonPrivatePointer %66
+ %386 = OpBitcast %5 %385
+ %387 = OpFAdd %5 %386 %383
+ %388 = OpBitcast %21 %387
+ %389 = OpAccessChain %63 %25 %35 %36
+-OpStore %389 %388 NonPrivatePointer
+-OpControlBarrier %143 %143 %144
++OpStore %389 %388 MakePointerAvailable|NonPrivatePointer %66
++OpControlBarrier %66 %66 %144
+ %390 = OpLoad %6 %8
+ %391 = OpLoad %26 %28
+ %392 = OpCompositeConstruct %52 %38 %40
+@@ -599,12 +599,12 @@ OpControlBarrier %143 %143 %144
+ %414 = OpExtInst %5 %153 FMin %408 %412
+ %415 = OpExtInst %5 %153 FMax %414 %50
+ %416 = OpAccessChain %63 %25 %35 %36
+-%417 = OpLoad %21 %416 NonPrivatePointer
++%417 = OpLoad %21 %416 MakePointerVisible|NonPrivatePointer %66
+ %418 = OpBitcast %5 %417
+ %419 = OpFAdd %5 %418 %415
+ %420 = OpBitcast %21 %419
+ %421 = OpAccessChain %63 %25 %35 %36
+-OpStore %421 %420 NonPrivatePointer
++OpStore %421 %420 MakePointerAvailable|NonPrivatePointer %66
+ %422 = OpLoad %9 %11
+ %423 = OpLoad %26 %28
+ %424 = OpCompositeConstruct %52 %38 %40
+@@ -628,23 +628,23 @@ OpStore %421 %420 NonPrivatePointer
+ %443 = OpExtInst %5 %153 FMin %439 %442
+ %444 = OpExtInst %5 %153 FMax %443 %50
+ %445 = OpAccessChain %63 %25 %35 %36
+-%446 = OpLoad %21 %445 NonPrivatePointer
++%446 = OpLoad %21 %445 MakePointerVisible|NonPrivatePointer %66
+ %447 = OpBitcast %5 %446
+ %448 = OpFAdd %5 %447 %444
+ %449 = OpBitcast %21 %448
+ %450 = OpAccessChain %63 %25 %35 %36
+-OpStore %450 %449 NonPrivatePointer
++OpStore %450 %449 MakePointerAvailable|NonPrivatePointer %66
+ %451 = OpLoad %18 %20
+ %452 = OpLoad %26 %28
+-%453 = OpCompositeConstruct %80 %38 %40 %42
+-%454 = OpGroupNonUniformQuadSwap %80 %55 %453 %35
+-%455 = OpGroupNonUniformQuadSwap %80 %55 %453 %57
+-%456 = OpFSub %80 %454 %453
+-%457 = OpFSub %80 %455 %453
++%453 = OpCompositeConstruct %81 %38 %40 %42
++%454 = OpGroupNonUniformQuadSwap %81 %55 %453 %35
++%455 = OpGroupNonUniformQuadSwap %81 %55 %453 %57
++%456 = OpFSub %81 %454 %453
++%457 = OpFSub %81 %455 %453
+ %458 = OpImageQuerySizeLod %429 %451 %400
+-%459 = OpConvertSToF %80 %458
+-%460 = OpFMul %80 %456 %459
+-%461 = OpFMul %80 %457 %459
++%459 = OpConvertSToF %81 %458
++%460 = OpFMul %81 %456 %459
++%461 = OpFMul %81 %457 %459
+ %462 = OpDot %5 %460 %460
+ %463 = OpDot %5 %461 %461
+ %464 = OpExtInst %5 %153 FMax %462 %463
+@@ -656,13 +656,13 @@ OpStore %450 %449 NonPrivatePointer
+ %470 = OpExtInst %5 %153 FMin %466 %469
+ %471 = OpExtInst %5 %153 FMax %470 %50
+ %472 = OpAccessChain %63 %25 %35 %36
+-%473 = OpLoad %21 %472 NonPrivatePointer
++%473 = OpLoad %21 %472 MakePointerVisible|NonPrivatePointer %66
+ %474 = OpBitcast %5 %473
+ %475 = OpFAdd %5 %474 %471
+ %476 = OpBitcast %21 %475
+ %477 = OpAccessChain %63 %25 %35 %36
+-OpStore %477 %476 NonPrivatePointer
+-OpControlBarrier %143 %143 %144
++OpStore %477 %476 MakePointerAvailable|NonPrivatePointer %66
++OpControlBarrier %66 %66 %144
+ %478 = OpLoad %6 %8
+ %479 = OpLoad %26 %28
+ %480 = OpCompositeConstruct %52 %38 %40
+@@ -681,12 +681,12 @@ OpControlBarrier %143 %143 %144
+ %493 = OpFMul %5 %492 %409
+ %494 = OpExtInst %5 %153 FClamp %493 %495 %496
+ %497 = OpAccessChain %63 %25 %35 %36
+-%498 = OpLoad %21 %497 NonPrivatePointer
++%498 = OpLoad %21 %497 MakePointerVisible|NonPrivatePointer %66
+ %499 = OpBitcast %5 %498
+ %500 = OpFAdd %5 %499 %494
+ %501 = OpBitcast %21 %500
+ %502 = OpAccessChain %63 %25 %35 %36
+-OpStore %502 %501 NonPrivatePointer
++OpStore %502 %501 MakePointerAvailable|NonPrivatePointer %66
+ %503 = OpLoad %9 %11
+ %504 = OpLoad %26 %28
+ %505 = OpCompositeConstruct %52 %38 %40
+@@ -706,23 +706,23 @@ OpStore %502 %501 NonPrivatePointer
+ %519 = OpFMul %5 %518 %409
+ %520 = OpExtInst %5 %153 FClamp %519 %495 %496
+ %521 = OpAccessChain %63 %25 %35 %36
+-%522 = OpLoad %21 %521 NonPrivatePointer
++%522 = OpLoad %21 %521 MakePointerVisible|NonPrivatePointer %66
+ %523 = OpBitcast %5 %522
+ %524 = OpFAdd %5 %523 %520
+ %525 = OpBitcast %21 %524
+ %526 = OpAccessChain %63 %25 %35 %36
+-OpStore %526 %525 NonPrivatePointer
++OpStore %526 %525 MakePointerAvailable|NonPrivatePointer %66
+ %527 = OpLoad %18 %20
+ %528 = OpLoad %26 %28
+-%529 = OpCompositeConstruct %80 %38 %40 %42
+-%530 = OpGroupNonUniformQuadSwap %80 %55 %529 %35
+-%531 = OpGroupNonUniformQuadSwap %80 %55 %529 %57
+-%532 = OpFSub %80 %530 %529
+-%533 = OpFSub %80 %531 %529
++%529 = OpCompositeConstruct %81 %38 %40 %42
++%530 = OpGroupNonUniformQuadSwap %81 %55 %529 %35
++%531 = OpGroupNonUniformQuadSwap %81 %55 %529 %57
++%532 = OpFSub %81 %530 %529
++%533 = OpFSub %81 %531 %529
+ %534 = OpImageQuerySizeLod %429 %527 %400
+-%535 = OpConvertSToF %80 %534
+-%536 = OpFMul %80 %532 %535
+-%537 = OpFMul %80 %533 %535
++%535 = OpConvertSToF %81 %534
++%536 = OpFMul %81 %532 %535
++%537 = OpFMul %81 %533 %535
+ %538 = OpDot %5 %536 %536
+ %539 = OpDot %5 %537 %537
+ %540 = OpExtInst %5 %153 FMax %538 %539
+@@ -730,12 +730,12 @@ OpStore %526 %525 NonPrivatePointer
+ %542 = OpFMul %5 %541 %409
+ %543 = OpExtInst %5 %153 FClamp %542 %495 %496
+ %544 = OpAccessChain %63 %25 %35 %36
+-%545 = OpLoad %21 %544 NonPrivatePointer
++%545 = OpLoad %21 %544 MakePointerVisible|NonPrivatePointer %66
+ %546 = OpBitcast %5 %545
+ %547 = OpFAdd %5 %546 %543
+ %548 = OpBitcast %21 %547
+ %549 = OpAccessChain %63 %25 %35 %36
+-OpStore %549 %548 NonPrivatePointer
++OpStore %549 %548 MakePointerAvailable|NonPrivatePointer %66
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/dxil-builtin/msaa-uav.sm67.noglsl.comp b/reference/shaders/dxil-builtin/msaa-uav.sm67.noglsl.comp
+index 277e1668..4c77ae7a 100644
+--- a/reference/shaders/dxil-builtin/msaa-uav.sm67.noglsl.comp
++++ b/reference/shaders/dxil-builtin/msaa-uav.sm67.noglsl.comp
+@@ -49,7 +49,7 @@ OpDecorate %18 BuiltIn GlobalInvocationId
+ %40 = OpConstant %12 6
+ %54 = OpTypeVector %5 4
+ %66 = OpTypeVector %12 2
+-%78 = OpConstant %12 26696
++%78 = OpConstant %12 2120
+ %80 = OpTypePointer Function %5
+ %131 = OpTypeVector %12 4
+ %143 = OpTypePointer Function %12
+@@ -91,37 +91,37 @@ OpBranchConditional %38 %147 %146
+ %52 = OpLoad %9 %11
+ %53 = OpCompositeConstruct %16 %33 %34 %35
+ %55 = OpCompositeConstruct %54 %45 %45 %45 %45
+-OpImageWrite %52 %53 %55 Sample|NonPrivateTexel %21
++OpImageWrite %52 %53 %55 Sample|MakeTexelAvailable|NonPrivateTexel %21 %27
+ %56 = OpLoad %9 %11
+ %57 = OpCompositeConstruct %16 %33 %34 %35
+ %58 = OpCompositeConstruct %54 %47 %47 %47 %47
+-OpImageWrite %56 %57 %58 Sample|NonPrivateTexel %24
++OpImageWrite %56 %57 %58 Sample|MakeTexelAvailable|NonPrivateTexel %24 %27
+ %59 = OpLoad %9 %11
+ %60 = OpCompositeConstruct %16 %33 %34 %35
+ %61 = OpCompositeConstruct %54 %49 %49 %49 %49
+-OpImageWrite %59 %60 %61 Sample|NonPrivateTexel %27
++OpImageWrite %59 %60 %61 Sample|MakeTexelAvailable|NonPrivateTexel %27 %27
+ %62 = OpLoad %9 %11
+ %63 = OpCompositeConstruct %16 %33 %34 %35
+ %64 = OpCompositeConstruct %54 %51 %51 %51 %51
+-OpImageWrite %62 %63 %64 Sample|NonPrivateTexel %36
++OpImageWrite %62 %63 %64 Sample|MakeTexelAvailable|NonPrivateTexel %36 %27
+ OpBranch %148
+ %147 = OpLabel
+ %65 = OpLoad %6 %8
+ %67 = OpCompositeConstruct %66 %33 %34
+ %68 = OpCompositeConstruct %54 %45 %45 %45 %45
+-OpImageWrite %65 %67 %68 Sample|NonPrivateTexel %21
++OpImageWrite %65 %67 %68 Sample|MakeTexelAvailable|NonPrivateTexel %21 %27
+ %69 = OpLoad %6 %8
+ %70 = OpCompositeConstruct %66 %33 %34
+ %71 = OpCompositeConstruct %54 %47 %47 %47 %47
+-OpImageWrite %69 %70 %71 Sample|NonPrivateTexel %24
++OpImageWrite %69 %70 %71 Sample|MakeTexelAvailable|NonPrivateTexel %24 %27
+ %72 = OpLoad %6 %8
+ %73 = OpCompositeConstruct %66 %33 %34
+ %74 = OpCompositeConstruct %54 %49 %49 %49 %49
+-OpImageWrite %72 %73 %74 Sample|NonPrivateTexel %27
++OpImageWrite %72 %73 %74 Sample|MakeTexelAvailable|NonPrivateTexel %27 %27
+ %75 = OpLoad %6 %8
+ %76 = OpCompositeConstruct %66 %33 %34
+ %77 = OpCompositeConstruct %54 %51 %51 %51 %51
+-OpImageWrite %75 %76 %77 Sample|NonPrivateTexel %36
++OpImageWrite %75 %76 %77 Sample|MakeTexelAvailable|NonPrivateTexel %36 %27
+ OpBranch %148
+ %148 = OpLabel
+ OpControlBarrier %27 %27 %78
+@@ -132,7 +132,7 @@ OpBranchConditional %79 %154 %149
+ %149 = OpLabel
+ %82 = OpLoad %9 %11
+ %84 = OpCompositeConstruct %16 %22 %25 %28
+-%83 = OpImageRead %54 %82 %84 Sample|NonPrivateTexel %21
++%83 = OpImageRead %54 %82 %84 Sample|MakeTexelVisible|NonPrivateTexel %21 %27
+ %85 = OpCompositeExtract %5 %83 0
+ OpStore %81 %85
+ OpStore %144 %24
+@@ -141,7 +141,7 @@ OpBranch %150
+ %86 = OpLoad %12 %144
+ %88 = OpLoad %9 %11
+ %90 = OpCompositeConstruct %16 %22 %25 %28
+-%89 = OpImageRead %54 %88 %90 Sample|NonPrivateTexel %86
++%89 = OpImageRead %54 %88 %90 Sample|MakeTexelVisible|NonPrivateTexel %86 %27
+ %91 = OpCompositeExtract %5 %89 0
+ %92 = OpAccessChain %80 %32 %86
+ OpStore %92 %91
+@@ -173,21 +173,21 @@ OpBranch %155
+ %154 = OpLabel
+ %101 = OpLoad %6 %8
+ %103 = OpCompositeConstruct %66 %22 %25
+-%102 = OpImageRead %54 %101 %103 Sample|NonPrivateTexel %21
++%102 = OpImageRead %54 %101 %103 Sample|MakeTexelVisible|NonPrivateTexel %21 %27
+ %104 = OpCompositeExtract %5 %102 0
+ OpStore %81 %104
+ %106 = OpCompositeConstruct %66 %22 %25
+-%105 = OpImageRead %54 %101 %106 Sample|NonPrivateTexel %24
++%105 = OpImageRead %54 %101 %106 Sample|MakeTexelVisible|NonPrivateTexel %24 %27
+ %107 = OpCompositeExtract %5 %105 0
+ %108 = OpAccessChain %80 %32 %24
+ OpStore %108 %107
+ %110 = OpCompositeConstruct %66 %22 %25
+-%109 = OpImageRead %54 %101 %110 Sample|NonPrivateTexel %27
++%109 = OpImageRead %54 %101 %110 Sample|MakeTexelVisible|NonPrivateTexel %27 %27
+ %111 = OpCompositeExtract %5 %109 0
+ %112 = OpAccessChain %80 %32 %27
+ OpStore %112 %111
+ %114 = OpCompositeConstruct %66 %22 %25
+-%113 = OpImageRead %54 %101 %114 Sample|NonPrivateTexel %36
++%113 = OpImageRead %54 %101 %114 Sample|MakeTexelVisible|NonPrivateTexel %36 %27
+ %115 = OpCompositeExtract %5 %113 0
+ %116 = OpAccessChain %80 %32 %36
+ OpStore %116 %115
+diff --git a/reference/shaders/dxil-builtin/pixel-shader-memory-barrier.frag b/reference/shaders/dxil-builtin/pixel-shader-memory-barrier.frag
+index 4ad09064..746fd419 100644
+--- a/reference/shaders/dxil-builtin/pixel-shader-memory-barrier.frag
++++ b/reference/shaders/dxil-builtin/pixel-shader-memory-barrier.frag
+@@ -1,5 +1,4 @@
+ #version 460
+-#extension GL_KHR_shader_subgroup_basic : require
+ 
+ layout(set = 0, binding = 1, r32ui) uniform uimageBuffer _8;
+ layout(set = 0, binding = 2, r32ui) uniform uimageBuffer _9;
+@@ -10,27 +9,27 @@ layout(location = 0) out float SV_Target;
+ void main()
+ {
+     uint _27 = imageAtomicAdd(_8, int(0u), 1u);
+-    subgroupMemoryBarrierBuffer();
+-    subgroupMemoryBarrierImage();
+-    uint _31 = _27 << 1u;
+-    imageStore(_9, int(_31), uvec4(I.x));
+-    subgroupMemoryBarrierBuffer();
+-    subgroupMemoryBarrierImage();
+-    imageStore(_9, int(_31 | 1u), uvec4(I.y));
+-    uint _39 = imageAtomicExchange(_9, int(_31 + 4294967295u), 0u);
+-    subgroupMemoryBarrierBuffer();
+-    subgroupMemoryBarrierImage();
+-    float _50;
+-    if (_39 == 10u)
++    memoryBarrierBuffer();
++    memoryBarrierImage();
++    uint _30 = _27 << 1u;
++    imageStore(_9, int(_30), uvec4(I.x));
++    memoryBarrierBuffer();
++    memoryBarrierImage();
++    imageStore(_9, int(_30 | 1u), uvec4(I.y));
++    uint _38 = imageAtomicExchange(_9, int(_30 + 4294967295u), 0u);
++    memoryBarrierBuffer();
++    memoryBarrierImage();
++    float _49;
++    if (_38 == 10u)
+     {
+-        uint _45 = imageAtomicExchange(_9, int(18u), 0u);
+-        _50 = float(_45);
++        uint _44 = imageAtomicExchange(_9, int(18u), 0u);
++        _49 = float(_44);
+     }
+     else
+     {
+-        _50 = 0.0;
++        _49 = 0.0;
+     }
+-    SV_Target = _50;
++    SV_Target = _49;
+ }
+ 
+ 
+@@ -39,7 +38,7 @@ void main()
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 56
++; Bound: 55
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability ImageBuffer
+@@ -76,20 +75,19 @@ OpDecorate %15 Location 0
+ %23 = OpConstant %5 1
+ %25 = OpTypePointer Image %5
+ %28 = OpConstant %5 5
+-%29 = OpConstant %5 3
+-%30 = OpConstant %5 2120
+-%32 = OpTypeVector %5 4
+-%37 = OpConstant %5 4294967295
+-%40 = OpTypeBool
+-%42 = OpConstant %5 10
+-%43 = OpConstant %5 18
+-%48 = OpConstant %13 0
+-%49 = OpTypePointer Function %13
++%29 = OpConstant %5 2120
++%31 = OpTypeVector %5 4
++%36 = OpConstant %5 4294967295
++%39 = OpTypeBool
++%41 = OpConstant %5 10
++%42 = OpConstant %5 18
++%47 = OpConstant %13 0
++%48 = OpTypePointer Function %13
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+-%50 = OpVariable %49 Function
+-OpBranch %51
+-%51 = OpLabel
++%49 = OpVariable %48 Function
++OpBranch %50
++%50 = OpLabel
+ %16 = OpLoad %6 %9
+ %17 = OpLoad %6 %8
+ %19 = OpAccessChain %18 %12 %20
+@@ -98,35 +96,35 @@ OpBranch %51
+ %24 = OpLoad %5 %22
+ %26 = OpImageTexelPointer %25 %8 %20 %20
+ %27 = OpAtomicIAdd %5 %26 %28 %20 %23
+-OpMemoryBarrier %29 %30
+-%31 = OpShiftLeftLogical %5 %27 %23
+-%33 = OpCompositeConstruct %32 %21 %21 %21 %21
+-OpImageWrite %16 %31 %33 MakeTexelAvailable|NonPrivateTexel %28
+-OpMemoryBarrier %29 %30
+-%34 = OpBitwiseOr %5 %31 %23
+-%35 = OpCompositeConstruct %32 %24 %24 %24 %24
+-OpImageWrite %16 %34 %35 MakeTexelAvailable|NonPrivateTexel %28
+-%36 = OpIAdd %5 %31 %37
+-%38 = OpImageTexelPointer %25 %9 %36 %20
+-%39 = OpAtomicExchange %5 %38 %28 %20 %20
+-OpMemoryBarrier %29 %30
+-%41 = OpIEqual %40 %39 %42
+-OpSelectionMerge %54 None
+-OpBranchConditional %41 %53 %52
++OpMemoryBarrier %28 %29
++%30 = OpShiftLeftLogical %5 %27 %23
++%32 = OpCompositeConstruct %31 %21 %21 %21 %21
++OpImageWrite %16 %30 %32 MakeTexelAvailable|NonPrivateTexel %28
++OpMemoryBarrier %28 %29
++%33 = OpBitwiseOr %5 %30 %23
++%34 = OpCompositeConstruct %31 %24 %24 %24 %24
++OpImageWrite %16 %33 %34 MakeTexelAvailable|NonPrivateTexel %28
++%35 = OpIAdd %5 %30 %36
++%37 = OpImageTexelPointer %25 %9 %35 %20
++%38 = OpAtomicExchange %5 %37 %28 %20 %20
++OpMemoryBarrier %28 %29
++%40 = OpIEqual %39 %38 %41
++OpSelectionMerge %53 None
++OpBranchConditional %40 %52 %51
++%51 = OpLabel
++OpStore %49 %47
++OpBranch %53
+ %52 = OpLabel
+-OpStore %50 %48
+-OpBranch %54
++%43 = OpImageTexelPointer %25 %9 %42 %20
++%44 = OpAtomicExchange %5 %43 %28 %20 %20
++%45 = OpConvertUToF %13 %44
++OpStore %49 %45
++OpBranch %53
+ %53 = OpLabel
+-%44 = OpImageTexelPointer %25 %9 %43 %20
+-%45 = OpAtomicExchange %5 %44 %28 %20 %20
+-%46 = OpConvertUToF %13 %45
+-OpStore %50 %46
+ OpBranch %54
+ %54 = OpLabel
+-OpBranch %55
+-%55 = OpLabel
+-%47 = OpLoad %13 %50
+-OpStore %15 %47
++%46 = OpLoad %13 %49
++OpStore %15 %46
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/heap-robustness/misc.bindless.heap-raw-va-cbv.sm66.ssbo.comp b/reference/shaders/heap-robustness/misc.bindless.heap-raw-va-cbv.sm66.ssbo.comp
+index 981a0b75..a322372a 100644
+--- a/reference/shaders/heap-robustness/misc.bindless.heap-raw-va-cbv.sm66.ssbo.comp
++++ b/reference/shaders/heap-robustness/misc.bindless.heap-raw-va-cbv.sm66.ssbo.comp
+@@ -340,7 +340,7 @@ OpDecorate %294 NonUniform
+ %105 = OpConstant %5 4
+ %108 = OpConstant %5 100
+ %114 = OpTypePointer StorageBuffer %36
+-%116 = OpConstant %5 24840
++%116 = OpConstant %5 264
+ %135 = OpTypePointer UniformConstant %18
+ %138 = OpConstant %5 3
+ %145 = OpTypePointer Uniform %61
+diff --git a/reference/shaders/heap-robustness/misc.bindless.heap-robustness.heap-robustness-cbv.sm66.ssbo.comp b/reference/shaders/heap-robustness/misc.bindless.heap-robustness.heap-robustness-cbv.sm66.ssbo.comp
+index 812717c1..72c365fc 100644
+--- a/reference/shaders/heap-robustness/misc.bindless.heap-robustness.heap-robustness-cbv.sm66.ssbo.comp
++++ b/reference/shaders/heap-robustness/misc.bindless.heap-robustness.heap-robustness-cbv.sm66.ssbo.comp
+@@ -337,7 +337,7 @@ OpDecorate %340 NonUniform
+ %110 = OpConstant %5 4
+ %113 = OpConstant %5 100
+ %119 = OpTypePointer StorageBuffer %31
+-%121 = OpConstant %5 24840
++%121 = OpConstant %5 264
+ %144 = OpTypePointer UniformConstant %18
+ %147 = OpConstant %5 3
+ %157 = OpTypePointer Uniform %59
+diff --git a/reference/shaders/heap-robustness/misc.bindless.heap-robustness.sm66.ssbo.comp b/reference/shaders/heap-robustness/misc.bindless.heap-robustness.sm66.ssbo.comp
+index 5b2927ef..60a5346c 100644
+--- a/reference/shaders/heap-robustness/misc.bindless.heap-robustness.sm66.ssbo.comp
++++ b/reference/shaders/heap-robustness/misc.bindless.heap-robustness.sm66.ssbo.comp
+@@ -350,7 +350,7 @@ OpDecorate %327 NonUniform
+ %111 = OpConstant %5 4
+ %114 = OpConstant %5 100
+ %120 = OpTypePointer StorageBuffer %31
+-%122 = OpConstant %5 24840
++%122 = OpConstant %5 264
+ %144 = OpTypePointer UniformConstant %18
+ %147 = OpConstant %5 3
+ %156 = OpTypePointer Uniform %63
+diff --git a/reference/shaders/heap-robustness/misc.bindless.sm66.ssbo.comp b/reference/shaders/heap-robustness/misc.bindless.sm66.ssbo.comp
+index 8ebd6ed1..76ac1c13 100644
+--- a/reference/shaders/heap-robustness/misc.bindless.sm66.ssbo.comp
++++ b/reference/shaders/heap-robustness/misc.bindless.sm66.ssbo.comp
+@@ -319,7 +319,7 @@ OpDecorate %285 NonUniform
+ %100 = OpConstant %5 4
+ %103 = OpConstant %5 100
+ %109 = OpTypePointer StorageBuffer %31
+-%111 = OpConstant %5 24840
++%111 = OpConstant %5 264
+ %130 = OpTypePointer UniformConstant %18
+ %133 = OpConstant %5 3
+ %140 = OpTypePointer Uniform %56
+diff --git a/reference/shaders/heap-robustness/misc.heap-robustness.bindless.heap-robustness-cbv.heap-raw-va-cbv.sm66.ssbo.comp b/reference/shaders/heap-robustness/misc.heap-robustness.bindless.heap-robustness-cbv.heap-raw-va-cbv.sm66.ssbo.comp
+index 1af76b71..2e537ae5 100644
+--- a/reference/shaders/heap-robustness/misc.heap-robustness.bindless.heap-robustness-cbv.heap-raw-va-cbv.sm66.ssbo.comp
++++ b/reference/shaders/heap-robustness/misc.heap-robustness.bindless.heap-robustness-cbv.heap-raw-va-cbv.sm66.ssbo.comp
+@@ -358,7 +358,7 @@ OpDecorate %349 NonUniform
+ %115 = OpConstant %5 4
+ %118 = OpConstant %5 100
+ %124 = OpTypePointer StorageBuffer %36
+-%126 = OpConstant %5 24840
++%126 = OpConstant %5 264
+ %149 = OpTypePointer UniformConstant %18
+ %152 = OpConstant %5 3
+ %162 = OpTypePointer Uniform %64
+diff --git a/reference/shaders/llvm-builtin/constant-expression-cast.comp b/reference/shaders/llvm-builtin/constant-expression-cast.comp
+index beb9083e..4921fdb0 100644
+--- a/reference/shaders/llvm-builtin/constant-expression-cast.comp
++++ b/reference/shaders/llvm-builtin/constant-expression-cast.comp
+@@ -53,7 +53,7 @@ OpBranch %24
+ %24 = OpLabel
+ %13 = OpLoad %6 %8
+ %15 = OpAccessChain %14 %12 %16
+-%17 = OpLoad %5 %15 NonPrivatePointer
++%17 = OpLoad %5 %15 MakePointerVisible|NonPrivatePointer %16
+ %19 = OpBitcast %18 %17
+ %21 = OpBitcast %5 %19
+ %23 = OpCompositeConstruct %22 %21 %21 %21 %21
+diff --git a/reference/shaders/llvm-builtin/constant-expression-gep.comp b/reference/shaders/llvm-builtin/constant-expression-gep.comp
+index fd65cd3e..ecfd217d 100644
+--- a/reference/shaders/llvm-builtin/constant-expression-gep.comp
++++ b/reference/shaders/llvm-builtin/constant-expression-gep.comp
+@@ -64,7 +64,7 @@ OpDecorate %16 BuiltIn GlobalInvocationId
+ %27 = OpTypePointer Workgroup %5
+ %32 = OpConstant %5 3
+ %33 = OpConstant %5 10
+-%34 = OpConstant %5 24840
++%34 = OpConstant %5 264
+ %39 = OpTypeBool
+ %41 = OpTypeStruct %5 %39
+ %47 = OpTypeVector %5 4
+@@ -97,11 +97,11 @@ OpControlBarrier %25 %25 %34
+ %43 = OpCompositeExtract %5 %42 0
+ %44 = OpBitwiseAnd %5 %23 %32
+ %45 = OpAccessChain %27 %12 %44
+-%46 = OpLoad %5 %45 NonPrivatePointer
++%46 = OpLoad %5 %45 MakePointerVisible|NonPrivatePointer %25
+ %48 = OpCompositeConstruct %47 %46 %46 %46 %46
+ OpImageWrite %13 %20 %48 NonPrivateTexel
+ %49 = OpAccessChain %27 %12 %22
+-%50 = OpLoad %5 %49 NonPrivatePointer
++%50 = OpLoad %5 %49 MakePointerVisible|NonPrivatePointer %25
+ %51 = OpIAdd %5 %50 %43
+ %52 = OpCompositeConstruct %47 %51 %51 %51 %51
+ OpImageWrite %13 %26 %52 NonPrivateTexel
+diff --git a/reference/shaders/llvm-builtin/groupshared.comp b/reference/shaders/llvm-builtin/groupshared.comp
+index 8e07a609..de4da92e 100644
+--- a/reference/shaders/llvm-builtin/groupshared.comp
++++ b/reference/shaders/llvm-builtin/groupshared.comp
+@@ -66,7 +66,7 @@ OpDecorate %20 BuiltIn LocalInvocationIndex
+ %29 = OpConstant %5 0
+ %32 = OpTypePointer Workgroup %10
+ %52 = OpConstant %5 3
+-%60 = OpConstant %5 24840
++%60 = OpConstant %5 264
+ %90 = OpConstant %5 4
+ %104 = OpTypeVector %5 4
+ %3 = OpFunction %1 None %2
+@@ -83,13 +83,13 @@ OpBranch %108
+ %30 = OpIMul %5 %28 %27
+ %31 = OpIAdd %5 %29 %30
+ %33 = OpAccessChain %32 %13 %31
+-OpStore %33 %22 NonPrivatePointer
++OpStore %33 %22 MakePointerAvailable|NonPrivatePointer %27
+ %34 = OpIMul %5 %21 %27
+ %35 = OpIAdd %5 %29 %34
+ %36 = OpIMul %5 %35 %27
+ %37 = OpIAdd %5 %24 %36
+ %38 = OpAccessChain %32 %13 %37
+-OpStore %38 %25 NonPrivatePointer
++OpStore %38 %25 MakePointerAvailable|NonPrivatePointer %27
+ %39 = OpIAdd %5 %21 %27
+ %40 = OpConvertUToF %10 %39
+ %41 = OpIMul %5 %21 %27
+@@ -97,23 +97,23 @@ OpStore %38 %25 NonPrivatePointer
+ %43 = OpIMul %5 %42 %27
+ %44 = OpIAdd %5 %29 %43
+ %45 = OpAccessChain %32 %13 %44
+-OpStore %45 %25 NonPrivatePointer
++OpStore %45 %25 MakePointerAvailable|NonPrivatePointer %27
+ %46 = OpIMul %5 %21 %27
+ %47 = OpIAdd %5 %24 %46
+ %48 = OpIMul %5 %47 %27
+ %49 = OpIAdd %5 %24 %48
+ %50 = OpAccessChain %32 %13 %49
+-OpStore %50 %40 NonPrivatePointer
++OpStore %50 %40 MakePointerAvailable|NonPrivatePointer %27
+ %51 = OpIAdd %5 %21 %52
+ %53 = OpConvertUToF %10 %51
+ %54 = OpIMul %5 %21 %27
+ %55 = OpIAdd %5 %29 %54
+ %56 = OpAccessChain %32 %17 %55
+-OpStore %56 %40 NonPrivatePointer
++OpStore %56 %40 MakePointerAvailable|NonPrivatePointer %27
+ %57 = OpIMul %5 %21 %27
+ %58 = OpIAdd %5 %24 %57
+ %59 = OpAccessChain %32 %17 %58
+-OpStore %59 %53 NonPrivatePointer
++OpStore %59 %53 MakePointerAvailable|NonPrivatePointer %27
+ OpControlBarrier %27 %27 %60
+ %61 = OpBitwiseXor %5 %21 %24
+ %62 = OpIMul %5 %61 %27
+@@ -121,37 +121,37 @@ OpControlBarrier %27 %27 %60
+ %64 = OpIMul %5 %63 %27
+ %65 = OpIAdd %5 %29 %64
+ %66 = OpAccessChain %32 %13 %65
+-%67 = OpLoad %10 %66 NonPrivatePointer
++%67 = OpLoad %10 %66 MakePointerVisible|NonPrivatePointer %27
+ %68 = OpIMul %5 %61 %27
+ %69 = OpIAdd %5 %29 %68
+ %70 = OpIMul %5 %69 %27
+ %71 = OpIAdd %5 %24 %70
+ %72 = OpAccessChain %32 %13 %71
+-%73 = OpLoad %10 %72 NonPrivatePointer
++%73 = OpLoad %10 %72 MakePointerVisible|NonPrivatePointer %27
+ %74 = OpBitwiseXor %5 %21 %27
+ %75 = OpIMul %5 %74 %27
+ %76 = OpIAdd %5 %24 %75
+ %77 = OpIMul %5 %76 %27
+ %78 = OpIAdd %5 %29 %77
+ %79 = OpAccessChain %32 %13 %78
+-%80 = OpLoad %10 %79 NonPrivatePointer
++%80 = OpLoad %10 %79 MakePointerVisible|NonPrivatePointer %27
+ %81 = OpIMul %5 %74 %27
+ %82 = OpIAdd %5 %24 %81
+ %83 = OpIMul %5 %82 %27
+ %84 = OpIAdd %5 %24 %83
+ %85 = OpAccessChain %32 %13 %84
+-%86 = OpLoad %10 %85 NonPrivatePointer
++%86 = OpLoad %10 %85 MakePointerVisible|NonPrivatePointer %27
+ %87 = OpFMul %10 %80 %67
+ %88 = OpFMul %10 %86 %73
+ %89 = OpBitwiseXor %5 %21 %90
+ %91 = OpIMul %5 %89 %27
+ %92 = OpIAdd %5 %29 %91
+ %93 = OpAccessChain %32 %17 %92
+-%94 = OpLoad %10 %93 NonPrivatePointer
++%94 = OpLoad %10 %93 MakePointerVisible|NonPrivatePointer %27
+ %95 = OpIMul %5 %89 %27
+ %96 = OpIAdd %5 %24 %95
+ %97 = OpAccessChain %32 %17 %96
+-%98 = OpLoad %10 %97 NonPrivatePointer
++%98 = OpLoad %10 %97 MakePointerVisible|NonPrivatePointer %27
+ %99 = OpFMul %10 %87 %94
+ %100 = OpFMul %10 %88 %98
+ %101 = OpIMul %5 %21 %27
+diff --git a/reference/shaders/long-vector/long-vector-storage.sm69.ssbo.comp b/reference/shaders/long-vector/long-vector-storage.sm69.ssbo.comp
+index 6770bd89..ef5b80cb 100644
+--- a/reference/shaders/long-vector/long-vector-storage.sm69.ssbo.comp
++++ b/reference/shaders/long-vector/long-vector-storage.sm69.ssbo.comp
+@@ -290,7 +290,7 @@ OpDecorate %45 BuiltIn LocalInvocationIndex
+ %346 = OpConstant %23 4
+ %355 = OpTypePointer Workgroup %24
+ %359 = OpTypePointer Workgroup %29
+-%388 = OpConstant %5 24840
++%388 = OpConstant %5 264
+ %583 = OpConstant %5 7
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+@@ -593,45 +593,45 @@ OpStore %350 %349
+ %357 = OpIMul %5 %354 %28
+ %358 = OpIAdd %5 %43 %357
+ %360 = OpAccessChain %359 %37 %358
+-OpStore %360 %351 NonPrivatePointer
++OpStore %360 %351 MakePointerAvailable|NonPrivatePointer %28
+ %361 = OpIMul %5 %354 %28
+ %362 = OpIAdd %5 %59 %361
+ %363 = OpAccessChain %359 %37 %362
+-OpStore %363 %352 NonPrivatePointer
+-OpStore %356 %353 NonPrivatePointer
++OpStore %363 %352 MakePointerAvailable|NonPrivatePointer %28
++OpStore %356 %353 MakePointerAvailable|NonPrivatePointer %28
+ %364 = OpBitwiseOr %5 %354 %59
+ %365 = OpAccessChain %355 %27 %364
+ %366 = OpIMul %5 %364 %28
+ %367 = OpIAdd %5 %43 %366
+ %368 = OpAccessChain %359 %37 %367
+-OpStore %368 %151 NonPrivatePointer
++OpStore %368 %151 MakePointerAvailable|NonPrivatePointer %28
+ %369 = OpIMul %5 %364 %28
+ %370 = OpIAdd %5 %59 %369
+ %371 = OpAccessChain %359 %37 %370
+-OpStore %371 %175 NonPrivatePointer
+-OpStore %365 %196 NonPrivatePointer
++OpStore %371 %175 MakePointerAvailable|NonPrivatePointer %28
++OpStore %365 %196 MakePointerAvailable|NonPrivatePointer %28
+ %372 = OpBitwiseOr %5 %354 %28
+ %373 = OpAccessChain %355 %27 %372
+ %374 = OpIMul %5 %372 %28
+ %375 = OpIAdd %5 %43 %374
+ %376 = OpAccessChain %359 %37 %375
+-OpStore %376 %216 NonPrivatePointer
++OpStore %376 %216 MakePointerAvailable|NonPrivatePointer %28
+ %377 = OpIMul %5 %372 %28
+ %378 = OpIAdd %5 %59 %377
+ %379 = OpAccessChain %359 %37 %378
+-OpStore %379 %237 NonPrivatePointer
+-OpStore %373 %255 NonPrivatePointer
++OpStore %379 %237 MakePointerAvailable|NonPrivatePointer %28
++OpStore %373 %255 MakePointerAvailable|NonPrivatePointer %28
+ %380 = OpBitwiseOr %5 %354 %66
+ %381 = OpAccessChain %355 %27 %380
+ %382 = OpIMul %5 %380 %28
+ %383 = OpIAdd %5 %43 %382
+ %384 = OpAccessChain %359 %37 %383
+-OpStore %384 %276 NonPrivatePointer
++OpStore %384 %276 MakePointerAvailable|NonPrivatePointer %28
+ %385 = OpIMul %5 %380 %28
+ %386 = OpIAdd %5 %59 %385
+ %387 = OpAccessChain %359 %37 %386
+-OpStore %387 %298 NonPrivatePointer
+-OpStore %381 %317 NonPrivatePointer
++OpStore %387 %298 MakePointerAvailable|NonPrivatePointer %28
++OpStore %381 %317 MakePointerAvailable|NonPrivatePointer %28
+ OpControlBarrier %28 %28 %388
+ %389 = OpIMul %5 %44 %53
+ %390 = OpBitcast %76 %351
+@@ -711,12 +711,12 @@ OpStore %443 %435 NonPrivatePointer
+ %447 = OpIMul %5 %445 %28
+ %448 = OpIAdd %5 %43 %447
+ %449 = OpAccessChain %359 %37 %448
+-%450 = OpLoad %29 %449 NonPrivatePointer
++%450 = OpLoad %29 %449 MakePointerVisible|NonPrivatePointer %28
+ %451 = OpIMul %5 %445 %28
+ %452 = OpIAdd %5 %59 %451
+ %453 = OpAccessChain %359 %37 %452
+-%454 = OpLoad %29 %453 NonPrivatePointer
+-%455 = OpLoad %24 %446 NonPrivatePointer
++%454 = OpLoad %29 %453 MakePointerVisible|NonPrivatePointer %28
++%455 = OpLoad %24 %446 MakePointerVisible|NonPrivatePointer %28
+ %456 = OpIMul %5 %44 %53
+ %457 = OpFunctionCall %5 %127 %456 %70
+ %458 = OpBitcast %76 %450
+@@ -798,12 +798,12 @@ OpStore %513 %505 NonPrivatePointer
+ %517 = OpIMul %5 %515 %28
+ %518 = OpIAdd %5 %43 %517
+ %519 = OpAccessChain %359 %37 %518
+-%520 = OpLoad %29 %519 NonPrivatePointer
++%520 = OpLoad %29 %519 MakePointerVisible|NonPrivatePointer %28
+ %521 = OpIMul %5 %515 %28
+ %522 = OpIAdd %5 %59 %521
+ %523 = OpAccessChain %359 %37 %522
+-%524 = OpLoad %29 %523 NonPrivatePointer
+-%525 = OpLoad %24 %516 NonPrivatePointer
++%524 = OpLoad %29 %523 MakePointerVisible|NonPrivatePointer %28
++%525 = OpLoad %24 %516 MakePointerVisible|NonPrivatePointer %28
+ %526 = OpIMul %5 %44 %53
+ %527 = OpBitcast %76 %520
+ %528 = OpCompositeExtract %5 %527 0
+@@ -882,12 +882,12 @@ OpStore %580 %572 NonPrivatePointer
+ %585 = OpIMul %5 %582 %28
+ %586 = OpIAdd %5 %43 %585
+ %587 = OpAccessChain %359 %37 %586
+-%588 = OpLoad %29 %587 NonPrivatePointer
++%588 = OpLoad %29 %587 MakePointerVisible|NonPrivatePointer %28
+ %589 = OpIMul %5 %582 %28
+ %590 = OpIAdd %5 %59 %589
+ %591 = OpAccessChain %359 %37 %590
+-%592 = OpLoad %29 %591 NonPrivatePointer
+-%593 = OpLoad %24 %584 NonPrivatePointer
++%592 = OpLoad %29 %591 MakePointerVisible|NonPrivatePointer %28
++%593 = OpLoad %24 %584 MakePointerVisible|NonPrivatePointer %28
+ %594 = OpIMul %5 %44 %53
+ %595 = OpFunctionCall %5 %127 %594 %70
+ %596 = OpBitcast %76 %588
+diff --git a/reference/shaders/memory-model/uav-coherent-global.ssbo.sm69.comp b/reference/shaders/memory-model/uav-coherent-global.ssbo.sm69.comp
+new file mode 100644
+index 00000000..e051bffb
+--- /dev/null
++++ b/reference/shaders/memory-model/uav-coherent-global.ssbo.sm69.comp
+@@ -0,0 +1,93 @@
++#version 460
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++layout(set = 0, binding = 0, std430) buffer SSBO
++{
++    uint _m0[];
++} _9;
++
++shared uint _13[64];
++
++void main()
++{
++    _9._m0[gl_LocalInvocationIndex] = 10u;
++    memoryBarrierBuffer();
++    memoryBarrierImage();
++    barrier();
++    uint _24 = gl_LocalInvocationIndex ^ 1u;
++    _13[gl_LocalInvocationIndex] += _9._m0[_24 + 0u];
++    memoryBarrierBuffer();
++    memoryBarrierImage();
++    barrier();
++    _9._m0[gl_LocalInvocationIndex] += _13[_24];
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 40
++; Schema: 0
++OpCapability Shader
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %9 %13 %15
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %7 "SSBO"
++OpDecorate %6 ArrayStride 4
++OpMemberDecorate %7 0 Offset 0
++OpDecorate %7 Block
++OpDecorate %9 DescriptorSet 0
++OpDecorate %9 Binding 0
++OpDecorate %15 BuiltIn LocalInvocationIndex
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeRuntimeArray %5
++%7 = OpTypeStruct %6
++%8 = OpTypePointer StorageBuffer %7
++%9 = OpVariable %8 StorageBuffer
++%10 = OpConstant %5 64
++%11 = OpTypeArray %5 %10
++%12 = OpTypePointer Workgroup %11
++%13 = OpVariable %12 Workgroup
++%14 = OpTypePointer Input %5
++%15 = OpVariable %14 Input
++%17 = OpConstant %5 10
++%18 = OpTypePointer StorageBuffer %5
++%20 = OpConstant %5 0
++%21 = OpConstant %5 5
++%22 = OpConstant %5 2
++%23 = OpConstant %5 2120
++%25 = OpConstant %5 1
++%29 = OpTypePointer Workgroup %5
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %39
++%39 = OpLabel
++%16 = OpLoad %5 %15
++%19 = OpAccessChain %18 %9 %20 %16
++OpStore %19 %17 MakePointerAvailable|NonPrivatePointer %21
++OpControlBarrier %22 %21 %23
++%24 = OpBitwiseXor %5 %16 %25
++%26 = OpIAdd %5 %24 %20
++%27 = OpAccessChain %18 %9 %20 %26
++%28 = OpLoad %5 %27 MakePointerVisible|NonPrivatePointer %21
++%30 = OpAccessChain %29 %13 %16
++%31 = OpLoad %5 %30 MakePointerVisible|NonPrivatePointer %22
++%32 = OpIAdd %5 %31 %28
++OpStore %30 %32 MakePointerAvailable|NonPrivatePointer %22
++OpControlBarrier %22 %21 %23
++%33 = OpAccessChain %29 %13 %24
++%34 = OpLoad %5 %33 MakePointerVisible|NonPrivatePointer %22
++%35 = OpAccessChain %18 %9 %20 %16
++%36 = OpLoad %5 %35 MakePointerVisible|NonPrivatePointer %21
++%37 = OpIAdd %5 %36 %34
++%38 = OpAccessChain %18 %9 %20 %16
++OpStore %38 %37 MakePointerAvailable|NonPrivatePointer %21
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/memory-model/uav-coherent-local.ssbo.sm69.comp b/reference/shaders/memory-model/uav-coherent-local.ssbo.sm69.comp
+new file mode 100644
+index 00000000..215b7909
+--- /dev/null
++++ b/reference/shaders/memory-model/uav-coherent-local.ssbo.sm69.comp
+@@ -0,0 +1,90 @@
++#version 460
++layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
++
++layout(set = 0, binding = 0, std430) buffer SSBO
++{
++    uint _m0[];
++} _9;
++
++shared uint _13[64];
++
++void main()
++{
++    _9._m0[gl_LocalInvocationIndex] = 10u;
++    groupMemoryBarrier();
++    barrier();
++    uint _23 = gl_LocalInvocationIndex ^ 1u;
++    _13[gl_LocalInvocationIndex] += _9._m0[_23 + 0u];
++    groupMemoryBarrier();
++    barrier();
++    _9._m0[gl_LocalInvocationIndex] += _13[_23];
++}
++
++
++#if 0
++// SPIR-V disassembly
++; SPIR-V
++; Version: 1.6
++; Generator: Unknown(30017); 21022
++; Bound: 39
++; Schema: 0
++OpCapability Shader
++OpCapability VulkanMemoryModel
++OpMemoryModel Logical Vulkan
++OpEntryPoint GLCompute %3 "main" %9 %13 %15
++OpExecutionMode %3 LocalSize 64 1 1
++OpName %3 "main"
++OpName %7 "SSBO"
++OpDecorate %6 ArrayStride 4
++OpMemberDecorate %7 0 Offset 0
++OpDecorate %7 Block
++OpDecorate %9 DescriptorSet 0
++OpDecorate %9 Binding 0
++OpDecorate %15 BuiltIn LocalInvocationIndex
++%1 = OpTypeVoid
++%2 = OpTypeFunction %1
++%5 = OpTypeInt 32 0
++%6 = OpTypeRuntimeArray %5
++%7 = OpTypeStruct %6
++%8 = OpTypePointer StorageBuffer %7
++%9 = OpVariable %8 StorageBuffer
++%10 = OpConstant %5 64
++%11 = OpTypeArray %5 %10
++%12 = OpTypePointer Workgroup %11
++%13 = OpVariable %12 Workgroup
++%14 = OpTypePointer Input %5
++%15 = OpVariable %14 Input
++%17 = OpConstant %5 10
++%18 = OpTypePointer StorageBuffer %5
++%20 = OpConstant %5 0
++%21 = OpConstant %5 2
++%22 = OpConstant %5 2120
++%24 = OpConstant %5 1
++%28 = OpTypePointer Workgroup %5
++%3 = OpFunction %1 None %2
++%4 = OpLabel
++OpBranch %38
++%38 = OpLabel
++%16 = OpLoad %5 %15
++%19 = OpAccessChain %18 %9 %20 %16
++OpStore %19 %17 MakePointerAvailable|NonPrivatePointer %21
++OpControlBarrier %21 %21 %22
++%23 = OpBitwiseXor %5 %16 %24
++%25 = OpIAdd %5 %23 %20
++%26 = OpAccessChain %18 %9 %20 %25
++%27 = OpLoad %5 %26 MakePointerVisible|NonPrivatePointer %21
++%29 = OpAccessChain %28 %13 %16
++%30 = OpLoad %5 %29 MakePointerVisible|NonPrivatePointer %21
++%31 = OpIAdd %5 %30 %27
++OpStore %29 %31 MakePointerAvailable|NonPrivatePointer %21
++OpControlBarrier %21 %21 %22
++%32 = OpAccessChain %28 %13 %23
++%33 = OpLoad %5 %32 MakePointerVisible|NonPrivatePointer %21
++%34 = OpAccessChain %18 %9 %20 %16
++%35 = OpLoad %5 %34 MakePointerVisible|NonPrivatePointer %21
++%36 = OpIAdd %5 %35 %33
++%37 = OpAccessChain %18 %9 %20 %16
++OpStore %37 %36 MakePointerAvailable|NonPrivatePointer %21
++OpReturn
++OpFunctionEnd
++#endif
+diff --git a/reference/shaders/memory-model/uav-coherent-promotion.bindless.ssbo.comp b/reference/shaders/memory-model/uav-coherent-promotion.bindless.ssbo.comp
+index fb7b8b33..bc4cb3dc 100644
+--- a/reference/shaders/memory-model/uav-coherent-promotion.bindless.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent-promotion.bindless.ssbo.comp
+@@ -219,7 +219,7 @@ OpDecorate %76 BuiltIn LocalInvocationIndex
+ %92 = OpTypeBool
+ %97 = OpConstant %5 8
+ %99 = OpTypePointer StorageBuffer %5
+-%102 = OpConstant %5 26696
++%102 = OpConstant %5 2120
+ %104 = OpConstant %5 256
+ %147 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -255,7 +255,7 @@ OpBranch %149
+ %82 = OpBitcast %5 %78
+ %83 = OpCompositeConstruct %14 %79 %80 %81 %82
+ %85 = OpAccessChain %84 %58 %86 %77
+-OpStore %85 %83 NonPrivatePointer
++OpStore %85 %83 MakePointerAvailable|NonPrivatePointer %50
+ %88 = OpAccessChain %87 %71 %86 %86
+ %89 = OpLoad %36 %88
+ %90 = OpBitcast %14 %89
+@@ -288,7 +288,7 @@ OpBranchConditional %103 %153 %154
+ %110 = OpCompositeExtract %35 %107 2
+ %111 = OpCompositeExtract %35 %107 3
+ %112 = OpAccessChain %84 %58 %86 %101
+-%113 = OpLoad %14 %112 NonPrivatePointer
++%113 = OpLoad %14 %112 MakePointerVisible|NonPrivatePointer %50
+ %114 = OpBitcast %36 %113
+ %115 = OpCompositeExtract %35 %114 0
+ %116 = OpCompositeExtract %35 %114 1
+@@ -304,7 +304,7 @@ OpBranchConditional %103 %153 %154
+ %126 = OpBitcast %5 %122
+ %127 = OpCompositeConstruct %14 %123 %124 %125 %126
+ %128 = OpAccessChain %84 %58 %86 %101
+-OpStore %128 %127 NonPrivatePointer
++OpStore %128 %127 MakePointerAvailable|NonPrivatePointer %50
+ OpBranch %154
+ %154 = OpLabel
+ %95 = OpIAdd %5 %94 %56
+diff --git a/reference/shaders/memory-model/uav-coherent-promotion.root-descriptor.ssbo.comp b/reference/shaders/memory-model/uav-coherent-promotion.root-descriptor.ssbo.comp
+index f8a37a0c..4de9b341 100644
+--- a/reference/shaders/memory-model/uav-coherent-promotion.root-descriptor.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent-promotion.root-descriptor.ssbo.comp
+@@ -180,7 +180,7 @@ OpMemberDecorate %62 0 NonWritable
+ %62 = OpTypeStruct %61
+ %63 = OpTypePointer PhysicalStorageBuffer %62
+ %65 = OpTypePointer PhysicalStorageBuffer %5
+-%68 = OpConstant %5 26696
++%68 = OpConstant %5 2120
+ %70 = OpConstant %5 256
+ %71 = OpTypePointer StorageBuffer %10
+ %111 = OpTypePointer Function %5
+@@ -201,7 +201,7 @@ OpBranch %113
+ %40 = OpBitcast %39 %25
+ %42 = OpInBoundsAccessChain %41 %40 %30 %34
+ %44 = OpCompositeConstruct %36 %43 %43 %43 %43
+-OpStore %42 %44 Aligned|NonPrivatePointer 4
++OpStore %42 %44 Aligned|MakePointerAvailable|NonPrivatePointer 4 %24
+ %49 = OpBitcast %48 %31
+ %51 = OpInBoundsAccessChain %50 %49 %30 %30
+ %52 = OpLoad %10 %51 Aligned 16
+@@ -236,7 +236,7 @@ OpBranchConditional %69 %117 %118
+ %78 = OpCompositeExtract %35 %74 3
+ %79 = OpBitcast %39 %25
+ %80 = OpInBoundsAccessChain %41 %79 %30 %67
+-%81 = OpLoad %36 %80 Aligned|NonPrivatePointer 4
++%81 = OpLoad %36 %80 Aligned|MakePointerVisible|NonPrivatePointer 4 %24
+ %82 = OpCompositeExtract %35 %81 0
+ %83 = OpCompositeExtract %35 %81 1
+ %84 = OpCompositeExtract %35 %81 2
+@@ -248,7 +248,7 @@ OpBranchConditional %69 %117 %118
+ %90 = OpBitcast %39 %25
+ %91 = OpInBoundsAccessChain %41 %90 %30 %67
+ %92 = OpCompositeConstruct %36 %86 %87 %88 %89
+-OpStore %91 %92 Aligned|NonPrivatePointer 4
++OpStore %91 %92 Aligned|MakePointerAvailable|NonPrivatePointer 4 %24
+ OpBranch %118
+ %118 = OpLabel
+ %57 = OpIAdd %5 %56 %27
+diff --git a/reference/shaders/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.comp b/reference/shaders/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.comp
+index 27f92b39..b2532f2f 100644
+--- a/reference/shaders/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.comp
+@@ -180,7 +180,7 @@ OpDecorate %40 BuiltIn LocalInvocationIndex
+ %67 = OpConstant %5 8
+ %69 = OpTypePointer StorageBuffer %16
+ %73 = OpTypePointer StorageBuffer %5
+-%76 = OpConstant %5 26696
++%76 = OpConstant %5 2120
+ %78 = OpConstant %5 256
+ %79 = OpTypePointer StorageBuffer %21
+ %126 = OpTypePointer Function %5
+@@ -202,7 +202,7 @@ OpBranch %128
+ %53 = OpBitcast %5 %49
+ %54 = OpCompositeConstruct %9 %50 %51 %52 %53
+ %56 = OpAccessChain %55 %43 %44 %41
+-OpStore %56 %54 NonPrivatePointer
++OpStore %56 %54 MakePointerAvailable|NonPrivatePointer %48
+ %58 = OpAccessChain %57 %34 %44 %44
+ %59 = OpLoad %26 %58
+ %60 = OpBitcast %9 %59
+@@ -242,7 +242,7 @@ OpBranchConditional %77 %132 %133
+ %89 = OpCompositeExtract %25 %86 2
+ %90 = OpCompositeExtract %25 %86 3
+ %91 = OpAccessChain %55 %43 %44 %75
+-%92 = OpLoad %9 %91 NonPrivatePointer
++%92 = OpLoad %9 %91 MakePointerVisible|NonPrivatePointer %48
+ %93 = OpBitcast %26 %92
+ %94 = OpCompositeExtract %25 %93 0
+ %95 = OpCompositeExtract %25 %93 1
+@@ -258,7 +258,7 @@ OpBranchConditional %77 %132 %133
+ %105 = OpBitcast %5 %101
+ %106 = OpCompositeConstruct %9 %102 %103 %104 %105
+ %107 = OpAccessChain %55 %43 %44 %75
+-OpStore %107 %106 NonPrivatePointer
++OpStore %107 %106 MakePointerAvailable|NonPrivatePointer %48
+ OpBranch %133
+ %133 = OpLabel
+ %65 = OpIAdd %5 %64 %46
+@@ -280,7 +280,7 @@ OpBranch %136
+ OpBranch %137
+ %137 = OpLabel
+ %113 = OpAccessChain %55 %45 %44 %41
+-%114 = OpLoad %9 %113 NonPrivatePointer
++%114 = OpLoad %9 %113 MakePointerVisible|NonPrivatePointer %48
+ %115 = OpBitcast %26 %114
+ %116 = OpCompositeExtract %25 %115 0
+ %117 = OpCompositeExtract %25 %115 1
+@@ -292,7 +292,7 @@ OpBranch %137
+ %123 = OpBitcast %5 %119
+ %124 = OpCompositeConstruct %9 %120 %121 %122 %123
+ %125 = OpAccessChain %55 %47 %44 %41
+-OpStore %125 %124 NonPrivatePointer
++OpStore %125 %124 MakePointerAvailable|NonPrivatePointer %48
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/memory-model/uav-coherent-promotion.sm66.ssbo.comp b/reference/shaders/memory-model/uav-coherent-promotion.sm66.ssbo.comp
+index 655d049d..8d5fadd1 100644
+--- a/reference/shaders/memory-model/uav-coherent-promotion.sm66.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent-promotion.sm66.ssbo.comp
+@@ -143,7 +143,7 @@ OpDecorate %28 BuiltIn LocalInvocationIndex
+ %49 = OpTypeBool
+ %54 = OpConstant %5 8
+ %56 = OpTypePointer StorageBuffer %5
+-%59 = OpConstant %5 26696
++%59 = OpConstant %5 2120
+ %61 = OpConstant %5 256
+ %104 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -161,7 +161,7 @@ OpBranch %106
+ %40 = OpBitcast %5 %36
+ %41 = OpCompositeConstruct %6 %37 %38 %39 %40
+ %43 = OpAccessChain %42 %31 %32 %29
+-OpStore %43 %41 NonPrivatePointer
++OpStore %43 %41 MakePointerAvailable|NonPrivatePointer %35
+ %45 = OpAccessChain %44 %26 %32 %32
+ %46 = OpLoad %22 %45
+ %47 = OpBitcast %6 %46
+@@ -194,7 +194,7 @@ OpBranchConditional %60 %110 %111
+ %67 = OpCompositeExtract %21 %64 2
+ %68 = OpCompositeExtract %21 %64 3
+ %69 = OpAccessChain %42 %31 %32 %58
+-%70 = OpLoad %6 %69 NonPrivatePointer
++%70 = OpLoad %6 %69 MakePointerVisible|NonPrivatePointer %35
+ %71 = OpBitcast %22 %70
+ %72 = OpCompositeExtract %21 %71 0
+ %73 = OpCompositeExtract %21 %71 1
+@@ -210,7 +210,7 @@ OpBranchConditional %60 %110 %111
+ %83 = OpBitcast %5 %79
+ %84 = OpCompositeConstruct %6 %80 %81 %82 %83
+ %85 = OpAccessChain %42 %31 %32 %58
+-OpStore %85 %84 NonPrivatePointer
++OpStore %85 %84 MakePointerAvailable|NonPrivatePointer %35
+ OpBranch %111
+ %111 = OpLabel
+ %52 = OpIAdd %5 %51 %20
+@@ -232,7 +232,7 @@ OpBranch %114
+ OpBranch %115
+ %115 = OpLabel
+ %91 = OpAccessChain %42 %33 %32 %29
+-%92 = OpLoad %6 %91 NonPrivatePointer
++%92 = OpLoad %6 %91 MakePointerVisible|NonPrivatePointer %35
+ %93 = OpBitcast %22 %92
+ %94 = OpCompositeExtract %21 %93 0
+ %95 = OpCompositeExtract %21 %93 1
+@@ -244,7 +244,7 @@ OpBranch %115
+ %101 = OpBitcast %5 %97
+ %102 = OpCompositeConstruct %6 %98 %99 %100 %101
+ %103 = OpAccessChain %42 %34 %32 %29
+-OpStore %103 %102 NonPrivatePointer
++OpStore %103 %102 MakePointerAvailable|NonPrivatePointer %35
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/memory-model/uav-coherent-promotion.ssbo.comp b/reference/shaders/memory-model/uav-coherent-promotion.ssbo.comp
+index da721654..978c07d7 100644
+--- a/reference/shaders/memory-model/uav-coherent-promotion.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent-promotion.ssbo.comp
+@@ -36,30 +36,30 @@ void main()
+     _18._m0[gl_LocalInvocationIndex] = uvec4(floatBitsToUint(0.0), floatBitsToUint(0.0), floatBitsToUint(0.0), floatBitsToUint(0.0));
+     if (!(floatBitsToUint(_33._m0[0u]).x == 0u))
+     {
+-        uint _54;
++        uint _55;
+         uint _108 = 0u;
+-        uint _53;
+-        uint _57;
+-        uint _60;
++        uint _54;
++        uint _58;
++        uint _61;
+         bool _63;
+         for (;;)
+         {
+-            _53 = _108;
+-            _57 = (_53 << 8u) + gl_LocalInvocationIndex;
+-            _60 = _9._m0[_57];
++            _54 = _108;
++            _58 = (_54 << 8u) + gl_LocalInvocationIndex;
++            _61 = _9._m0[_58];
+             groupMemoryBarrier();
+             barrier();
+-            _63 = _60 < 256u;
++            _63 = _61 < 256u;
+             if (_63)
+             {
+-                vec4 _67 = uintBitsToFloat(_14._m0[_57]);
+-                vec4 _74 = uintBitsToFloat(_18._m0[_60]);
+-                _18._m0[_60] = uvec4(floatBitsToUint(_74.x + _67.x), floatBitsToUint(_74.y + _67.y), floatBitsToUint(_74.z + _67.z), floatBitsToUint(_74.w + _67.w));
++                vec4 _67 = uintBitsToFloat(_14._m0[_58]);
++                vec4 _74 = uintBitsToFloat(_18._m0[_61]);
++                _18._m0[_61] = uvec4(floatBitsToUint(_74.x + _67.x), floatBitsToUint(_74.y + _67.y), floatBitsToUint(_74.z + _67.z), floatBitsToUint(_74.w + _67.w));
+             }
+-            _54 = _53 + 1u;
+-            if (_54 < floatBitsToUint(_33._m0[0u]).x)
++            _55 = _54 + 1u;
++            if (_55 < floatBitsToUint(_33._m0[0u]).x)
+             {
+-                _108 = _54;
++                _108 = _55;
+                 continue;
+             }
+             else
+@@ -165,12 +165,12 @@ OpDecorate %35 BuiltIn LocalInvocationIndex
+ %37 = OpConstant %28 0
+ %43 = OpTypePointer StorageBuffer %10
+ %45 = OpConstant %5 0
+-%46 = OpTypePointer Uniform %29
+-%51 = OpTypeBool
+-%56 = OpConstant %5 8
+-%58 = OpTypePointer StorageBuffer %5
+-%61 = OpConstant %5 2
+-%62 = OpConstant %5 26696
++%46 = OpConstant %5 2
++%47 = OpTypePointer Uniform %29
++%52 = OpTypeBool
++%57 = OpConstant %5 8
++%59 = OpTypePointer StorageBuffer %5
++%62 = OpConstant %5 2120
+ %64 = OpConstant %5 256
+ %107 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -185,40 +185,40 @@ OpBranch %109
+ %41 = OpBitcast %5 %37
+ %42 = OpCompositeConstruct %10 %38 %39 %40 %41
+ %44 = OpAccessChain %43 %18 %45 %36
+-OpStore %44 %42 NonPrivatePointer
+-%47 = OpAccessChain %46 %33 %45 %45
+-%48 = OpLoad %29 %47
+-%49 = OpBitcast %10 %48
+-%50 = OpCompositeExtract %5 %49 0
+-%52 = OpIEqual %51 %50 %45
++OpStore %44 %42 MakePointerAvailable|NonPrivatePointer %46
++%48 = OpAccessChain %47 %33 %45 %45
++%49 = OpLoad %29 %48
++%50 = OpBitcast %10 %49
++%51 = OpCompositeExtract %5 %50 0
++%53 = OpIEqual %52 %51 %45
+ OpSelectionMerge %117 None
+-OpBranchConditional %52 %117 %110
++OpBranchConditional %53 %117 %110
+ %110 = OpLabel
+ OpStore %108 %45
+ OpBranch %111
+ %111 = OpLabel
+-%53 = OpLoad %5 %108
+-%55 = OpShiftLeftLogical %5 %53 %56
+-%57 = OpIAdd %5 %55 %36
+-%59 = OpAccessChain %58 %9 %45 %57
+-%60 = OpLoad %5 %59
+-OpControlBarrier %61 %61 %62
+-%63 = OpULessThan %51 %60 %64
++%54 = OpLoad %5 %108
++%56 = OpShiftLeftLogical %5 %54 %57
++%58 = OpIAdd %5 %56 %36
++%60 = OpAccessChain %59 %9 %45 %58
++%61 = OpLoad %5 %60
++OpControlBarrier %46 %46 %62
++%63 = OpULessThan %52 %61 %64
+ OpLoopMerge %116 %115 None
+ OpBranch %112
+ %112 = OpLabel
+ OpSelectionMerge %114 None
+ OpBranchConditional %63 %113 %114
+ %113 = OpLabel
+-%65 = OpAccessChain %43 %14 %45 %57
++%65 = OpAccessChain %43 %14 %45 %58
+ %66 = OpLoad %10 %65
+ %67 = OpBitcast %29 %66
+ %68 = OpCompositeExtract %28 %67 0
+ %69 = OpCompositeExtract %28 %67 1
+ %70 = OpCompositeExtract %28 %67 2
+ %71 = OpCompositeExtract %28 %67 3
+-%72 = OpAccessChain %43 %18 %45 %60
+-%73 = OpLoad %10 %72 NonPrivatePointer
++%72 = OpAccessChain %43 %18 %45 %61
++%73 = OpLoad %10 %72 MakePointerVisible|NonPrivatePointer %46
+ %74 = OpBitcast %29 %73
+ %75 = OpCompositeExtract %28 %74 0
+ %76 = OpCompositeExtract %28 %74 1
+@@ -233,22 +233,22 @@ OpBranchConditional %63 %113 %114
+ %85 = OpBitcast %5 %81
+ %86 = OpBitcast %5 %82
+ %87 = OpCompositeConstruct %10 %83 %84 %85 %86
+-%88 = OpAccessChain %43 %18 %45 %60
+-OpStore %88 %87 NonPrivatePointer
++%88 = OpAccessChain %43 %18 %45 %61
++OpStore %88 %87 MakePointerAvailable|NonPrivatePointer %46
+ OpBranch %114
+ %114 = OpLabel
+-%54 = OpIAdd %5 %53 %27
+-%89 = OpAccessChain %46 %33 %45 %45
++%55 = OpIAdd %5 %54 %27
++%89 = OpAccessChain %47 %33 %45 %45
+ %90 = OpLoad %29 %89
+ %91 = OpBitcast %10 %90
+ %92 = OpCompositeExtract %5 %91 0
+-%93 = OpULessThan %51 %54 %92
++%93 = OpULessThan %52 %55 %92
+ OpSelectionMerge %119 None
+ OpBranchConditional %93 %115 %116
+ %119 = OpLabel
+ OpUnreachable
+ %115 = OpLabel
+-OpStore %108 %54
++OpStore %108 %55
+ OpBranch %111
+ %116 = OpLabel
+ OpBranch %117
+diff --git a/reference/shaders/memory-model/uav-coherent.root-descriptor.ssbo.comp b/reference/shaders/memory-model/uav-coherent.root-descriptor.ssbo.comp
+index faa8103d..78725572 100644
+--- a/reference/shaders/memory-model/uav-coherent.root-descriptor.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent.root-descriptor.ssbo.comp
+@@ -63,7 +63,8 @@ void main()
+             _57 = _116;
+             _61 = (_57 << 8u) + gl_LocalInvocationIndex;
+             _68 = PhysicalPointerUintNonWriteArray(registers._m1).value[_61];
+-            groupMemoryBarrier();
++            memoryBarrierBuffer();
++            memoryBarrierImage();
+             barrier();
+             _70 = _68 < 256u;
+             if (_70)
+@@ -192,7 +193,7 @@ OpDecorate %100 Block
+ %63 = OpTypeStruct %62
+ %64 = OpTypePointer PhysicalStorageBuffer %63
+ %66 = OpTypePointer PhysicalStorageBuffer %5
+-%69 = OpConstant %5 26696
++%69 = OpConstant %5 2120
+ %71 = OpConstant %5 256
+ %72 = OpTypePointer StorageBuffer %10
+ %99 = OpTypeRuntimeArray %36
+@@ -234,7 +235,7 @@ OpBranch %119
+ %65 = OpBitcast %64 %28
+ %67 = OpInBoundsAccessChain %66 %65 %30 %61
+ %68 = OpLoad %5 %67 Aligned 4
+-OpControlBarrier %24 %24 %69
++OpControlBarrier %24 %45 %69
+ %70 = OpULessThan %55 %68 %71
+ OpLoopMerge %124 %123 None
+ OpBranch %120
+diff --git a/reference/shaders/memory-model/uav-coherent.sm66.ssbo.comp b/reference/shaders/memory-model/uav-coherent.sm66.ssbo.comp
+index 5012af9e..0d7fc65f 100644
+--- a/reference/shaders/memory-model/uav-coherent.sm66.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent.sm66.ssbo.comp
+@@ -43,7 +43,8 @@ void main()
+             _58 = _112;
+             _62 = (_58 << 8u) + gl_LocalInvocationIndex;
+             _65 = _20._m0[_62];
+-            groupMemoryBarrier();
++            memoryBarrierBuffer();
++            memoryBarrierImage();
+             barrier();
+             _67 = _65 < 256u;
+             if (_67)
+@@ -161,7 +162,7 @@ OpDecorate %33 BuiltIn LocalInvocationIndex
+ %56 = OpTypeBool
+ %61 = OpConstant %5 8
+ %63 = OpTypePointer StorageBuffer %5
+-%66 = OpConstant %5 26696
++%66 = OpConstant %5 2120
+ %68 = OpConstant %5 256
+ %111 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -196,7 +197,7 @@ OpBranch %115
+ %62 = OpIAdd %5 %60 %34
+ %64 = OpAccessChain %63 %20 %37 %62
+ %65 = OpLoad %5 %64
+-OpControlBarrier %41 %41 %66
++OpControlBarrier %41 %50 %66
+ %67 = OpULessThan %56 %65 %68
+ OpLoopMerge %120 %119 None
+ OpBranch %116
+@@ -250,7 +251,7 @@ OpBranch %121
+ OpBranch %122
+ %122 = OpLabel
+ %98 = OpAccessChain %48 %39 %37 %34
+-%99 = OpLoad %6 %98 NonPrivatePointer
++%99 = OpLoad %6 %98 MakePointerVisible|NonPrivatePointer %41
+ %100 = OpBitcast %27 %99
+ %101 = OpCompositeExtract %26 %100 0
+ %102 = OpCompositeExtract %26 %100 1
+@@ -262,7 +263,7 @@ OpBranch %122
+ %108 = OpBitcast %5 %104
+ %109 = OpCompositeConstruct %6 %105 %106 %107 %108
+ %110 = OpAccessChain %48 %40 %37 %34
+-OpStore %110 %109 NonPrivatePointer
++OpStore %110 %109 MakePointerAvailable|NonPrivatePointer %41
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/memory-model/uav-coherent.ssbo.comp b/reference/shaders/memory-model/uav-coherent.ssbo.comp
+index c6740eb8..7cc3b27c 100644
+--- a/reference/shaders/memory-model/uav-coherent.ssbo.comp
++++ b/reference/shaders/memory-model/uav-coherent.ssbo.comp
+@@ -47,7 +47,8 @@ void main()
+             _54 = _109;
+             _58 = (_54 << 8u) + gl_LocalInvocationIndex;
+             _61 = _9._m0[_58];
+-            groupMemoryBarrier();
++            memoryBarrierBuffer();
++            memoryBarrierImage();
+             barrier();
+             _64 = _61 < 256u;
+             if (_64)
+@@ -171,7 +172,7 @@ OpDecorate %35 BuiltIn LocalInvocationIndex
+ %57 = OpConstant %5 8
+ %59 = OpTypePointer StorageBuffer %5
+ %62 = OpConstant %5 2
+-%63 = OpConstant %5 26696
++%63 = OpConstant %5 2120
+ %65 = OpConstant %5 256
+ %108 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -203,7 +204,7 @@ OpBranch %112
+ %58 = OpIAdd %5 %56 %36
+ %60 = OpAccessChain %59 %9 %45 %58
+ %61 = OpLoad %5 %60
+-OpControlBarrier %62 %62 %63
++OpControlBarrier %62 %46 %63
+ %64 = OpULessThan %52 %61 %65
+ OpLoopMerge %117 %116 None
+ OpBranch %113
+diff --git a/reference/shaders/resources/min16-alloca-groupshared.sm60.comp b/reference/shaders/resources/min16-alloca-groupshared.sm60.comp
+index a5460ac6..4117f42c 100644
+--- a/reference/shaders/resources/min16-alloca-groupshared.sm60.comp
++++ b/reference/shaders/resources/min16-alloca-groupshared.sm60.comp
+@@ -101,7 +101,7 @@ OpDecorate %108 RelaxedPrecision
+ %47 = OpConstant %10 2
+ %49 = OpConstant %10 3
+ %51 = OpConstant %10 4
+-%64 = OpConstant %5 24840
++%64 = OpConstant %5 264
+ %66 = OpConstant %5 5
+ %114 = OpTypeVector %5 4
+ %3 = OpFunction %1 None %2
+@@ -123,7 +123,7 @@ OpStore %36 %40
+ OpStore %38 %40
+ %41 = OpConvertUToF %10 %27
+ %43 = OpAccessChain %42 %13 %27
+-OpStore %43 %41 NonPrivatePointer
++OpStore %43 %41 MakePointerAvailable|NonPrivatePointer %37
+ %44 = OpFAdd %10 %41 %45
+ %46 = OpFAdd %10 %41 %47
+ %48 = OpFAdd %10 %41 %49
+@@ -131,53 +131,53 @@ OpStore %43 %41 NonPrivatePointer
+ %52 = OpIMul %5 %27 %28
+ %53 = OpIAdd %5 %24 %52
+ %54 = OpAccessChain %42 %17 %53
+-OpStore %54 %44 NonPrivatePointer
++OpStore %54 %44 MakePointerAvailable|NonPrivatePointer %37
+ %55 = OpIMul %5 %27 %28
+ %56 = OpIAdd %5 %35 %55
+ %57 = OpAccessChain %42 %17 %56
+-OpStore %57 %46 NonPrivatePointer
++OpStore %57 %46 MakePointerAvailable|NonPrivatePointer %37
+ %58 = OpIMul %5 %27 %28
+ %59 = OpIAdd %5 %37 %58
+ %60 = OpAccessChain %42 %17 %59
+-OpStore %60 %48 NonPrivatePointer
++OpStore %60 %48 MakePointerAvailable|NonPrivatePointer %37
+ %61 = OpIMul %5 %27 %28
+ %62 = OpIAdd %5 %39 %61
+ %63 = OpAccessChain %42 %17 %62
+-OpStore %63 %50 NonPrivatePointer
++OpStore %63 %50 MakePointerAvailable|NonPrivatePointer %37
+ OpControlBarrier %37 %37 %64
+ %65 = OpBitwiseXor %5 %27 %66
+ %67 = OpAccessChain %42 %13 %65
+-%68 = OpLoad %10 %67 NonPrivatePointer
++%68 = OpLoad %10 %67 MakePointerVisible|NonPrivatePointer %37
+ %69 = OpBitwiseAnd %5 %27 %39
+ %70 = OpAccessChain %32 %31 %69
+ OpStore %70 %68
+ %71 = OpBitwiseXor %5 %27 %28
+ %72 = OpAccessChain %42 %13 %71
+-%73 = OpLoad %10 %72 NonPrivatePointer
++%73 = OpLoad %10 %72 MakePointerVisible|NonPrivatePointer %37
+ %74 = OpIAdd %5 %27 %35
+ %75 = OpBitwiseAnd %5 %74 %39
+ %76 = OpAccessChain %32 %31 %75
+ OpStore %76 %73
+ %77 = OpBitwiseXor %5 %27 %35
+ %78 = OpAccessChain %42 %13 %77
+-%79 = OpLoad %10 %78 NonPrivatePointer
++%79 = OpLoad %10 %78 MakePointerVisible|NonPrivatePointer %37
+ %80 = OpBitwiseXor %5 %27 %39
+ %81 = OpIMul %5 %80 %28
+ %82 = OpIAdd %5 %24 %81
+ %83 = OpAccessChain %42 %17 %82
+-%84 = OpLoad %10 %83 NonPrivatePointer
++%84 = OpLoad %10 %83 MakePointerVisible|NonPrivatePointer %37
+ %85 = OpIMul %5 %80 %28
+ %86 = OpIAdd %5 %35 %85
+ %87 = OpAccessChain %42 %17 %86
+-%88 = OpLoad %10 %87 NonPrivatePointer
++%88 = OpLoad %10 %87 MakePointerVisible|NonPrivatePointer %37
+ %89 = OpIMul %5 %80 %28
+ %90 = OpIAdd %5 %37 %89
+ %91 = OpAccessChain %42 %17 %90
+-%92 = OpLoad %10 %91 NonPrivatePointer
++%92 = OpLoad %10 %91 MakePointerVisible|NonPrivatePointer %37
+ %93 = OpIMul %5 %80 %28
+ %94 = OpIAdd %5 %39 %93
+ %95 = OpAccessChain %42 %17 %94
+-%96 = OpLoad %10 %95 NonPrivatePointer
++%96 = OpLoad %10 %95 MakePointerVisible|NonPrivatePointer %37
+ %97 = OpFAdd %10 %84 %79
+ %98 = OpFAdd %10 %88 %79
+ %99 = OpFAdd %10 %92 %79
+diff --git a/reference/shaders/resources/sm66/atomics-64bit-groupshared.ssbo.sm66.comp b/reference/shaders/resources/sm66/atomics-64bit-groupshared.ssbo.sm66.comp
+index 2daf3c41..55a00c70 100644
+--- a/reference/shaders/resources/sm66/atomics-64bit-groupshared.ssbo.sm66.comp
++++ b/reference/shaders/resources/sm66/atomics-64bit-groupshared.ssbo.sm66.comp
+@@ -104,7 +104,7 @@ OpDecorate %17 BuiltIn GlobalInvocationId
+ %24 = OpTypePointer Workgroup %5
+ %26 = OpConstant %5 0
+ %27 = OpConstant %10 2
+-%28 = OpConstant %10 24840
++%28 = OpConstant %10 264
+ %30 = OpConstant %10 3
+ %43 = OpConstant %5 10
+ %45 = OpTypeStruct %5 %22
+@@ -124,7 +124,7 @@ OpSelectionMerge %70 None
+ OpBranchConditional %23 %69 %70
+ %69 = OpLabel
+ %25 = OpAccessChain %24 %14 %21
+-OpStore %25 %26 NonPrivatePointer
++OpStore %25 %26 MakePointerAvailable|NonPrivatePointer %27
+ OpBranch %70
+ %70 = OpLabel
+ OpControlBarrier %27 %27 %28
+@@ -153,7 +153,7 @@ OpSelectionMerge %72 None
+ OpBranchConditional %23 %71 %72
+ %71 = OpLabel
+ %53 = OpAccessChain %24 %14 %21
+-%54 = OpLoad %5 %53 NonPrivatePointer
++%54 = OpLoad %5 %53 MakePointerVisible|NonPrivatePointer %27
+ %55 = OpShiftLeftLogical %10 %21 %30
+ %64 = OpFunctionCall %10 %59 %21 %65
+ %67 = OpAccessChain %66 %9 %20 %64
+diff --git a/reference/shaders/stages/mesh-basic-line.mesh b/reference/shaders/stages/mesh-basic-line.mesh
+index a0256868..2b0c5bf3 100644
+--- a/reference/shaders/stages/mesh-basic-line.mesh
++++ b/reference/shaders/stages/mesh-basic-line.mesh
+@@ -130,7 +130,7 @@ OpDecorate %44 BuiltIn NumSubgroups
+ %38 = OpVariable %37 TaskPayloadWorkgroupEXT
+ %40 = OpTypePointer Workgroup %5
+ %42 = OpConstant %7 2
+-%43 = OpConstant %7 24840
++%43 = OpConstant %7 264
+ %44 = OpVariable %33 Input
+ %47 = OpConstant %7 1
+ %49 = OpConstant %7 3
+@@ -147,7 +147,7 @@ OpBranch %93
+ %35 = OpLoad %7 %34
+ %39 = OpConvertUToF %5 %35
+ %41 = OpAccessChain %40 %32 %35
+-OpStore %41 %39 NonPrivatePointer
++OpStore %41 %39 MakePointerAvailable|NonPrivatePointer %42
+ OpControlBarrier %42 %42 %43
+ OpSetMeshOutputsEXT %8 %14
+ %45 = OpLoad %7 %44
+@@ -163,7 +163,7 @@ OpBranchConditional %55 %97 %98
+ %97 = OpLabel
+ OpReturn
+ %98 = OpLabel
+-%56 = OpLoad %5 %41 NonPrivatePointer
++%56 = OpLoad %5 %41 MakePointerVisible|NonPrivatePointer %42
+ %58 = OpAccessChain %57 %11 %35 %52
+ OpStore %58 %56
+ %59 = OpAccessChain %57 %11 %35 %47
+@@ -174,7 +174,7 @@ OpStore %60 %56
+ OpStore %61 %56
+ %62 = OpBitwiseXor %7 %35 %47
+ %63 = OpAccessChain %40 %32 %62
+-%64 = OpLoad %5 %63 NonPrivatePointer
++%64 = OpLoad %5 %63 MakePointerVisible|NonPrivatePointer %42
+ %66 = OpInBoundsAccessChain %65 %38 %52
+ %67 = OpLoad %5 %66
+ %68 = OpFAdd %5 %67 %64
+@@ -205,7 +205,7 @@ OpStore %84 %35
+ OpStore %85 %35
+ %86 = OpBitwiseXor %7 %35 %42
+ %87 = OpAccessChain %40 %32 %86
+-%88 = OpLoad %5 %87 NonPrivatePointer
++%88 = OpLoad %5 %87 MakePointerVisible|NonPrivatePointer %42
+ %89 = OpAccessChain %57 %24 %35 %52
+ OpStore %89 %88
+ %90 = OpAccessChain %57 %24 %35 %47
+diff --git a/reference/shaders/stages/mesh-basic.mesh b/reference/shaders/stages/mesh-basic.mesh
+index a98c9c73..801d2f48 100644
+--- a/reference/shaders/stages/mesh-basic.mesh
++++ b/reference/shaders/stages/mesh-basic.mesh
+@@ -130,7 +130,7 @@ OpDecorate %44 BuiltIn NumSubgroups
+ %38 = OpVariable %37 TaskPayloadWorkgroupEXT
+ %40 = OpTypePointer Workgroup %5
+ %42 = OpConstant %7 2
+-%43 = OpConstant %7 24840
++%43 = OpConstant %7 264
+ %44 = OpVariable %33 Input
+ %47 = OpConstant %7 1
+ %49 = OpConstant %7 3
+@@ -147,7 +147,7 @@ OpBranch %94
+ %35 = OpLoad %7 %34
+ %39 = OpConvertUToF %5 %35
+ %41 = OpAccessChain %40 %32 %35
+-OpStore %41 %39 NonPrivatePointer
++OpStore %41 %39 MakePointerAvailable|NonPrivatePointer %42
+ OpControlBarrier %42 %42 %43
+ OpSetMeshOutputsEXT %8 %14
+ %45 = OpLoad %7 %44
+@@ -163,7 +163,7 @@ OpBranchConditional %55 %98 %99
+ %98 = OpLabel
+ OpReturn
+ %99 = OpLabel
+-%56 = OpLoad %5 %41 NonPrivatePointer
++%56 = OpLoad %5 %41 MakePointerVisible|NonPrivatePointer %42
+ %58 = OpAccessChain %57 %11 %35 %52
+ OpStore %58 %56
+ %59 = OpAccessChain %57 %11 %35 %47
+@@ -174,7 +174,7 @@ OpStore %60 %56
+ OpStore %61 %56
+ %62 = OpBitwiseXor %7 %35 %47
+ %63 = OpAccessChain %40 %32 %62
+-%64 = OpLoad %5 %63 NonPrivatePointer
++%64 = OpLoad %5 %63 MakePointerVisible|NonPrivatePointer %42
+ %66 = OpInBoundsAccessChain %65 %38 %52
+ %67 = OpLoad %5 %66
+ %68 = OpFAdd %5 %67 %64
+@@ -206,7 +206,7 @@ OpStore %85 %35
+ OpStore %86 %35
+ %87 = OpBitwiseXor %7 %35 %42
+ %88 = OpAccessChain %40 %32 %87
+-%89 = OpLoad %5 %88 NonPrivatePointer
++%89 = OpLoad %5 %88 MakePointerVisible|NonPrivatePointer %42
+ %90 = OpAccessChain %57 %24 %35 %52
+ OpStore %90 %89
+ %91 = OpAccessChain %57 %24 %35 %47
+diff --git a/reference/shaders/vkmm/cross_group_sharing.vkmm.node.inline-ubo.comp b/reference/shaders/vkmm/cross_group_sharing.vkmm.node.inline-ubo.comp
+index a18ebfbe..fa8b95f5 100644
+--- a/reference/shaders/vkmm/cross_group_sharing.vkmm.node.inline-ubo.comp
++++ b/reference/shaders/vkmm/cross_group_sharing.vkmm.node.inline-ubo.comp
+@@ -103,7 +103,7 @@ void node_main()
+     uint _59 = atomicAdd(_54.data._m1, 1u);
+     uint _61 = _54.data._m1;
+     _54.data._m1 = _61 + 3u;
+-    groupMemoryBarrier();
++    memoryBarrierBuffer();
+     barrier();
+     uint64_t _83 = NodeInputPayloadBDA;
+     bool _86 = FinishCrossGroupSharing(_83 + 8ul);
+@@ -425,7 +425,7 @@ OpDecorate %165 BuiltIn GlobalInvocationId
+ %60 = OpConstant %5 2
+ %62 = OpConstant %5 5
+ %64 = OpConstant %5 3
+-%65 = OpConstant %5 24648
++%65 = OpConstant %5 72
+ %66 = OpTypeFunction %28 %7
+ %72 = OpTypePointer Input %5
+ %73 = OpVariable %72 Input
+@@ -752,7 +752,7 @@ OpBranch %302
+ %61 = OpLoad %5 %58 Aligned|MakePointerVisible|NonPrivatePointer 4 %62
+ %63 = OpIAdd %5 %61 %64
+ OpStore %58 %63 Aligned|MakePointerAvailable|NonPrivatePointer 4 %62
+-OpControlBarrier %60 %60 %65
++OpControlBarrier %60 %62 %65
+ %83 = OpLoad %7 %9
+ %84 = OpIAdd %7 %83 %85
+ %86 = OpFunctionCall %28 %68 %84
+diff --git a/reference/shaders/vkmm/groupshared.vkmm.comp b/reference/shaders/vkmm/groupshared.vkmm.comp
+index e4571aff..4c8f07ee 100644
+--- a/reference/shaders/vkmm/groupshared.vkmm.comp
++++ b/reference/shaders/vkmm/groupshared.vkmm.comp
+@@ -45,7 +45,7 @@ OpDecorate %15 BuiltIn LocalInvocationIndex
+ %15 = OpVariable %14 Input
+ %17 = OpTypePointer Workgroup %5
+ %19 = OpConstant %5 2
+-%20 = OpConstant %5 24840
++%20 = OpConstant %5 264
+ %22 = OpConstant %5 3
+ %25 = OpTypeVector %5 4
+ %3 = OpFunction %1 None %2
+@@ -55,11 +55,11 @@ OpBranch %27
+ %13 = OpLoad %6 %8
+ %16 = OpLoad %5 %15
+ %18 = OpAccessChain %17 %12 %16
+-OpStore %18 %16 NonPrivatePointer
++OpStore %18 %16 MakePointerAvailable|NonPrivatePointer %19
+ OpControlBarrier %19 %19 %20
+ %21 = OpBitwiseXor %5 %16 %22
+ %23 = OpAccessChain %17 %12 %21
+-%24 = OpLoad %5 %23 NonPrivatePointer
++%24 = OpLoad %5 %23 MakePointerVisible|NonPrivatePointer %19
+ %26 = OpCompositeConstruct %25 %24 %24 %24 %24
+ OpImageWrite %13 %16 %26 NonPrivateTexel
+ OpReturn
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.bindless.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.bindless.ssbo.vkmm.comp
+index fb7b8b33..bc4cb3dc 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.bindless.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.bindless.ssbo.vkmm.comp
+@@ -219,7 +219,7 @@ OpDecorate %76 BuiltIn LocalInvocationIndex
+ %92 = OpTypeBool
+ %97 = OpConstant %5 8
+ %99 = OpTypePointer StorageBuffer %5
+-%102 = OpConstant %5 26696
++%102 = OpConstant %5 2120
+ %104 = OpConstant %5 256
+ %147 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -255,7 +255,7 @@ OpBranch %149
+ %82 = OpBitcast %5 %78
+ %83 = OpCompositeConstruct %14 %79 %80 %81 %82
+ %85 = OpAccessChain %84 %58 %86 %77
+-OpStore %85 %83 NonPrivatePointer
++OpStore %85 %83 MakePointerAvailable|NonPrivatePointer %50
+ %88 = OpAccessChain %87 %71 %86 %86
+ %89 = OpLoad %36 %88
+ %90 = OpBitcast %14 %89
+@@ -288,7 +288,7 @@ OpBranchConditional %103 %153 %154
+ %110 = OpCompositeExtract %35 %107 2
+ %111 = OpCompositeExtract %35 %107 3
+ %112 = OpAccessChain %84 %58 %86 %101
+-%113 = OpLoad %14 %112 NonPrivatePointer
++%113 = OpLoad %14 %112 MakePointerVisible|NonPrivatePointer %50
+ %114 = OpBitcast %36 %113
+ %115 = OpCompositeExtract %35 %114 0
+ %116 = OpCompositeExtract %35 %114 1
+@@ -304,7 +304,7 @@ OpBranchConditional %103 %153 %154
+ %126 = OpBitcast %5 %122
+ %127 = OpCompositeConstruct %14 %123 %124 %125 %126
+ %128 = OpAccessChain %84 %58 %86 %101
+-OpStore %128 %127 NonPrivatePointer
++OpStore %128 %127 MakePointerAvailable|NonPrivatePointer %50
+ OpBranch %154
+ %154 = OpLabel
+ %95 = OpIAdd %5 %94 %56
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.root-descriptor.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.root-descriptor.ssbo.vkmm.comp
+index f8a37a0c..4de9b341 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.root-descriptor.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.root-descriptor.ssbo.vkmm.comp
+@@ -180,7 +180,7 @@ OpMemberDecorate %62 0 NonWritable
+ %62 = OpTypeStruct %61
+ %63 = OpTypePointer PhysicalStorageBuffer %62
+ %65 = OpTypePointer PhysicalStorageBuffer %5
+-%68 = OpConstant %5 26696
++%68 = OpConstant %5 2120
+ %70 = OpConstant %5 256
+ %71 = OpTypePointer StorageBuffer %10
+ %111 = OpTypePointer Function %5
+@@ -201,7 +201,7 @@ OpBranch %113
+ %40 = OpBitcast %39 %25
+ %42 = OpInBoundsAccessChain %41 %40 %30 %34
+ %44 = OpCompositeConstruct %36 %43 %43 %43 %43
+-OpStore %42 %44 Aligned|NonPrivatePointer 4
++OpStore %42 %44 Aligned|MakePointerAvailable|NonPrivatePointer 4 %24
+ %49 = OpBitcast %48 %31
+ %51 = OpInBoundsAccessChain %50 %49 %30 %30
+ %52 = OpLoad %10 %51 Aligned 16
+@@ -236,7 +236,7 @@ OpBranchConditional %69 %117 %118
+ %78 = OpCompositeExtract %35 %74 3
+ %79 = OpBitcast %39 %25
+ %80 = OpInBoundsAccessChain %41 %79 %30 %67
+-%81 = OpLoad %36 %80 Aligned|NonPrivatePointer 4
++%81 = OpLoad %36 %80 Aligned|MakePointerVisible|NonPrivatePointer 4 %24
+ %82 = OpCompositeExtract %35 %81 0
+ %83 = OpCompositeExtract %35 %81 1
+ %84 = OpCompositeExtract %35 %81 2
+@@ -248,7 +248,7 @@ OpBranchConditional %69 %117 %118
+ %90 = OpBitcast %39 %25
+ %91 = OpInBoundsAccessChain %41 %90 %30 %67
+ %92 = OpCompositeConstruct %36 %86 %87 %88 %89
+-OpStore %91 %92 Aligned|NonPrivatePointer 4
++OpStore %91 %92 Aligned|MakePointerAvailable|NonPrivatePointer 4 %24
+ OpBranch %118
+ %118 = OpLabel
+ %57 = OpIAdd %5 %56 %27
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.vkmm.comp
+index 27f92b39..b2532f2f 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.bindless.ssbo.vkmm.comp
+@@ -180,7 +180,7 @@ OpDecorate %40 BuiltIn LocalInvocationIndex
+ %67 = OpConstant %5 8
+ %69 = OpTypePointer StorageBuffer %16
+ %73 = OpTypePointer StorageBuffer %5
+-%76 = OpConstant %5 26696
++%76 = OpConstant %5 2120
+ %78 = OpConstant %5 256
+ %79 = OpTypePointer StorageBuffer %21
+ %126 = OpTypePointer Function %5
+@@ -202,7 +202,7 @@ OpBranch %128
+ %53 = OpBitcast %5 %49
+ %54 = OpCompositeConstruct %9 %50 %51 %52 %53
+ %56 = OpAccessChain %55 %43 %44 %41
+-OpStore %56 %54 NonPrivatePointer
++OpStore %56 %54 MakePointerAvailable|NonPrivatePointer %48
+ %58 = OpAccessChain %57 %34 %44 %44
+ %59 = OpLoad %26 %58
+ %60 = OpBitcast %9 %59
+@@ -242,7 +242,7 @@ OpBranchConditional %77 %132 %133
+ %89 = OpCompositeExtract %25 %86 2
+ %90 = OpCompositeExtract %25 %86 3
+ %91 = OpAccessChain %55 %43 %44 %75
+-%92 = OpLoad %9 %91 NonPrivatePointer
++%92 = OpLoad %9 %91 MakePointerVisible|NonPrivatePointer %48
+ %93 = OpBitcast %26 %92
+ %94 = OpCompositeExtract %25 %93 0
+ %95 = OpCompositeExtract %25 %93 1
+@@ -258,7 +258,7 @@ OpBranchConditional %77 %132 %133
+ %105 = OpBitcast %5 %101
+ %106 = OpCompositeConstruct %9 %102 %103 %104 %105
+ %107 = OpAccessChain %55 %43 %44 %75
+-OpStore %107 %106 NonPrivatePointer
++OpStore %107 %106 MakePointerAvailable|NonPrivatePointer %48
+ OpBranch %133
+ %133 = OpLabel
+ %65 = OpIAdd %5 %64 %46
+@@ -280,7 +280,7 @@ OpBranch %136
+ OpBranch %137
+ %137 = OpLabel
+ %113 = OpAccessChain %55 %45 %44 %41
+-%114 = OpLoad %9 %113 NonPrivatePointer
++%114 = OpLoad %9 %113 MakePointerVisible|NonPrivatePointer %48
+ %115 = OpBitcast %26 %114
+ %116 = OpCompositeExtract %25 %115 0
+ %117 = OpCompositeExtract %25 %115 1
+@@ -292,7 +292,7 @@ OpBranch %137
+ %123 = OpBitcast %5 %119
+ %124 = OpCompositeConstruct %9 %120 %121 %122 %123
+ %125 = OpAccessChain %55 %47 %44 %41
+-OpStore %125 %124 NonPrivatePointer
++OpStore %125 %124 MakePointerAvailable|NonPrivatePointer %48
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.ssbo.vkmm.comp
+index 655d049d..8d5fadd1 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.sm66.ssbo.vkmm.comp
+@@ -143,7 +143,7 @@ OpDecorate %28 BuiltIn LocalInvocationIndex
+ %49 = OpTypeBool
+ %54 = OpConstant %5 8
+ %56 = OpTypePointer StorageBuffer %5
+-%59 = OpConstant %5 26696
++%59 = OpConstant %5 2120
+ %61 = OpConstant %5 256
+ %104 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -161,7 +161,7 @@ OpBranch %106
+ %40 = OpBitcast %5 %36
+ %41 = OpCompositeConstruct %6 %37 %38 %39 %40
+ %43 = OpAccessChain %42 %31 %32 %29
+-OpStore %43 %41 NonPrivatePointer
++OpStore %43 %41 MakePointerAvailable|NonPrivatePointer %35
+ %45 = OpAccessChain %44 %26 %32 %32
+ %46 = OpLoad %22 %45
+ %47 = OpBitcast %6 %46
+@@ -194,7 +194,7 @@ OpBranchConditional %60 %110 %111
+ %67 = OpCompositeExtract %21 %64 2
+ %68 = OpCompositeExtract %21 %64 3
+ %69 = OpAccessChain %42 %31 %32 %58
+-%70 = OpLoad %6 %69 NonPrivatePointer
++%70 = OpLoad %6 %69 MakePointerVisible|NonPrivatePointer %35
+ %71 = OpBitcast %22 %70
+ %72 = OpCompositeExtract %21 %71 0
+ %73 = OpCompositeExtract %21 %71 1
+@@ -210,7 +210,7 @@ OpBranchConditional %60 %110 %111
+ %83 = OpBitcast %5 %79
+ %84 = OpCompositeConstruct %6 %80 %81 %82 %83
+ %85 = OpAccessChain %42 %31 %32 %58
+-OpStore %85 %84 NonPrivatePointer
++OpStore %85 %84 MakePointerAvailable|NonPrivatePointer %35
+ OpBranch %111
+ %111 = OpLabel
+ %52 = OpIAdd %5 %51 %20
+@@ -232,7 +232,7 @@ OpBranch %114
+ OpBranch %115
+ %115 = OpLabel
+ %91 = OpAccessChain %42 %33 %32 %29
+-%92 = OpLoad %6 %91 NonPrivatePointer
++%92 = OpLoad %6 %91 MakePointerVisible|NonPrivatePointer %35
+ %93 = OpBitcast %22 %92
+ %94 = OpCompositeExtract %21 %93 0
+ %95 = OpCompositeExtract %21 %93 1
+@@ -244,7 +244,7 @@ OpBranch %115
+ %101 = OpBitcast %5 %97
+ %102 = OpCompositeConstruct %6 %98 %99 %100 %101
+ %103 = OpAccessChain %42 %34 %32 %29
+-OpStore %103 %102 NonPrivatePointer
++OpStore %103 %102 MakePointerAvailable|NonPrivatePointer %35
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.ssbo.vkmm.comp
+index da721654..978c07d7 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent-promotion.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent-promotion.ssbo.vkmm.comp
+@@ -36,30 +36,30 @@ void main()
+     _18._m0[gl_LocalInvocationIndex] = uvec4(floatBitsToUint(0.0), floatBitsToUint(0.0), floatBitsToUint(0.0), floatBitsToUint(0.0));
+     if (!(floatBitsToUint(_33._m0[0u]).x == 0u))
+     {
+-        uint _54;
++        uint _55;
+         uint _108 = 0u;
+-        uint _53;
+-        uint _57;
+-        uint _60;
++        uint _54;
++        uint _58;
++        uint _61;
+         bool _63;
+         for (;;)
+         {
+-            _53 = _108;
+-            _57 = (_53 << 8u) + gl_LocalInvocationIndex;
+-            _60 = _9._m0[_57];
++            _54 = _108;
++            _58 = (_54 << 8u) + gl_LocalInvocationIndex;
++            _61 = _9._m0[_58];
+             groupMemoryBarrier();
+             barrier();
+-            _63 = _60 < 256u;
++            _63 = _61 < 256u;
+             if (_63)
+             {
+-                vec4 _67 = uintBitsToFloat(_14._m0[_57]);
+-                vec4 _74 = uintBitsToFloat(_18._m0[_60]);
+-                _18._m0[_60] = uvec4(floatBitsToUint(_74.x + _67.x), floatBitsToUint(_74.y + _67.y), floatBitsToUint(_74.z + _67.z), floatBitsToUint(_74.w + _67.w));
++                vec4 _67 = uintBitsToFloat(_14._m0[_58]);
++                vec4 _74 = uintBitsToFloat(_18._m0[_61]);
++                _18._m0[_61] = uvec4(floatBitsToUint(_74.x + _67.x), floatBitsToUint(_74.y + _67.y), floatBitsToUint(_74.z + _67.z), floatBitsToUint(_74.w + _67.w));
+             }
+-            _54 = _53 + 1u;
+-            if (_54 < floatBitsToUint(_33._m0[0u]).x)
++            _55 = _54 + 1u;
++            if (_55 < floatBitsToUint(_33._m0[0u]).x)
+             {
+-                _108 = _54;
++                _108 = _55;
+                 continue;
+             }
+             else
+@@ -165,12 +165,12 @@ OpDecorate %35 BuiltIn LocalInvocationIndex
+ %37 = OpConstant %28 0
+ %43 = OpTypePointer StorageBuffer %10
+ %45 = OpConstant %5 0
+-%46 = OpTypePointer Uniform %29
+-%51 = OpTypeBool
+-%56 = OpConstant %5 8
+-%58 = OpTypePointer StorageBuffer %5
+-%61 = OpConstant %5 2
+-%62 = OpConstant %5 26696
++%46 = OpConstant %5 2
++%47 = OpTypePointer Uniform %29
++%52 = OpTypeBool
++%57 = OpConstant %5 8
++%59 = OpTypePointer StorageBuffer %5
++%62 = OpConstant %5 2120
+ %64 = OpConstant %5 256
+ %107 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -185,40 +185,40 @@ OpBranch %109
+ %41 = OpBitcast %5 %37
+ %42 = OpCompositeConstruct %10 %38 %39 %40 %41
+ %44 = OpAccessChain %43 %18 %45 %36
+-OpStore %44 %42 NonPrivatePointer
+-%47 = OpAccessChain %46 %33 %45 %45
+-%48 = OpLoad %29 %47
+-%49 = OpBitcast %10 %48
+-%50 = OpCompositeExtract %5 %49 0
+-%52 = OpIEqual %51 %50 %45
++OpStore %44 %42 MakePointerAvailable|NonPrivatePointer %46
++%48 = OpAccessChain %47 %33 %45 %45
++%49 = OpLoad %29 %48
++%50 = OpBitcast %10 %49
++%51 = OpCompositeExtract %5 %50 0
++%53 = OpIEqual %52 %51 %45
+ OpSelectionMerge %117 None
+-OpBranchConditional %52 %117 %110
++OpBranchConditional %53 %117 %110
+ %110 = OpLabel
+ OpStore %108 %45
+ OpBranch %111
+ %111 = OpLabel
+-%53 = OpLoad %5 %108
+-%55 = OpShiftLeftLogical %5 %53 %56
+-%57 = OpIAdd %5 %55 %36
+-%59 = OpAccessChain %58 %9 %45 %57
+-%60 = OpLoad %5 %59
+-OpControlBarrier %61 %61 %62
+-%63 = OpULessThan %51 %60 %64
++%54 = OpLoad %5 %108
++%56 = OpShiftLeftLogical %5 %54 %57
++%58 = OpIAdd %5 %56 %36
++%60 = OpAccessChain %59 %9 %45 %58
++%61 = OpLoad %5 %60
++OpControlBarrier %46 %46 %62
++%63 = OpULessThan %52 %61 %64
+ OpLoopMerge %116 %115 None
+ OpBranch %112
+ %112 = OpLabel
+ OpSelectionMerge %114 None
+ OpBranchConditional %63 %113 %114
+ %113 = OpLabel
+-%65 = OpAccessChain %43 %14 %45 %57
++%65 = OpAccessChain %43 %14 %45 %58
+ %66 = OpLoad %10 %65
+ %67 = OpBitcast %29 %66
+ %68 = OpCompositeExtract %28 %67 0
+ %69 = OpCompositeExtract %28 %67 1
+ %70 = OpCompositeExtract %28 %67 2
+ %71 = OpCompositeExtract %28 %67 3
+-%72 = OpAccessChain %43 %18 %45 %60
+-%73 = OpLoad %10 %72 NonPrivatePointer
++%72 = OpAccessChain %43 %18 %45 %61
++%73 = OpLoad %10 %72 MakePointerVisible|NonPrivatePointer %46
+ %74 = OpBitcast %29 %73
+ %75 = OpCompositeExtract %28 %74 0
+ %76 = OpCompositeExtract %28 %74 1
+@@ -233,22 +233,22 @@ OpBranchConditional %63 %113 %114
+ %85 = OpBitcast %5 %81
+ %86 = OpBitcast %5 %82
+ %87 = OpCompositeConstruct %10 %83 %84 %85 %86
+-%88 = OpAccessChain %43 %18 %45 %60
+-OpStore %88 %87 NonPrivatePointer
++%88 = OpAccessChain %43 %18 %45 %61
++OpStore %88 %87 MakePointerAvailable|NonPrivatePointer %46
+ OpBranch %114
+ %114 = OpLabel
+-%54 = OpIAdd %5 %53 %27
+-%89 = OpAccessChain %46 %33 %45 %45
++%55 = OpIAdd %5 %54 %27
++%89 = OpAccessChain %47 %33 %45 %45
+ %90 = OpLoad %29 %89
+ %91 = OpBitcast %10 %90
+ %92 = OpCompositeExtract %5 %91 0
+-%93 = OpULessThan %51 %54 %92
++%93 = OpULessThan %52 %55 %92
+ OpSelectionMerge %119 None
+ OpBranchConditional %93 %115 %116
+ %119 = OpLabel
+ OpUnreachable
+ %115 = OpLabel
+-OpStore %108 %54
++OpStore %108 %55
+ OpBranch %111
+ %116 = OpLabel
+ OpBranch %117
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent.root-descriptor.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent.root-descriptor.ssbo.vkmm.comp
+index faa8103d..78725572 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent.root-descriptor.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent.root-descriptor.ssbo.vkmm.comp
+@@ -63,7 +63,8 @@ void main()
+             _57 = _116;
+             _61 = (_57 << 8u) + gl_LocalInvocationIndex;
+             _68 = PhysicalPointerUintNonWriteArray(registers._m1).value[_61];
+-            groupMemoryBarrier();
++            memoryBarrierBuffer();
++            memoryBarrierImage();
+             barrier();
+             _70 = _68 < 256u;
+             if (_70)
+@@ -192,7 +193,7 @@ OpDecorate %100 Block
+ %63 = OpTypeStruct %62
+ %64 = OpTypePointer PhysicalStorageBuffer %63
+ %66 = OpTypePointer PhysicalStorageBuffer %5
+-%69 = OpConstant %5 26696
++%69 = OpConstant %5 2120
+ %71 = OpConstant %5 256
+ %72 = OpTypePointer StorageBuffer %10
+ %99 = OpTypeRuntimeArray %36
+@@ -234,7 +235,7 @@ OpBranch %119
+ %65 = OpBitcast %64 %28
+ %67 = OpInBoundsAccessChain %66 %65 %30 %61
+ %68 = OpLoad %5 %67 Aligned 4
+-OpControlBarrier %24 %24 %69
++OpControlBarrier %24 %45 %69
+ %70 = OpULessThan %55 %68 %71
+ OpLoopMerge %124 %123 None
+ OpBranch %120
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent.sm66.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent.sm66.ssbo.vkmm.comp
+index 5012af9e..0d7fc65f 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent.sm66.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent.sm66.ssbo.vkmm.comp
+@@ -43,7 +43,8 @@ void main()
+             _58 = _112;
+             _62 = (_58 << 8u) + gl_LocalInvocationIndex;
+             _65 = _20._m0[_62];
+-            groupMemoryBarrier();
++            memoryBarrierBuffer();
++            memoryBarrierImage();
+             barrier();
+             _67 = _65 < 256u;
+             if (_67)
+@@ -161,7 +162,7 @@ OpDecorate %33 BuiltIn LocalInvocationIndex
+ %56 = OpTypeBool
+ %61 = OpConstant %5 8
+ %63 = OpTypePointer StorageBuffer %5
+-%66 = OpConstant %5 26696
++%66 = OpConstant %5 2120
+ %68 = OpConstant %5 256
+ %111 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -196,7 +197,7 @@ OpBranch %115
+ %62 = OpIAdd %5 %60 %34
+ %64 = OpAccessChain %63 %20 %37 %62
+ %65 = OpLoad %5 %64
+-OpControlBarrier %41 %41 %66
++OpControlBarrier %41 %50 %66
+ %67 = OpULessThan %56 %65 %68
+ OpLoopMerge %120 %119 None
+ OpBranch %116
+@@ -250,7 +251,7 @@ OpBranch %121
+ OpBranch %122
+ %122 = OpLabel
+ %98 = OpAccessChain %48 %39 %37 %34
+-%99 = OpLoad %6 %98 NonPrivatePointer
++%99 = OpLoad %6 %98 MakePointerVisible|NonPrivatePointer %41
+ %100 = OpBitcast %27 %99
+ %101 = OpCompositeExtract %26 %100 0
+ %102 = OpCompositeExtract %26 %100 1
+@@ -262,7 +263,7 @@ OpBranch %122
+ %108 = OpBitcast %5 %104
+ %109 = OpCompositeConstruct %6 %105 %106 %107 %108
+ %110 = OpAccessChain %48 %40 %37 %34
+-OpStore %110 %109 NonPrivatePointer
++OpStore %110 %109 MakePointerAvailable|NonPrivatePointer %41
+ OpReturn
+ OpFunctionEnd
+ #endif
+diff --git a/reference/shaders/vkmm/memory-model/uav-coherent.ssbo.vkmm.comp b/reference/shaders/vkmm/memory-model/uav-coherent.ssbo.vkmm.comp
+index c6740eb8..7cc3b27c 100644
+--- a/reference/shaders/vkmm/memory-model/uav-coherent.ssbo.vkmm.comp
++++ b/reference/shaders/vkmm/memory-model/uav-coherent.ssbo.vkmm.comp
+@@ -47,7 +47,8 @@ void main()
+             _54 = _109;
+             _58 = (_54 << 8u) + gl_LocalInvocationIndex;
+             _61 = _9._m0[_58];
+-            groupMemoryBarrier();
++            memoryBarrierBuffer();
++            memoryBarrierImage();
+             barrier();
+             _64 = _61 < 256u;
+             if (_64)
+@@ -171,7 +172,7 @@ OpDecorate %35 BuiltIn LocalInvocationIndex
+ %57 = OpConstant %5 8
+ %59 = OpTypePointer StorageBuffer %5
+ %62 = OpConstant %5 2
+-%63 = OpConstant %5 26696
++%63 = OpConstant %5 2120
+ %65 = OpConstant %5 256
+ %108 = OpTypePointer Function %5
+ %3 = OpFunction %1 None %2
+@@ -203,7 +204,7 @@ OpBranch %112
+ %58 = OpIAdd %5 %56 %36
+ %60 = OpAccessChain %59 %9 %45 %58
+ %61 = OpLoad %5 %60
+-OpControlBarrier %62 %62 %63
++OpControlBarrier %62 %46 %63
+ %64 = OpULessThan %52 %61 %65
+ OpLoopMerge %117 %116 None
+ OpBranch %113
+diff --git a/shaders/memory-model/uav-coherent-global.ssbo.sm69.comp b/shaders/memory-model/uav-coherent-global.ssbo.sm69.comp
+new file mode 100644
+index 00000000..8cb54950
+--- /dev/null
++++ b/shaders/memory-model/uav-coherent-global.ssbo.sm69.comp
+@@ -0,0 +1,12 @@
++groupshared uint G[64];
++globallycoherent RWStructuredBuffer<uint> R;
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_GroupIndex)
++{
++	R[thr] = 10;
++	Barrier(UAV_MEMORY, GROUP_SYNC | GROUP_SCOPE | DEVICE_SCOPE);
++	G[thr] += R[thr ^ 1];
++	Barrier(UAV_MEMORY, GROUP_SYNC | GROUP_SCOPE | DEVICE_SCOPE);
++	R[thr] += G[thr ^ 1];
++}
+diff --git a/shaders/memory-model/uav-coherent-local.ssbo.sm69.comp b/shaders/memory-model/uav-coherent-local.ssbo.sm69.comp
+new file mode 100644
+index 00000000..f8a73622
+--- /dev/null
++++ b/shaders/memory-model/uav-coherent-local.ssbo.sm69.comp
+@@ -0,0 +1,12 @@
++groupshared uint G[64];
++RWStructuredBuffer<uint> R;
++
++[numthreads(64, 1, 1)]
++void main(uint thr : SV_GroupIndex)
++{
++	R[thr] = 10;
++	Barrier(UAV_MEMORY, GROUP_SYNC | GROUP_SCOPE);
++	G[thr] += R[thr ^ 1];
++	Barrier(UAV_MEMORY, GROUP_SYNC | GROUP_SCOPE);
++	R[thr] += G[thr ^ 1];
++}
+-- 
+2.43.0
+

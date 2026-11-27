@@ -1,0 +1,310 @@
+From 4096eb8d2872922951ec7bf6ceca7a8e74032e19 Mon Sep 17 00:00:00 2001
+From: ExCorvus <73470689+ExCorvus@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 01:22:39 +0100
+Subject: [PATCH 117/117] Parse and emit insertvalue.
+
+Problem: the bitcode reader has no case for function record 27
+(INST_INSERTVAL). A module that uses insertvalue fails to load with
+"Unhandled instruction!" from the default case in bc/module.cpp, and
+vkd3d-proton then refuses the pipeline (E_FAIL from
+CreateComputePipelineState), with no hint which instruction it was.
+
+How it showed up: DXIL compute shaders from the Xbox variant of DXC
+(dxcxbox) use insertvalue; they pass 64-bit values as { i32, i32 } and
+multi-dword values as { i32, i32, i32 } / { i32, i32, i32, i32 }
+structs. Counting the function-block records of 52 such shaders, the only
+record kind dxil-spirv did not read was 27, in 5 of the shaders (8 to 64
+uses each).
+
+Change, mirroring the existing extractvalue path:
+- bc/value.hpp, bc/instruction.{hpp,cpp}: InsertValueInst
+  (aggregate operand, inserted value operand, constant indices).
+- bc/module.cpp: INST_INSERTVAL is read as
+  [opty, opval, opty, opval, indices...]; the indices are walked through
+  struct/array/vector types like for extractvalue, and the inserted
+  value's type must match the element type it is inserted at.
+- bc/disassembler.cpp: insertvalue is printed.
+- opcodes/opcodes_llvm_builtins.cpp: emitted as OpCompositeInsert.
+  An insert into a dx.op composite return value is refused with a
+  message, because such values are tracked in llvm_composite_meta and may
+  not be emitted as a SPIR-V struct; no shader seen so far does that.
+
+The previous commit is needed with this one: extractvalue on a struct
+built by insertvalue has no llvm_composite_meta entry, which is the case
+where emit_extract_value_instruction() dereferenced end().
+
+Testing: the 5 shaders now convert, and the SPIR-V of all 52 shaders of
+the set passes spirv-val (--target-env vulkan1.3 --scalar-block-layout).
+(The set also needs other, Xbox-specific changes to convert fully, which
+are not part of this pull request; whether the shaders compute correct
+results has not been checked yet.) No reference shader is added: the
+public DXC does not emit insertvalue for the HLSL we tried (struct
+returns from inlined functions and from lib_6_6 exports, -O3 and -Od),
+so it cannot be produced from HLSL in shaders/.
+---
+ bc/disassembler.cpp               | 21 ++++++++++++
+ bc/instruction.cpp                | 28 +++++++++++++++
+ bc/instruction.hpp                | 19 +++++++++++
+ bc/module.cpp                     | 57 +++++++++++++++++++++++++++++++
+ bc/value.hpp                      |  1 +
+ opcodes/opcodes_llvm_builtins.cpp | 22 ++++++++++++
+ opcodes/opcodes_llvm_builtins.hpp |  1 +
+ 7 files changed, 149 insertions(+)
+
+diff --git a/bc/disassembler.cpp b/bc/disassembler.cpp
+index 6c286d70..f05be65b 100644
+--- a/bc/disassembler.cpp
++++ b/bc/disassembler.cpp
+@@ -75,6 +75,7 @@ struct StreamState
+ 	void append(CastInst *value, bool decl = false);
+ 	void append(SelectInst *value, bool decl = false);
+ 	void append(ExtractValueInst *value, bool decl = false);
++	void append(InsertValueInst *value, bool decl = false);
+ 	void append(AllocaInst *value, bool decl = false);
+ 	void append(GetElementPtrInst *value, bool decl = false);
+ 	void append(LoadInst *value, bool decl = false);
+@@ -652,6 +653,24 @@ void StreamState::append(ExtractValueInst *ext, bool decl)
+ 	}
+ }
+ 
++void StreamState::append(InsertValueInst *ins, bool decl)
++{
++	if (decl)
++	{
++		append("%", ins->get_tween_id(), " = ", "insertvalue ", ins->getType(), " ", ins->getAggregateOperand(),
++		       ", ", ins->getInsertedValueOperand());
++		for (unsigned i = 0; i < ins->getNumIndices(); i++)
++		{
++			append(", ");
++			append(ins->getIndices()[i]);
++		}
++	}
++	else
++	{
++		append("%", ins->get_tween_id());
++	}
++}
++
+ void StreamState::append(AllocaInst *alloca, bool decl)
+ {
+ 	if (decl)
+@@ -931,6 +950,8 @@ void StreamState::append(Value *value, bool decl)
+ 		return append(cast<SelectInst>(value), decl);
+ 	case ValueKind::ExtractValue:
+ 		return append(cast<ExtractValueInst>(value), decl);
++	case ValueKind::InsertValue:
++		return append(cast<InsertValueInst>(value), decl);
+ 	case ValueKind::Alloca:
+ 		return append(cast<AllocaInst>(value), decl);
+ 	case ValueKind::GetElementPtr:
+diff --git a/bc/instruction.cpp b/bc/instruction.cpp
+index cfab2a76..3833283f 100644
+--- a/bc/instruction.cpp
++++ b/bc/instruction.cpp
+@@ -120,6 +120,7 @@ bool Instruction::is_base_of_value_kind(ValueKind kind)
+ 	case ValueKind::Cast:
+ 	case ValueKind::Select:
+ 	case ValueKind::ExtractValue:
++	case ValueKind::InsertValue:
+ 	case ValueKind::Alloca:
+ 	case ValueKind::GetElementPtr:
+ 	case ValueKind::Load:
+@@ -258,6 +259,33 @@ const unsigned *ExtractValueInst::getIndices() const
+ 	return indices.data();
+ }
+ 
++InsertValueInst::InsertValueInst(Value *aggregate, Value *value, Vector<unsigned> indices_)
++    : Instruction(aggregate->getType(), ValueKind::InsertValue)
++    , indices(std::move(indices_))
++{
++	set_operands({ aggregate, value });
++}
++
++Value *InsertValueInst::getAggregateOperand() const
++{
++	return Internal::resolve_proxy(operands[0]);
++}
++
++Value *InsertValueInst::getInsertedValueOperand() const
++{
++	return Internal::resolve_proxy(operands[1]);
++}
++
++unsigned InsertValueInst::getNumIndices() const
++{
++	return indices.size();
++}
++
++const unsigned *InsertValueInst::getIndices() const
++{
++	return indices.data();
++}
++
+ Instruction::CastOps CastInst::getOpcode() const
+ {
+ 	return op;
+diff --git a/bc/instruction.hpp b/bc/instruction.hpp
+index f464cd5e..eda76d92 100644
+--- a/bc/instruction.hpp
++++ b/bc/instruction.hpp
+@@ -280,6 +280,25 @@ private:
+ 	Vector<unsigned> indices;
+ };
+ 
++class InsertValueInst : public Instruction
++{
++public:
++	static constexpr ValueKind get_value_kind()
++	{
++		return ValueKind::InsertValue;
++	}
++	InsertValueInst(Value *aggregate, Value *value, Vector<unsigned> indices);
++	Value *getAggregateOperand() const;
++	Value *getInsertedValueOperand() const;
++	unsigned getNumIndices() const;
++	const unsigned *getIndices() const;
++
++	LLVMBC_DEFAULT_VALUE_KIND_IMPL
++
++private:
++	Vector<unsigned> indices;
++};
++
+ class AllocaInst : public Instruction
+ {
+ public:
+diff --git a/bc/module.cpp b/bc/module.cpp
+index 1a09aeec..f1b101fc 100644
+--- a/bc/module.cpp
++++ b/bc/module.cpp
+@@ -1647,6 +1647,63 @@ bool ModuleParseContext::parse_record(const BlockOrRecord &entry)
+ 		break;
+ 	}
+ 
++	case FunctionRecord::INST_INSERTVAL:
++	{
++		// [opty, opval, opty, opval, n x indices]
++		unsigned index = 0;
++		auto aggregate = get_value_and_type(entry.ops, index);
++		if (!aggregate.first)
++			return false;
++		auto inserted = get_value_and_type(entry.ops, index);
++		if (!inserted.first)
++			return false;
++
++		if (index == entry.ops.size())
++			return false;
++
++		Vector<unsigned> indices;
++		indices.reserve(entry.ops.size() - index);
++		unsigned num_args = entry.ops.size();
++
++		Type *type = aggregate.second;
++		for (; index < num_args; index++)
++		{
++			auto element = unsigned(entry.ops[index]);
++			if (type->getTypeID() == Type::TypeID::StructTyID)
++			{
++				if (element >= cast<StructType>(type)->getNumElements())
++				{
++					LOGE("Struct element index out of range.\n");
++					return false;
++				}
++				type = cast<StructType>(type)->getElementType(element);
++			}
++			else if (type->getTypeID() == Type::TypeID::ArrayTyID)
++			{
++				type = type->getArrayElementType();
++			}
++			else if (type->getTypeID() == Type::TypeID::VectorTyID)
++			{
++				type = cast<VectorType>(type)->getElementType();
++			}
++			else
++				return false;
++
++			indices.push_back(element);
++		}
++
++		if (type != inserted.second)
++		{
++			LOGE("Inserted value type does not match the aggregate's element type.\n");
++			return false;
++		}
++
++		auto *value = context->construct<InsertValueInst>(aggregate.first, inserted.first, std::move(indices));
++		if (!add_instruction(value))
++			return false;
++		break;
++	}
++
+ 	case FunctionRecord::INST_BR:
+ 	{
+ 		if (entry.ops.size() < 1)
+diff --git a/bc/value.hpp b/bc/value.hpp
+index 067a80e1..68846b63 100644
+--- a/bc/value.hpp
++++ b/bc/value.hpp
+@@ -57,6 +57,7 @@ enum class ValueKind
+ 	Cast,
+ 	Select,
+ 	ExtractValue,
++	InsertValue,
+ 	Alloca,
+ 	GetElementPtr,
+ 	Load,
+diff --git a/opcodes/opcodes_llvm_builtins.cpp b/opcodes/opcodes_llvm_builtins.cpp
+index 452f2aab..dfbcb090 100644
+--- a/opcodes/opcodes_llvm_builtins.cpp
++++ b/opcodes/opcodes_llvm_builtins.cpp
+@@ -2302,6 +2302,26 @@ bool emit_extract_value_instruction(Converter::Impl &impl, const llvm::ExtractVa
+ 	return true;
+ }
+ 
++bool emit_insert_value_instruction(Converter::Impl &impl, const llvm::InsertValueInst *instruction)
++{
++	// Composite return values of dx.op calls may be emitted as something other than a struct,
++	// so a struct insert into them cannot be expressed as OpCompositeInsert.
++	if (impl.llvm_composite_meta.count(instruction->getAggregateOperand()))
++	{
++		LOGE("insertvalue into a dx.op composite return value is not supported.\n");
++		return false;
++	}
++
++	Operation *op = impl.allocate(spv::OpCompositeInsert, instruction);
++	op->add_id(impl.get_id_for_value(instruction->getInsertedValueOperand()));
++	op->add_id(impl.get_id_for_value(instruction->getAggregateOperand()));
++	for (unsigned i = 0; i < instruction->getNumIndices(); i++)
++		op->add_literal(instruction->getIndices()[i]);
++
++	impl.add(op);
++	return true;
++}
++
+ bool emit_alloca_instruction(Converter::Impl &impl, const llvm::AllocaInst *instruction)
+ {
+ 	// Remapped. Ignore.
+@@ -3194,6 +3214,8 @@ bool emit_llvm_instruction(Converter::Impl &impl, const llvm::Instruction &instr
+ 		return emit_compare_instruction(impl, compare_inst);
+ 	else if (auto *extract_inst = llvm::dyn_cast<llvm::ExtractValueInst>(&instruction))
+ 		return emit_extract_value_instruction(impl, extract_inst);
++	else if (auto *insert_inst = llvm::dyn_cast<llvm::InsertValueInst>(&instruction))
++		return emit_insert_value_instruction(impl, insert_inst);
+ 	else if (auto *alloca_inst = llvm::dyn_cast<llvm::AllocaInst>(&instruction))
+ 		return emit_alloca_instruction(impl, alloca_inst);
+ 	else if (auto *select_inst = llvm::dyn_cast<llvm::SelectInst>(&instruction))
+diff --git a/opcodes/opcodes_llvm_builtins.hpp b/opcodes/opcodes_llvm_builtins.hpp
+index 6a02dae9..2f3999ba 100644
+--- a/opcodes/opcodes_llvm_builtins.hpp
++++ b/opcodes/opcodes_llvm_builtins.hpp
+@@ -36,6 +36,7 @@ bool emit_load_instruction(Converter::Impl &impl, const llvm::LoadInst *instruct
+ bool emit_store_instruction(Converter::Impl &impl, const llvm::StoreInst *instruction);
+ bool emit_compare_instruction(Converter::Impl &impl, const llvm::CmpInst *instruction);
+ bool emit_extract_value_instruction(Converter::Impl &impl, const llvm::ExtractValueInst *instruction);
++bool emit_insert_value_instruction(Converter::Impl &impl, const llvm::InsertValueInst *instruction);
+ bool emit_alloca_instruction(Converter::Impl &impl, const llvm::AllocaInst *instruction);
+ bool emit_select_instruction(Converter::Impl &impl, const llvm::SelectInst *instruction);
+ bool emit_atomicrmw_instruction(Converter::Impl &impl, const llvm::AtomicRMWInst *instruction);
+-- 
+2.43.0
+

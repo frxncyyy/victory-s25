@@ -1,0 +1,172 @@
+From 90c8918b6fc8c7c3de6c2641f297254b58521db5 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Thu, 19 Nov 2026 15:10:00 +0100
+Subject: [PATCH 088/117] Add a shader quirk to force legacy memory model for
+ coherent images.
+
+Workaround for RADV before 26.3.1.
+---
+ CMakeLists.txt             |  2 +-
+ dxil_converter.cpp         | 61 ++++++++++++++++++++++++++++++++++++++
+ dxil_converter.hpp         |  3 +-
+ dxil_spirv_c.h             |  3 +-
+ opcodes/converter_impl.hpp |  2 ++
+ 5 files changed, 68 insertions(+), 3 deletions(-)
+
+diff --git a/CMakeLists.txt b/CMakeLists.txt
+index e5ec3f41..5305e154 100644
+--- a/CMakeLists.txt
++++ b/CMakeLists.txt
+@@ -163,7 +163,7 @@ if (DXIL_SPIRV_CLI)
+ endif()
+ 
+ set(DXIL_SPV_VERSION_MAJOR 2)
+-set(DXIL_SPV_VERSION_MINOR 78)
++set(DXIL_SPV_VERSION_MINOR 79)
+ set(DXIL_SPV_VERSION_PATCH 0)
+ set(DXIL_SPV_VERSION ${DXIL_SPV_VERSION_MAJOR}.${DXIL_SPV_VERSION_MINOR}.${DXIL_SPV_VERSION_PATCH})
+ set_target_properties(dxil-spirv-c-shared PROPERTIES
+diff --git a/dxil_converter.cpp b/dxil_converter.cpp
+index 562d8b1c..a2c80dfa 100644
+--- a/dxil_converter.cpp
++++ b/dxil_converter.cpp
+@@ -9141,6 +9141,55 @@ bool Converter::Impl::composite_is_accessed(const llvm::Value *composite) const
+ 	return llvm_composite_meta.find(composite) != llvm_composite_meta.end();
+ }
+ 
++bool Converter::Impl::declares_globally_coherent_images()
++{
++	for (auto &use : llvm_annotate_handle_uses)
++	{
++		auto &annotation = use.second;
++		if ((annotation.coherent || annotation.rov) &&
++			annotation.resource_kind != DXIL::ResourceKind::RawBuffer &&
++		    annotation.resource_kind != DXIL::ResourceKind::StructuredBuffer)
++		{
++			return true;
++		}
++	}
++
++	auto &module = bitcode_parser.get_module();
++	auto *resource_meta = module.getNamedMetadata("dx.resources");
++	if (!resource_meta)
++		return false;
++
++	auto *metas = resource_meta->getOperand(0);
++
++	if (!metas->getOperand(1))
++		return false;
++
++	auto *uavs = llvm::dyn_cast<llvm::MDNode>(metas->getOperand(1));
++	if (!uavs)
++		return false;
++
++	unsigned num_uavs = uavs->getNumOperands();
++	for (unsigned i = 0; i < num_uavs; i++)
++	{
++		auto *uav = llvm::cast<llvm::MDNode>(uavs->getOperand(i));
++
++		auto resource_kind = static_cast<DXIL::ResourceKind>(get_constant_metadata(uav, 6));
++		bool is_rov = get_constant_metadata(uav, 9) != 0;
++		bool globally_coherent = get_constant_metadata(uav, 7) != 0 || is_rov;
++
++		// Technically, we don't know if we're going to map a buffer into texel buffer,
++		// but this is only for workaround purposes.
++		if (globally_coherent &&
++		    resource_kind != DXIL::ResourceKind::RawBuffer &&
++		    resource_kind != DXIL::ResourceKind::StructuredBuffer)
++		{
++			return true;
++		}
++	}
++
++	return false;
++}
++
+ ConvertedFunction Converter::Impl::convert_entry_point()
+ {
+ 	ConvertedFunction result = {};
+@@ -9251,6 +9300,13 @@ ConvertedFunction Converter::Impl::convert_entry_point()
+ 	if (!analyze_instructions(func, visit_order))
+ 		return result;
+ 
++	if (options.quirks.legacy_memory_model_coherent_images &&
++	    declares_globally_coherent_images() &&
++	    !shader_analysis.require_wmma)
++	{
++		execution_mode_meta.memory_model = spv::MemoryModelGLSL450;
++	}
++
+ 	spirv_module.emit_entry_point(get_execution_model(module, entry_point_meta), "main", need_bda,
+ 	                              execution_mode_meta.memory_model);
+ 
+@@ -9996,6 +10052,11 @@ void Converter::Impl::set_option(const OptionBase &cap)
+ 			options.quirks.force_denorm_preserve_fp16_conversions = true;
+ 			break;
+ 
++		case ShaderQuirk::LegacyMemoryModelCoherentImages:
++			// Workaround for RADV pre 26.3.1.
++			options.quirks.legacy_memory_model_coherent_images = true;
++			break;
++
+ 		default:
+ 			break;
+ 		}
+diff --git a/dxil_converter.hpp b/dxil_converter.hpp
+index 86c60435..9bca21f2 100644
+--- a/dxil_converter.hpp
++++ b/dxil_converter.hpp
+@@ -794,7 +794,8 @@ enum class ShaderQuirk : uint32_t
+ 	ClampWaveSizeToThreadGroup32,
+     NonSemanticSignalConcurrentWorkgroup,
+ 	ForceNonUniform,
+-	ForceDenormPreserveFP16Conversions
++	ForceDenormPreserveFP16Conversions,
++	LegacyMemoryModelCoherentImages
+ };
+ 
+ struct OptionShaderQuirk : OptionBase
+diff --git a/dxil_spirv_c.h b/dxil_spirv_c.h
+index 5f4de3e9..355aa506 100644
+--- a/dxil_spirv_c.h
++++ b/dxil_spirv_c.h
+@@ -34,7 +34,7 @@ extern "C" {
+ #endif
+ 
+ #define DXIL_SPV_API_VERSION_MAJOR 2
+-#define DXIL_SPV_API_VERSION_MINOR 78
++#define DXIL_SPV_API_VERSION_MINOR 79
+ #define DXIL_SPV_API_VERSION_PATCH 0
+ 
+ #define DXIL_SPV_DESCRIPTOR_QA_INTERFACE_VERSION 2
+@@ -257,6 +257,7 @@ typedef enum dxil_spv_shader_quirk
+ 	/* For legacy f32<->f16 force soft-float approach to ensure denorms are correctly preserved.
+ 	 * Only engages soft-float path if fp16 denorms are not set in options. */
+ 	DXIL_SPV_SHADER_QUIRK_FORCE_DENORM_PRESERVE_FP16_CONVERSIONS = 17,
++	DXIL_SPV_SHADER_QUIRK_FORCE_LEGACY_MEMORY_MODEL_COHERENT_IMAGES = 18,
+ 	DXIL_SPV_SHADER_QUIRK_INT_MAX = 0x7fffffff
+ } dxil_spv_shader_quirk;
+ 
+diff --git a/opcodes/converter_impl.hpp b/opcodes/converter_impl.hpp
+index 9ecaa7fd..d0da4eaf 100644
+--- a/opcodes/converter_impl.hpp
++++ b/opcodes/converter_impl.hpp
+@@ -443,6 +443,7 @@ struct Converter::Impl
+ 	bool emit_cbvs(const llvm::MDNode *cbvs, const llvm::MDNode *refl);
+ 	bool emit_samplers(const llvm::MDNode *samplers, const llvm::MDNode *refl);
+ 	bool emit_shader_record_buffer();
++	bool declares_globally_coherent_images();
+ 	spv::Id emit_shader_record_buffer_block_type(bool physical_storage);
+ 	void register_resource_meta_reference(const llvm::MDOperand &operand, DXIL::ResourceType type, unsigned index);
+ 	void emit_root_constants(unsigned num_descriptors, unsigned num_constant_words);
+@@ -864,6 +865,7 @@ struct Converter::Impl
+ 			bool non_semantic_signal_concurrent_workgroup = false;
+ 			bool force_nonuniform = false;
+ 			bool force_denorm_preserve_fp16_conversions = false;
++			bool legacy_memory_model_coherent_images = false;
+ 		} quirks;
+ 
+ 		struct
+-- 
+2.43.0
+

@@ -1,0 +1,340 @@
+From 8d0a75ff006c2f4569bee2cfbc6c452852d17db3 Mon Sep 17 00:00:00 2001
+From: Krzysztof Bogacki <krzysztof.bogacki@leancode.pl>
+Date: Thu, 22 Oct 2026 22:20:10 +0200
+Subject: [PATCH 049/117] Support NVAPI HitObject LSS positions and radii.
+
+---
+ opcodes/dxil/dxil_nvapi.cpp                   | 114 ++++++++++--------
+ .../hit-object-lss.noglsl.nvapi.ssbo.rgen     |  85 +++++++++++--
+ .../hit-object-lss.noglsl.nvapi.ssbo.rgen     |  13 ++
+ 3 files changed, 150 insertions(+), 62 deletions(-)
+
+diff --git a/opcodes/dxil/dxil_nvapi.cpp b/opcodes/dxil/dxil_nvapi.cpp
+index dbef2d98..5a5c1dbe 100644
+--- a/opcodes/dxil/dxil_nvapi.cpp
++++ b/opcodes/dxil/dxil_nvapi.cpp
+@@ -1256,28 +1256,11 @@ static bool emit_nvapi_extn_op_rt_intersection_sphere_position_and_radius(Conver
+ 	return true;
+ }
+ 
+-static bool emit_nvapi_extn_op_hit_object_get_position_and_radii(Converter::Impl &impl)
++static void emit_nvapi_lss_positions_and_radii(Converter::Impl &impl, spv::Id positions, spv::Id radii)
+ {
+ 	auto &builder = impl.builder();
+-
+-	auto uint32 = builder.makeUintType(32);
+ 	auto float32 = builder.makeFloatType(32);
+-	auto vec3float32 = builder.makeVectorType(float32, 3);
+-	auto array2vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(2), 0);
+-	auto array2float32 = builder.makeArrayType(float32, builder.makeUintConstant(2), 0);
+-
+-	builder.addExtension("SPV_NV_linear_swept_spheres");
+-	builder.addCapability(spv::CapabilityRayTracingLinearSweptSpheresGeometryNV);
+-
+-	spv::Id positions = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitLSSPositionsNV);
+-	auto *load_positions = impl.allocate(spv::OpLoad, array2vec3float32);
+-	load_positions->add_id(positions);
+-	impl.add(load_positions);
+-
+-	spv::Id radii = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitLSSRadiiNV);
+-	auto *load_radii = impl.allocate(spv::OpLoad, array2float32);
+-	load_radii->add_id(radii);
+-	impl.add(load_radii);
++	auto uint32 = builder.makeUintType(32);
+ 
+ 	auto o = 0U;
+ 	for (auto i = 0U; i < 2; i++)
+@@ -1285,7 +1268,7 @@ static bool emit_nvapi_extn_op_hit_object_get_position_and_radii(Converter::Impl
+ 		for (auto j = 0U; j < 3; j++)
+ 		{
+ 			auto *pos_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
+-			pos_extract_op->add_id(load_positions->id);
++			pos_extract_op->add_id(positions);
+ 			pos_extract_op->add_literal(i);
+ 			pos_extract_op->add_literal(j);
+ 			impl.add(pos_extract_op);
+@@ -1298,7 +1281,7 @@ static bool emit_nvapi_extn_op_hit_object_get_position_and_radii(Converter::Impl
+ 		}
+ 
+ 		auto *rad_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
+-		rad_extract_op->add_id(load_radii->id);
++		rad_extract_op->add_id(radii);
+ 		rad_extract_op->add_literal(i);
+ 		impl.add(rad_extract_op);
+ 
+@@ -1308,6 +1291,55 @@ static bool emit_nvapi_extn_op_hit_object_get_position_and_radii(Converter::Impl
+ 
+ 		impl.nvapi.fake_doorbell_outputs[o++] = rad_bitcast_op->id;
+ 	}
++}
++
++static bool emit_nvapi_extn_op_hit_object_get_lss_positions_and_radii(Converter::Impl &impl)
++{
++	spv::Id hit_object = get_argument(impl, NVAPI_ARGUMENT_SRC0U + 0);
++	auto &builder = impl.builder();
++	auto float32 = builder.makeFloatType(32);
++	auto vec3float32 = builder.makeVectorType(float32, 3);
++	auto array2vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(2), 0);
++	auto array2float32 = builder.makeArrayType(float32, builder.makeUintConstant(2), 0);
++
++	builder.addExtension("SPV_NV_linear_swept_spheres");
++	builder.addCapability(spv::CapabilityRayTracingLinearSweptSpheresGeometryNV);
++
++	auto *positions = impl.allocate(spv::OpHitObjectGetLSSPositionsNV, array2vec3float32);
++	positions->add_id(hit_object);
++	impl.add(positions);
++
++	auto *radii = impl.allocate(spv::OpHitObjectGetLSSRadiiNV, array2float32);
++	radii->add_id(hit_object);
++	impl.add(radii);
++
++	emit_nvapi_lss_positions_and_radii(impl, positions->id, radii->id);
++	return true;
++}
++
++static bool emit_nvapi_extn_op_rt_lss_positions_and_radii(Converter::Impl &impl)
++{
++	auto &builder = impl.builder();
++
++	auto float32 = builder.makeFloatType(32);
++	auto vec3float32 = builder.makeVectorType(float32, 3);
++	auto array2vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(2), 0);
++	auto array2float32 = builder.makeArrayType(float32, builder.makeUintConstant(2), 0);
++
++	builder.addExtension("SPV_NV_linear_swept_spheres");
++	builder.addCapability(spv::CapabilityRayTracingLinearSweptSpheresGeometryNV);
++
++	spv::Id positions = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitLSSPositionsNV);
++	auto *load_positions = impl.allocate(spv::OpLoad, array2vec3float32);
++	load_positions->add_id(positions);
++	impl.add(load_positions);
++
++	spv::Id radii = impl.spirv_module.get_builtin_shader_input(spv::BuiltInHitLSSRadiiNV);
++	auto *load_radii = impl.allocate(spv::OpLoad, array2float32);
++	load_radii->add_id(radii);
++	impl.add(load_radii);
++
++	emit_nvapi_lss_positions_and_radii(impl, load_positions->id, load_radii->id);
+ 
+ 	return true;
+ }
+@@ -1316,7 +1348,6 @@ static bool emit_nvapi_extn_op_rt_get_position_and_radii(Converter::Impl &impl,
+ {
+ 	auto &builder = impl.builder();
+ 
+-	auto uint32 = builder.makeUintType(32);
+ 	auto float32 = builder.makeFloatType(32);
+ 	auto vec3float32 = builder.makeVectorType(float32, 3);
+ 	auto array2vec3float32 = builder.makeArrayType(vec3float32, builder.makeUintConstant(2), 0);
+@@ -1342,35 +1373,7 @@ static bool emit_nvapi_extn_op_rt_get_position_and_radii(Converter::Impl &impl,
+ 		radii_op->add_id(builder.makeUintConstant(intersection));
+ 		impl.add(radii_op);
+ 
+-		auto o = 0U;
+-		for (auto i = 0U; i < 2; i++)
+-		{
+-			for (auto j = 0U; j < 3; j++)
+-			{
+-				auto *pos_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
+-				pos_extract_op->add_id(positions_op->id);
+-				pos_extract_op->add_literal(i);
+-				pos_extract_op->add_literal(j);
+-				impl.add(pos_extract_op);
+-
+-				auto *pos_bitcast_op = impl.allocate(spv::OpBitcast, uint32);
+-				pos_bitcast_op->add_id(pos_extract_op->id);
+-				impl.add(pos_bitcast_op);
+-
+-				impl.nvapi.fake_doorbell_outputs[o++] = pos_bitcast_op->id;
+-			}
+-
+-			auto *rad_extract_op = impl.allocate(spv::OpCompositeExtract, float32);
+-			rad_extract_op->add_id(radii_op->id);
+-			rad_extract_op->add_literal(i);
+-			impl.add(rad_extract_op);
+-
+-			auto *rad_bitcast_op = impl.allocate(spv::OpBitcast, uint32);
+-			rad_bitcast_op->add_id(rad_extract_op->id);
+-			impl.add(rad_bitcast_op);
+-
+-			impl.nvapi.fake_doorbell_outputs[o++] = rad_bitcast_op->id;
+-		}
++		emit_nvapi_lss_positions_and_radii(impl, positions_op->id, radii_op->id);
+ 	}
+ 
+ 	return true;
+@@ -1584,6 +1587,7 @@ bool NVAPIState::can_commit_opcode()
+ 		case NV_EXTN_OP_HIT_OBJECT_GET_SHADER_TABLE_INDEX:
+ 		case NV_EXTN_OP_HIT_OBJECT_GET_CLUSTER_ID:
+ 		case NV_EXTN_OP_HIT_OBJECT_GET_SPHERE_OBJECT_POSITION_AND_RADIUS:
++		case NV_EXTN_OP_HIT_OBJECT_GET_LSS_OBJECT_POSITIONS_AND_RADII:
+ 			return fake_doorbell_inputs[NVAPI_ARGUMENT_SRC0U + 0] != nullptr;
+ 
+ 		case NV_EXTN_OP_HIT_OBJECT_LOAD_LOCAL_ROOT_TABLE_CONSTANT:
+@@ -1728,6 +1732,12 @@ bool NVAPIState::commit_opcode(Converter::Impl &impl, bool analysis)
+ 				return false;
+ 			break;
+ 
++		case NV_EXTN_OP_HIT_OBJECT_GET_LSS_OBJECT_POSITIONS_AND_RADII:
++			impl.nvapi.num_expected_clock_outputs = 8;
++			if (!analysis && !emit_nvapi_extn_op_hit_object_get_lss_positions_and_radii(impl))
++				return false;
++			break;
++
+ 		case NV_EXTN_OP_HIT_OBJECT_GET_RAY_DESC:
+ 			impl.nvapi.num_expected_clock_outputs = 8;
+ 			if (!analysis && !emit_nvapi_extn_op_hit_object_get_ray_desc(impl))
+@@ -1796,7 +1806,7 @@ bool NVAPIState::commit_opcode(Converter::Impl &impl, bool analysis)
+ 		case NV_EXTN_OP_RT_LSS_OBJECT_POSITIONS_AND_RADII:
+ 			impl.spirv_module.set_override_spirv_version(0x10400);
+ 			impl.nvapi.num_expected_clock_outputs = 8;
+-			if (!analysis && !emit_nvapi_extn_op_hit_object_get_position_and_radii(impl))
++			if (!analysis && !emit_nvapi_extn_op_rt_lss_positions_and_radii(impl))
+ 				return false;
+ 			break;
+ 
+diff --git a/reference/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen b/reference/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen
+index 9e7dd343..855a06e7 100644
+--- a/reference/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen
++++ b/reference/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen
+@@ -1,7 +1,7 @@
+ ; SPIR-V
+ ; Version: 1.6
+ ; Generator: Unknown(30017); 21022
+-; Bound: 80
++; Bound: 134
+ ; Schema: 0
+ OpCapability Shader
+ OpCapability UniformBufferArrayDynamicIndexing
+@@ -82,11 +82,21 @@ OpDecorate %17 NonReadable
+ %49 = OpTypePointer StorageBuffer %9
+ %70 = OpConstant %9 2
+ %73 = OpConstant %9 3
++%76 = OpTypeArray %34 %70
++%77 = OpTypeArray %25 %70
++%104 = OpConstant %9 4
++%107 = OpConstant %9 5
++%110 = OpConstant %9 6
++%113 = OpConstant %9 7
++%116 = OpConstant %9 8
++%119 = OpConstant %9 9
++%122 = OpConstant %9 10
++%125 = OpConstant %9 11
+ %3 = OpFunction %1 None %2
+ %4 = OpLabel
+ %39 = OpVariable %38 Function
+-OpBranch %76
+-%76 = OpLabel
++OpBranch %128
++%128 = OpLabel
+ %22 = OpLoad %6 %8
+ %35 = OpCompositeConstruct %34 %26 %28 %30
+ %36 = OpCompositeConstruct %34 %27 %29 %31
+@@ -103,9 +113,9 @@ OpStore %50 %48 NonPrivatePointer
+ %51 = OpSelect %9 %47 %43 %23
+ %52 = OpAccessChain %49 %17 %23 %43
+ OpStore %52 %51 NonPrivatePointer
+-OpSelectionMerge %78 None
+-OpBranchConditional %44 %77 %78
+-%77 = OpLabel
++OpSelectionMerge %130 None
++OpBranchConditional %44 %129 %130
++%129 = OpLabel
+ %53 = OpHitObjectGetSpherePositionNV %34 %39
+ %54 = OpHitObjectGetSphereRadiusNV %25 %39
+ %55 = OpCompositeExtract %25 %53 0
+@@ -131,10 +141,65 @@ OpStore %72 %71 NonPrivatePointer
+ %74 = OpBitcast %9 %65
+ %75 = OpAccessChain %49 %13 %23 %73
+ OpStore %75 %74 NonPrivatePointer
+-OpBranch %78
+-%78 = OpLabel
+-OpBranch %79
+-%79 = OpLabel
++OpBranch %130
++%130 = OpLabel
++OpSelectionMerge %132 None
++OpBranchConditional %47 %131 %132
++%131 = OpLabel
++%78 = OpHitObjectGetLSSPositionsNV %76 %39
++%79 = OpHitObjectGetLSSRadiiNV %77 %39
++%80 = OpCompositeExtract %25 %78 0 0
++%81 = OpBitcast %9 %80
++%82 = OpCompositeExtract %25 %78 0 1
++%83 = OpBitcast %9 %82
++%84 = OpCompositeExtract %25 %78 0 2
++%85 = OpBitcast %9 %84
++%86 = OpCompositeExtract %25 %79 0
++%87 = OpBitcast %9 %86
++%88 = OpCompositeExtract %25 %78 1 0
++%89 = OpBitcast %9 %88
++%90 = OpCompositeExtract %25 %78 1 1
++%91 = OpBitcast %9 %90
++%92 = OpCompositeExtract %25 %78 1 2
++%93 = OpBitcast %9 %92
++%94 = OpCompositeExtract %25 %79 1
++%95 = OpBitcast %9 %94
++%96 = OpBitcast %25 %81
++%97 = OpBitcast %25 %83
++%98 = OpBitcast %25 %85
++%99 = OpBitcast %25 %87
++%100 = OpBitcast %25 %89
++%101 = OpBitcast %25 %91
++%102 = OpBitcast %25 %93
++%103 = OpBitcast %25 %95
++%105 = OpBitcast %9 %96
++%106 = OpAccessChain %49 %13 %23 %104
++OpStore %106 %105 NonPrivatePointer
++%108 = OpBitcast %9 %97
++%109 = OpAccessChain %49 %13 %23 %107
++OpStore %109 %108 NonPrivatePointer
++%111 = OpBitcast %9 %98
++%112 = OpAccessChain %49 %13 %23 %110
++OpStore %112 %111 NonPrivatePointer
++%114 = OpBitcast %9 %99
++%115 = OpAccessChain %49 %13 %23 %113
++OpStore %115 %114 NonPrivatePointer
++%117 = OpBitcast %9 %100
++%118 = OpAccessChain %49 %13 %23 %116
++OpStore %118 %117 NonPrivatePointer
++%120 = OpBitcast %9 %101
++%121 = OpAccessChain %49 %13 %23 %119
++OpStore %121 %120 NonPrivatePointer
++%123 = OpBitcast %9 %102
++%124 = OpAccessChain %49 %13 %23 %122
++OpStore %124 %123 NonPrivatePointer
++%126 = OpBitcast %9 %103
++%127 = OpAccessChain %49 %13 %23 %125
++OpStore %127 %126 NonPrivatePointer
++OpBranch %132
++%132 = OpLabel
++OpBranch %133
++%133 = OpLabel
+ OpReturn
+ OpFunctionEnd
+ 
+diff --git a/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen b/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen
+index 6489ca25..eb6311b7 100644
+--- a/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen
++++ b/shaders/nvapi/hit-object-lss.noglsl.nvapi.ssbo.rgen
+@@ -37,4 +37,17 @@ void main()
+ 		RWFloat[2] = sphere.z;
+ 		RWFloat[3] = sphere.w;
+ 	}
++
++	if (lss)
++	{
++		float2x4 spheres = hitobject.GetLssObjectPositionsAndRadii();
++		RWFloat[4] = spheres[0].x;
++		RWFloat[5] = spheres[0].y;
++		RWFloat[6] = spheres[0].z;
++		RWFloat[7] = spheres[0].w;
++		RWFloat[8] = spheres[1].x;
++		RWFloat[9] = spheres[1].y;
++		RWFloat[10] = spheres[1].z;
++		RWFloat[11] = spheres[1].w;
++	}
+ }
+-- 
+2.43.0
+

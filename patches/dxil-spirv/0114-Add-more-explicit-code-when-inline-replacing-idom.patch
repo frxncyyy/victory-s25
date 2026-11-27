@@ -1,0 +1,86 @@
+From fab58cf2a2414a2a79a25f5d8f1a9ec9f0bc52c8 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 25 Nov 2026 14:34:38 +0100
+Subject: [PATCH 114/117] Add more explicit code when inline replacing idom.
+
+Also fixes a performance goof where we did full visit just to replace
+idoms.
+---
+ cfg_structurizer_operations.cpp | 19 ++++++++-----------
+ node.cpp                        |  9 +++++++++
+ node.hpp                        |  2 ++
+ 3 files changed, 19 insertions(+), 11 deletions(-)
+
+diff --git a/cfg_structurizer_operations.cpp b/cfg_structurizer_operations.cpp
+index 64c70a85..1c8ef562 100644
+--- a/cfg_structurizer_operations.cpp
++++ b/cfg_structurizer_operations.cpp
+@@ -108,7 +108,9 @@ void CFGStructurizer::duplicate_node(CFGNode *node)
+ 		block->name = node->name + ".dup." + pred->name;
+ 
+ 		block->immediate_post_dominator = node->immediate_post_dominator;
+-		block->immediate_dominator = pred;
++
++		// The algorithm that uses duplicate_node does not bother with checking dominance really.
++		block->reset_immediate_dominator_after_interposing(pred, false);
+ 
+ 		pred->idom_children.push_back(block);
+ 		pred->retarget_branch_pre_traversal(node, block);
+@@ -449,16 +451,11 @@ void CFGStructurizer::retarget_succ_from(CFGNode *new_node, CFGNode *old_pred)
+ 			if (p == old_pred)
+ 				p = new_node;
+ 
+-	for (auto *node : forward_post_visit_order)
+-	{
+-		if (node != old_pred)
+-		{
+-			// Don't override immediate dominator for entry block.
+-			if (node->immediate_dominator == old_pred)
+-				node->immediate_dominator = new_node;
+-		}
+-	}
+-	new_node->immediate_dominator = old_pred;
++	for (auto *node : new_node->idom_children)
++		if (node->immediate_dominator == old_pred)
++			node->immediate_dominator = new_node;
++
++	new_node->reset_immediate_dominator_after_interposing(old_pred, true);
+ 
+ 	// Do not swap back edges.
+ }
+diff --git a/node.cpp b/node.cpp
+index 27a8ffed..49c56a3a 100644
+--- a/node.cpp
++++ b/node.cpp
+@@ -372,6 +372,15 @@ void CFGNode::retarget_branch_pre_traversal(CFGNode *to_prev, CFGNode *to_next)
+ 			c.node = to_next;
+ }
+ 
++void CFGNode::reset_immediate_dominator_after_interposing(CFGNode *node, bool direct_link)
++{
++	// Only intended to work for cases where we inserted a succ block right after node.
++	// For all intents and purposes, checking for node->dominates(N) is equal to this->dominates(N).
++	immediate_dominator = node;
++	forward_dominance_pre_order = direct_link ? node->forward_dominance_pre_order : 0;
++	forward_dominance_post_order = direct_link ? node->forward_dominance_post_order : 0;
++}
++
+ void CFGNode::recompute_immediate_dominator()
+ {
+ 	if (pred.empty())
+diff --git a/node.hpp b/node.hpp
+index de2054ec..8a6dfc63 100644
+--- a/node.hpp
++++ b/node.hpp
+@@ -114,6 +114,8 @@ private:
+ 	void recompute_immediate_dominator();
+ 	void recompute_immediate_post_dominator();
+ 
++	void reset_immediate_dominator_after_interposing(CFGNode *node, bool direct_link);
++
+ 	Vector<CFGNode *> dominance_frontier;
+ 	Vector<CFGNode *> post_dominance_frontier;
+ };
+-- 
+2.43.0
+

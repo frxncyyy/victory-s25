@@ -1,0 +1,75 @@
+From 4a53435112007bed256b17255b7d98093cec473c Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Wed, 11 Nov 2026 13:06:03 +0100
+Subject: [PATCH 062/117] Update dxbc sandbox references.
+
+---
+ reference-dxbc/test_misc_function_with_args.asm    |  2 +-
+ reference-dxbc/test_misc_function_with_return.asm  | 10 +++++-----
+ reference-dxbc/test_misc_function_with_return.glsl | 10 +++++-----
+ 3 files changed, 11 insertions(+), 11 deletions(-)
+
+diff --git a/reference-dxbc/test_misc_function_with_args.asm b/reference-dxbc/test_misc_function_with_args.asm
+index 606ff12a..370fe7de 100644
+--- a/reference-dxbc/test_misc_function_with_args.asm
++++ b/reference-dxbc/test_misc_function_with_args.asm
+@@ -39,7 +39,7 @@ SPIR-V:
+                  OpBranch %31
+ 
+          %31 = OpLabel
+-         %26 =   OpFunctionCall %void %_ %float_1 %float_2 %float_3 %float_4
++         %30 =   OpFunctionCall %void %_ %float_1 %float_2 %float_3 %float_4
+                  OpReturn
+                OpFunctionEnd
+           %_ = OpFunction %void None %9
+diff --git a/reference-dxbc/test_misc_function_with_return.asm b/reference-dxbc/test_misc_function_with_return.asm
+index 4e254ea2..d2d89769 100644
+--- a/reference-dxbc/test_misc_function_with_return.asm
++++ b/reference-dxbc/test_misc_function_with_return.asm
+@@ -39,17 +39,17 @@ SPIR-V:
+                  OpBranch %39
+ 
+          %39 = OpLabel
+-         %20 =   OpFunctionCall %v4float %_ %float_0_200000003 %float_0_5 %float_1 %float_0_800000012
+-         %25 =   OpCompositeExtract %float %20 0
++         %24 =   OpFunctionCall %v4float %_ %float_0_200000003 %float_0_5 %float_1 %float_0_800000012
++         %25 =   OpCompositeExtract %float %24 0
+          %27 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_0
+                  OpStore %27 %25
+-         %30 =   OpCompositeExtract %float %20 1
++         %30 =   OpCompositeExtract %float %24 1
+          %31 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_1
+                  OpStore %31 %30
+-         %33 =   OpCompositeExtract %float %20 2
++         %33 =   OpCompositeExtract %float %24 2
+          %34 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_2
+                  OpStore %34 %33
+-         %36 =   OpCompositeExtract %float %20 3
++         %36 =   OpCompositeExtract %float %24 3
+          %37 =   OpAccessChain %_ptr_Output_float %SV_TARGET %uint_3
+                  OpStore %37 %36
+                  OpReturn
+diff --git a/reference-dxbc/test_misc_function_with_return.glsl b/reference-dxbc/test_misc_function_with_return.glsl
+index 30ba0c91..f4a11cc0 100644
+--- a/reference-dxbc/test_misc_function_with_return.glsl
++++ b/reference-dxbc/test_misc_function_with_return.glsl
+@@ -10,11 +10,11 @@ vec4 _14(float _10, float _11, float _12, float _13)
+ 
+ void main()
+ {
+-    vec4 _20 = _14(0.20000000298023223876953125, 0.5, 1.0, 0.800000011920928955078125);
+-    SV_TARGET.x = _20.x;
+-    SV_TARGET.y = _20.y;
+-    SV_TARGET.z = _20.z;
+-    SV_TARGET.w = _20.w;
++    vec4 _24 = _14(0.20000000298023223876953125, 0.5, 1.0, 0.800000011920928955078125);
++    SV_TARGET.x = _24.x;
++    SV_TARGET.y = _24.y;
++    SV_TARGET.z = _24.z;
++    SV_TARGET.w = _24.w;
+ }
+ 
+ 
+-- 
+2.43.0
+

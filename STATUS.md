@@ -29,7 +29,7 @@
 - **20:05 verified:** early-start pipelines (1,484-1,614) drive swap to 12 GB during loading → VIctory 0008 `VICTORY_EARLY=0`. Runs with A holds reach a 1-2-draw black loading phase (likely the gameplay area loading after a cutscene skip, ~24 MB/s reads) and get killed by lmkd there (20:14, reason 101).
 - **20:16 trying:** vm.swappiness 100→200, watermark_scale_factor 52→300 (not persistent; revert by echoing old values), VICTORY_TEXTURE_MAX=128, VICTORY_TEXTURE_BUDGET_MB=256.
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 20:00. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 20:18 (barycentrics breakthrough). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).

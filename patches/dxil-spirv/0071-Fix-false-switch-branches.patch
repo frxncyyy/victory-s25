@@ -1,0 +1,26 @@
+From 41815bf769c94a0e4d7443ffc71cb555b9c8f001 Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Mon, 16 Nov 2026 16:46:29 +0100
+Subject: [PATCH 071/117] Fix false switch branches.
+
+---
+ cfg_structurizer_new.cpp | 3 ---
+ 1 file changed, 3 deletions(-)
+
+diff --git a/cfg_structurizer_new.cpp b/cfg_structurizer_new.cpp
+index e66b2d3c..a477730d 100644
+--- a/cfg_structurizer_new.cpp
++++ b/cfg_structurizer_new.cpp
+@@ -1175,9 +1175,6 @@ void CFGStructurizer::route_branches(CFGNode *node,
+ 		// Reconvene execution at the merge node.
+ 		// This is mostly irrelevant, but it avoids special casing some other paths.
+ 		merge_node->name = node->name + ".merge";
+-		merge_node->ir.terminator.type = Terminator::Type::Branch;
+-		merge_node->ir.terminator.direct_block = node->ir.merge_info.merge_block;
+-		merge_node->add_branch(node->ir.merge_info.merge_block);
+ 		node->ir.merge_info.merge_block = merge_node;
+ 
+ 		// We will never write to write complex path variables here, so can take easy paths.
+-- 
+2.43.0
+

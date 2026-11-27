@@ -1,0 +1,126 @@
+From bafb1a3a18d79e1eadc5d43d7bfe869a8942a21f Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Fri, 23 Oct 2026 10:33:43 +0200
+Subject: [PATCH 010/117] Cleanups.
+
+---
+ cfg_structurizer.cpp                             |  4 ----
+ .../long-vector/intrinsics-float.sm69.ssbo.comp  | 16 ----------------
+ reference/shaders/rov/rov-undef.frag             |  4 ----
+ .../raygen-hitobject-rayquery.sm69.noglsl.rgen   |  2 --
+ 4 files changed, 26 deletions(-)
+
+diff --git a/cfg_structurizer.cpp b/cfg_structurizer.cpp
+index 4e842deb..fe367e03 100644
+--- a/cfg_structurizer.cpp
++++ b/cfg_structurizer.cpp
+@@ -1791,11 +1791,9 @@ Operation *CFGStructurizer::duplicate_op(Operation *op, UnorderedMap<spv::Id, sp
+ 
+ void CFGStructurizer::fixup_partial_stage_output_writes()
+ {
+-	bool old_limited = limited_control_flow_analysis;
+ 	if (limited_control_flow_analysis)
+ 	{
+ 		// Need full fat analysis with post-dominance, reachability, etc.
+-		limited_control_flow_analysis = false;
+ 		compute_full_control_flow_analysis();
+ 	}
+ 
+@@ -1877,8 +1875,6 @@ void CFGStructurizer::fixup_partial_stage_output_writes()
+ 			builder.addGlobalVariableZeroInitializer(var_id);
+ 		}
+ 	}
+-
+-	limited_control_flow_analysis = old_limited;
+ }
+ 
+ bool CFGStructurizer::can_duplicate_phis(const CFGNode *node)
+diff --git a/reference/shaders/long-vector/intrinsics-float.sm69.ssbo.comp b/reference/shaders/long-vector/intrinsics-float.sm69.ssbo.comp
+index 610b8f3d..e48ced74 100644
+--- a/reference/shaders/long-vector/intrinsics-float.sm69.ssbo.comp
++++ b/reference/shaders/long-vector/intrinsics-float.sm69.ssbo.comp
+@@ -59,10 +59,6 @@ void main()
+     }
+     else
+     {
+-        _965 = _65;
+-        _966 = _65;
+-        _967 = _65;
+-        _968 = _65;
+     }
+     vector<float, 8> _961;
+     vector<float, 8> _962;
+@@ -77,10 +73,6 @@ void main()
+     }
+     else
+     {
+-        _961 = _65;
+-        _962 = _65;
+-        _963 = _65;
+-        _964 = _65;
+     }
+     vector<float, 8> _960;
+     if (gl_GlobalInvocationID.x == 0u)
+@@ -1002,10 +994,6 @@ OpBranch %1082
+ OpSelectionMerge %1085 None
+ OpBranchConditional %59 %1084 %1083
+ %1083 = OpLabel
+-OpStore %965 %65
+-OpStore %966 %65
+-OpStore %967 %65
+-OpStore %968 %65
+ OpBranch %1085
+ %1084 = OpLabel
+ %60 = OpDPdxCoarse %29 %30
+@@ -1031,10 +1019,6 @@ OpBranch %1087
+ OpSelectionMerge %1090 None
+ OpBranchConditional %71 %1089 %1088
+ %1088 = OpLabel
+-OpStore %961 %65
+-OpStore %962 %65
+-OpStore %963 %65
+-OpStore %964 %65
+ OpBranch %1090
+ %1089 = OpLabel
+ %72 = OpGroupNonUniformQuadBroadcast %29 %23 %30 %32
+diff --git a/reference/shaders/rov/rov-undef.frag b/reference/shaders/rov/rov-undef.frag
+index 8ccddab4..f977e62b 100644
+--- a/reference/shaders/rov/rov-undef.frag
++++ b/reference/shaders/rov/rov-undef.frag
+@@ -41,8 +41,6 @@ void main()
+     }
+     else
+     {
+-        _86 = _37;
+-        _87 = _37;
+     }
+     if (gl_FragCoord.x > 1100.0)
+     {
+@@ -130,8 +128,6 @@ OpBeginInvocationInterlockEXT
+ OpSelectionMerge %91 None
+ OpBranchConditional %19 %90 %89
+ %89 = OpLabel
+-OpStore %86 %37
+-OpStore %87 %37
+ OpBranch %91
+ %90 = OpLabel
+ %24 = OpImageRead %23 %13 %16
+diff --git a/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen b/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen
+index 70534065..43f0f9b6 100644
+--- a/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen
++++ b/reference/shaders/stages/raygen-hitobject-rayquery.sm69.noglsl.rgen
+@@ -123,11 +123,9 @@ OpRayQueryInitializeKHR %35 %36 %37 %38 %45 %46 %47 %48
+ OpSelectionMerge %147 None
+ OpBranchConditional %50 %127 %126
+ %126 = OpLabel
+-OpStore %118 %53
+ OpStore %120 %28
+ OpBranch %147
+ %127 = OpLabel
+-OpStore %123 %53
+ OpStore %124 %28
+ OpBranch %128
+ %128 = OpLabel
+-- 
+2.43.0
+

@@ -1,0 +1,27 @@
+From 3ea9533a88bd308b01324030b65d404d265181fe Mon Sep 17 00:00:00 2001
+From: Hans-Kristian Arntzen <post@arntzen-software.no>
+Date: Tue, 27 Oct 2026 12:27:49 +0100
+Subject: [PATCH 017/117] Return reference from get_pred/get_succ.
+
+---
+ node.hpp | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/node.hpp b/node.hpp
+index 04d44c46..67dc9826 100644
+--- a/node.hpp
++++ b/node.hpp
+@@ -48,8 +48,8 @@ public:
+ 
+ 	DXIL_SPV_OVERRIDE_NEW_DELETE
+ 
+-	const Vector<CFGNode *> get_pred() const { return pred; }
+-	const Vector<CFGNode *> get_succ() const { return succ; }
++	const Vector<CFGNode *> &get_pred() const { return pred; }
++	const Vector<CFGNode *> &get_succ() const { return succ; }
+ 
+ private:
+ 	friend class CFGNodePool;
+-- 
+2.43.0
+
