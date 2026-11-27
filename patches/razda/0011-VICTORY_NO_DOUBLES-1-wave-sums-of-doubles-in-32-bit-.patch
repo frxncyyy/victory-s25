@@ -1,0 +1,175 @@
+From f890e2a5268a06d22ab59705bc7e58ee771c40e4 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 00:33:38 +0100
+Subject: [PATCH] VICTORY_NO_DOUBLES=1: wave sums of doubles in 32-bit floats
+ for hosts without fp64 (Turnip): vkd3d refused the exposure-style compute
+ pipeline 6871d6e4b3ac9a10; store key includes the switch
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/shader_cache.rs  |   4 +
+ crates/victory-shader/src/emit/lower.rs | 105 ++++++++++++++++++++++++
+ crates/victory-shader/src/emit/mod.rs   |   2 +-
+ 3 files changed, 110 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/shader_cache.rs b/crates/victory-gpu/src/shader_cache.rs
+index a1ab42f..9233d64 100644
+--- a/crates/victory-gpu/src/shader_cache.rs
++++ b/crates/victory-gpu/src/shader_cache.rs
+@@ -143,6 +143,10 @@ fn build() -> [u8; BUILD_LEN] {
+         if victory_shader::emit::constants_raw() {
+             bytes.extend_from_slice(b"VICTORY_PORT_CBV=1");
+         }
++        // victory-s25: wave sums of doubles in 32-bit floats (hosts without fp64).
++        if victory_shader::emit::no_doubles() {
++            bytes.extend_from_slice(b"VICTORY_NO_DOUBLES=1");
++        }
+         bytes
+     });
+     let mut hash = blake3::Hasher::new();
+diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
+index 78534aa..07ebb24 100644
+--- a/crates/victory-shader/src/emit/lower.rs
++++ b/crates/victory-shader/src/emit/lower.rs
+@@ -1624,6 +1624,17 @@ fn own_bits_on() -> bool {
+ /// What the translator was told of the host, for a cache's key: the widest
+ /// wave, the view heap's limit, where the raw twins of its views start, and
+ /// what it writes for the console's own hardware.
++/// victory-s25: `VICTORY_NO_DOUBLES=1`, for hosts without 64-bit floats (Adreno: Turnip has no
++/// `shaderFloat64`, and vkd3d-proton refuses a pipeline whose DXIL uses doubles with
++/// E_INVALIDARG). The one place the translator still emits doubles, a wave sum of 64-bit floats
++/// ([`Lower::active_f64_sum`]: v_add_f64 reductions, e.g. the luminance sums of exposure passes),
++/// then sums in 32-bit floats: each lane's double rounded to a float, the float sum widened back
++/// to double bits on integers. Part of the translation: the shader cache keys on the switch.
++pub fn no_doubles() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var("VICTORY_NO_DOUBLES").is_ok_and(|v| v.trim() == "1"))
++}
++
+ pub fn host_settings() -> [u32; 4] {
+     [host_max_wave(), super::shader::view_heap_limit(), super::shader::raw_views(), host_rdna()]
+ }
+@@ -2749,6 +2760,29 @@ impl<'a> Lower<'a> {
+         let z = self.s.m.i32(0);
+         let lo = self.s.m.select(c, on, lo, z);
+         let hi = self.s.m.select(c, on, hi, z);
++        if no_doubles() {
++            // In 32-bit floats (see [`no_doubles`]): +0.0 in inactive lanes stays +0.0.
++            self.s.flags |= flags::WAVE_OPS;
++            let bits = self.f64_to_f32_bits(lo, hi);
++            let x = self.as_float(bits);
++            let f32t = self.s.t.f32;
++            let (k0, k0b) = (self.s.m.i8(0), self.s.m.i8(0));
++            let mut sum = self.s.op(c, "waveActiveOp.f32", Attr::NoUnwind, f32t, 119, &[x, k0, k0b]);
++            if self.exchange.is_some() {
++                if !self.all_lanes(self.cur_ir) {
++                    need(self.cur_ir);
++                    return Err("a wave reduction where not every lane runs");
++                }
++                let sb = self.as_int(sum);
++                let (h0, h1) = self.exchange_halves(self.cur, sb);
++                let (h0, h1) = (self.as_float(h0), self.as_float(h1));
++                let c = self.cur;
++                sum = self.s.m.bin(c, Bin::Add, h0, h1);
++            }
++            let sb = self.as_int(sum);
++            let (r_lo, r_hi) = self.f32_bits_to_f64_bits(sb);
++            return Ok(if high { r_hi } else { r_lo });
++        }
+         self.s.flags |= flags::WAVE_OPS | flags::DOUBLES;
+         let f64t = self.s.m.double();
+         let i32t = self.s.t.i32;
+@@ -9916,6 +9950,77 @@ impl<'a> Lower<'a> {
+         self.s.m.select(c, is_under, under_res, r)
+     }
+ 
++    /// victory-s25: the IEEE-754 binary64 dwords `(lo, hi)` of the binary32 `bits`, exactly, on
++    /// 32-bit integers (no host `DOUBLES`): normals rebias the exponent (+896) and move the
++    /// fraction up 29 bits; subnormals are normalised (their value is a double normal);
++    /// zero keeps its sign; infinity and NaN keep theirs (a NaN's payload moves up too).
++    fn f32_bits_to_f64_bits(&mut self, bits: V) -> (V, V) {
++        let c = self.cur;
++        let k = |l: &mut Self, x: u32| l.s.m.i32(x);
++        let (k0, k1, k3, k20, k23, k29) = (k(self, 0), k(self, 1), k(self, 3), k(self, 20), k(self, 23), k(self, 29));
++        let sign = {
++            let m = k(self, 0x8000_0000);
++            self.s.m.bin(c, Bin::And, bits, m)
++        };
++        let ff = k(self, 0xFF);
++        let e = self.s.m.bin(c, Bin::LShr, bits, k23);
++        let e = self.s.m.bin(c, Bin::And, e, ff);
++        let fm = k(self, 0x007F_FFFF);
++        let f = self.s.m.bin(c, Bin::And, bits, fm);
++        // Normal (and inf/NaN with exponent 0x7FF): hi = sign | exp64 << 20 | f >> 3, lo = f << 29.
++        let k896 = k(self, 896);
++        let e64 = self.s.m.bin(c, Bin::Add, e, k896);
++        let is_special = self.s.m.cmp(c, pred::EQ, e, ff);
++        let k7ff = k(self, 0x7FF);
++        let e64 = self.s.m.select(c, is_special, k7ff, e64);
++        let n_hi = self.s.m.bin(c, Bin::Shl, e64, k20);
++        let f_hi = self.s.m.bin(c, Bin::LShr, f, k3);
++        let n_hi = self.s.m.bin(c, Bin::Or, n_hi, f_hi);
++        let n_hi = self.s.m.bin(c, Bin::Or, n_hi, sign);
++        let n_lo = self.s.m.bin(c, Bin::Shl, f, k29);
++        // Subnormal (e == 0, f != 0): value f * 2^-149. Leading bit p = 31 - ctlz(f) (0..22);
++        // double exponent 1023 - 149 + p, fraction f << (52 - p) without its leading bit.
++        let i32t = self.s.t.i32;
++        // DXIL FirstbitHi (op 33) counts from the MSB (0 = bit 31), as s_flbit_i32_b32 does.
++        let lz = self.s.op(c, "unaryBits.i32", Attr::ReadNone, i32t, 33, &[f]);
++        let k31 = k(self, 31);
++        let p = self.s.m.bin(c, Bin::Sub, k31, lz);
++        let k874 = k(self, 874);
++        let se = self.s.m.bin(c, Bin::Add, p, k874);
++        let lead = self.s.m.bin(c, Bin::Shl, k1, p);
++        let fr = self.s.m.bin(c, Bin::Xor, f, lead); // drop the leading bit: p fraction bits left
++        // fraction bits (p of them) go to the top of the 52-bit field: shift left by 52 - p.
++        // hi part takes bits >= 32 of (fr << (52 - p)): fr >> (p - 20) if p >= 20, else fr << (20 - p).
++        let k20b = k(self, 20);
++        let p_ge20 = self.s.m.cmp(c, pred::IUGE, p, k20b);
++        let r1 = self.s.m.bin(c, Bin::Sub, p, k20b);
++        let r1 = self.s.m.select(c, p_ge20, r1, k0);
++        let l1 = self.s.m.bin(c, Bin::Sub, k20b, p);
++        let l1 = self.s.m.select(c, p_ge20, k0, l1);
++        let s_hi_a = self.s.m.bin(c, Bin::LShr, fr, r1);
++        let s_hi = self.s.m.bin(c, Bin::Shl, s_hi_a, l1);
++        // lo part: (fr << (52 - p)) low 32 bits = fr << (52 - p) when 52 - p < 32 (p > 20), else 0.
++        let k52 = k(self, 52);
++        let sl = self.s.m.bin(c, Bin::Sub, k52, p);
++        let p_gt20 = self.s.m.cmp(c, pred::IUGT, p, k20b);
++        let sl_c = self.s.m.select(c, p_gt20, sl, k0);
++        let s_lo = self.s.m.bin(c, Bin::Shl, fr, sl_c);
++        let s_lo = self.s.m.select(c, p_gt20, s_lo, k0);
++        let s_e = self.s.m.bin(c, Bin::Shl, se, k20);
++        let s_hi = self.s.m.bin(c, Bin::Or, s_hi, s_e);
++        let s_hi = self.s.m.bin(c, Bin::Or, s_hi, sign);
++        let e0 = self.s.m.cmp(c, pred::EQ, e, k0);
++        let f0 = self.s.m.cmp(c, pred::EQ, f, k0);
++        let is_zero = self.s.m.bin(c, Bin::And, e0, f0);
++        let f_nz = self.s.m.cmp(c, pred::NE, f, k0);
++        let is_sub = self.s.m.bin(c, Bin::And, e0, f_nz);
++        let hi = self.s.m.select(c, is_sub, s_hi, n_hi);
++        let lo = self.s.m.select(c, is_sub, s_lo, n_lo);
++        let hi = self.s.m.select(c, is_zero, sign, hi);
++        let lo = self.s.m.select(c, is_zero, k0, lo);
++        (lo, hi)
++    }
++
+     fn join64(&mut self, lo: V, hi: V) -> V {
+         let c = self.cur;
+         let ty = self.s.m.int(64);
+diff --git a/crates/victory-shader/src/emit/mod.rs b/crates/victory-shader/src/emit/mod.rs
+index ec5911b..1e17226 100644
+--- a/crates/victory-shader/src/emit/mod.rs
++++ b/crates/victory-shader/src/emit/mod.rs
+@@ -119,7 +119,7 @@ use crate::{ShaderError, io, ir, resource, structure};
+ pub use bitcode::census;
+ pub use container::MESH_OUTPUT_LIMIT;
+ pub use sampler::StaticSampler;
+-pub use lower::{host_settings, set_host_max_wave, set_host_rdna, set_thread_max_wave};
++pub use lower::{host_settings, no_doubles, set_host_max_wave, set_host_rdna, set_thread_max_wave};
+ pub use rect::rect_list_gs;
+ pub use shader::{
+     MEMORY_FAULTS, MEMORY_PAGES, MEMORY_READ_ONLY, ROOT_CBV_SPACE, SAMPLER_SPACE, SLOT_FAULTS, SLOT_MEMORY, SLOT_STRIDES,
+-- 
+2.56.1.windows.1
+
