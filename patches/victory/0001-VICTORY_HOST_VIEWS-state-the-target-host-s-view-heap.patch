@@ -1,0 +1,32 @@
+From 4f120baa3140278622948d3793ca2113166fe238 Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 15:26:43 +0100
+Subject: [PATCH] VICTORY_HOST_VIEWS: state the target host's view heap size
+ instead of probing (offline translation for vkd3d-proton/Adreno)
+
+---
+ crates/victory-gpu/src/descriptor/host.rs | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 26b845d..1245f4d 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -1557,6 +1557,14 @@ fn raw_twins() -> bool {
+ pub(crate) fn probe_view_limit() {
+     static ONCE: std::sync::Once = std::sync::Once::new();
+     ONCE.call_once(|| {
++        // victory-s25: `VICTORY_HOST_VIEWS=<count>` states the target host's view heap size
++        // instead of probing this one (no raw twins), so a PC can translate the shader store
++        // with the keys a phone (vkd3d-proton on Adreno: 1,000,000 views) looks up.
++        if let Some(views) = std::env::var("VICTORY_HOST_VIEWS").ok().and_then(|v| v.trim().parse::<u32>().ok()) {
++            tracing::info!(views, "VICTORY_HOST_VIEWS: view heaps taken to hold {views} views (not probed)");
++            victory_shader::emit::set_view_heap_limit(views - 1);
++            return;
++        }
+         let Some(host) = host() else { return };
+         let fits = |count: u32| {
+             // SAFETY: plain heap creation; the heap is released at once.
+-- 
+2.56.1.windows.1
+

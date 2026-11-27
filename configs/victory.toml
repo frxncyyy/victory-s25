@@ -1,0 +1,7 @@
+# victory-s25: paths as seen inside the GameNative container (Wine drives).
+# G: -> game dump (internal /sdcard/victory/game now, SSD later); H: -> /sdcard/victory (cache, data)
+[paths]
+game_dir = 'G:\'
+cache_dir = 'H:\cache'
+data_dir = 'H:\data'
+test_titles = []

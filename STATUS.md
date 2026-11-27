@@ -1,10 +1,10 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** M0 done (prereqs). Working on **M1** (D3D12 probe incl. mesh triangle on phone). Started 2026-11-27 14:23.
-- **Hypothesis (being tested):** patched vkd3d-proton (mesh without barycentrics) + Banners Turnip A8xx via direct ICD → probe mesh triangle PASS.
-- **Next step:** deploy patched vkd3d-proton (WSL build running) → probe; then VIctory first launch (M2) with the phone's shader-store keys.
-- **Last Telegram report:** 15:06 (M0→A status). Cron reminder at :24/:54. Procedure: open Telegram, zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter (14:38 a paste landed in the wrong chat, unsent, deleted). Windows "Click to Do" overlay can steal focus: re-open Telegram with open_application. NEVER press Escape inside Telegram (it closes the chat; 15:05 paste went to search box, unsent).
+- **Milestone:** M1 ✅ (15:22), M3 ✅ (15:29: title code runs, imports bound, dstorage opens rpf; asserts because big rpf missing). M2 (D3D12 device by VIctory) not reached yet: title asserts before device creation. Next: full data from SSD.
+- **Hypothesis:** with full dump on SSD (G:), title proceeds to device creation (M2) and first frame (M4).
+- **Next step:** SSD moved to phone (requested 15:36 on Telegram); poll `sm list-volumes`; then map G: to /storage/<uuid>/victory/game in container 1002, relaunch.
+- **Last Telegram report:** 15:36 (M3 + SSD request). Cron reminder at :24/:54. Procedure: open Telegram, zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter (14:38 a paste landed in the wrong chat, unsent, deleted). Windows "Click to Do" overlay can steal focus: re-open Telegram with open_application. NEVER press Escape inside Telegram (it closes the chat; 15:05 paste went to search box, unsent).
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
@@ -53,6 +53,9 @@
 | 15:07 | Added `contents/VKD3D/3.1-1`, `contents/adrenotools/BannersA8xx-r3` (+icd.json) in app data; container CUSTOM_GAME_1001 edited via `scripts/gn_container.py` | delete those dirs / reset container in app |
 
 ## Verified milestones / tests
+- 15:22 **M1** probe on phone with patched vkd3d-proton (e63b9ef) + Banners A8xx direct ICD: FL 12_1 native (12_2 when forced), SM 6.8, MeshShaderTier 1 (real), mesh triangle PASS (centre 0xff00ff00, corner 0xff000000), no device removal.
+- 15:27 Shader store re-translated on PC for phone key (VICTORY_HOST_VIEWS=1000000 VICTORY_RAW_VIEWS=0 VICTORY_HOST_WAVE=64 VICTORY_HOST_RDNA=0, `translate --warm all`): 25,790 translated, 178 s; deployed to /sdcard/victory/cache/shaders (968 MB) 15:32.
+- 15:29 **M3** VIctory diag (victory-s25 2c…) launched via `scripts/launch.sh` (container 1002, vlaunch.exe → H:\logs): image mapped, 0 missing imports, Series S console, GameInput, DStorage opened appdata0.rpf/common.rpf, then title breakpoint 0x80000003 (missing archives in minimal game dir). Log `logs/run_*_first3/victory.log`.
 - 14:36 D3D12 probe on PC 890M (reference): FL 12_2, SM 6.8, MeshShaderTier 1, RBT 3, 1M-descriptor heap OK, mesh triangle PASS.
 - 14:37 Wireless ADB verified (`adb connect 192.168.178.132:5555`).
 - 15:04 Probe on phone, stock GameNative (vkd3d 2.14.1 + wrapper Turnip Gen8 V30): `FAIL no D3D12 device`.
