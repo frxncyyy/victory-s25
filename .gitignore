@@ -1,0 +1,16 @@
+# Whitelist: never commit game content (the dump lives in this folder).
+/*
+!/.gitignore
+!/STATUS.md
+!/MANDATE.md
+!/scripts/
+!/patches/
+!/research/
+!/configs/
+!/measurements/
+evidence/
+*.rpf
+*.ttpf
+*.xvd
+*.exe
+*.dll
