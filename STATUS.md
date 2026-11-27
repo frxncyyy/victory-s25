@@ -41,7 +41,7 @@
 - **21:30 lmkd SOLVED (subagent, static analysis with Ghidra 12.2 of /system/bin/lmkd, notes in `work/lmkd/`):** "swap is low" = OR of A (SwapFree < 1% — the printed numbers), D (PSI some avg10 ≥ 25 and SwapFree < SwapTotal×P2/100 where P2 assumes a 4 GB swap budget unless `ro.slmk.base_swaptotal` is set → "low" at ~4.2 GB used; this is what fired) and C/F (file cache ≤ 300/200 MB below low watermark, no knob). sys.lmk.slmk_16up_* are write-only. Fix: `resetprop ro.slmk.base_swaptotal 20480` (P2=1) + `ctl.restart lmkd` (AMS reconnected, verified 21:31) → `scripts/phone_lmkd_tune.sh`. Hypothesis until a run shows no swap-low reclaims under pressure.
 - **21:29 verified (`scripts/quick_show.sh`):** VICTORY_SHOW_AFTER=1 blacks out the whole screen on the phone (r3: loading image never shown; without it the loading image shows again). Removed.
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 21:07. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 21:37 (asked for a USB-C cable: battery 22%, wireless charger cannot keep up). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
