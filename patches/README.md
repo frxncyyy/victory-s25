@@ -15,3 +15,4 @@
 - victory/0006 — VICTORY_INPLACE_VIEWS=1: page-pool view memory also opened in place on Wine/vkd3d (Windows refuses it; vkd3d just imports the host pointer); remaps let go via title_memory_freeing.
 - vkd3d-proton/0003 — CreatePipelineLibrary with a non-null zero-length blob = empty library (native D3D12 accepts it; VIctory's library was refused, so no pipelines were kept between runs).
 - victory/0007 — in-place views: accept runs of consecutive committed RW regions (the page pool maps each 64 KiB page as its own view); diagnostics for refusals and the pipeline library.
+- victory/0008 — VICTORY_EARLY=0: no title pipeline started at creation; 1,500 early pipelines stayed alive and pushed swap past 12 GB on the phone.
