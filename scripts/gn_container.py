@@ -41,6 +41,9 @@ def main():
         if e.startswith("env+="):
             var, val = e[5:].split("=", 1)
             data["envVars"] = env_edit(data.get("envVars", ""), var, val)
+        elif e.startswith("env-prefix="):
+            pre = e[len("env-prefix="):]
+            data["envVars"] = " ".join(p for p in data.get("envVars", "").split(" ") if p and not p.startswith(pre))
         elif e.startswith("env-="):
             data["envVars"] = env_edit(data.get("envVars", ""), e[5:], None)
         elif e.startswith("dx."):

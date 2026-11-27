@@ -1,6 +1,6 @@
 // vlaunch: runs victory.exe (same folder) with this process's arguments, stdout+stderr -> log file.
 // Log: %VLAUNCH_LOG_DIR% (default H:\logs) \victory-YYYYMMDD-HHMMSS.log, plus latest.txt naming it.
-// Build: cl /O2 /MT vlaunch.cpp
+// Build: cl /O2 /MT vlaunch.cpp /link /SUBSYSTEM:WINDOWS /ENTRY:wmainCRTStartup  (no console window)
 #include <windows.h>
 #include <cstdio>
 #include <cwchar>
@@ -29,7 +29,7 @@ int wmain() {
     WriteFile(log, hdr, len, &w, nullptr);
     STARTUPINFOW si = { sizeof si }; si.dwFlags = STARTF_USESTDHANDLES; si.hStdOutput = log; si.hStdError = log; si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
     PROCESS_INFORMATION pi;
-    if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, TRUE, 0, nullptr, dir, &si, &pi)) {
+    if (!CreateProcessW(nullptr, cmd, nullptr, nullptr, TRUE, CREATE_NO_WINDOW, nullptr, dir, &si, &pi)) {
         len = snprintf(hdr, sizeof hdr, "[vlaunch] CreateProcess failed %lu\n", GetLastError()); WriteFile(log, hdr, len, &w, nullptr); return 91;
     }
     WaitForSingleObject(pi.hProcess, INFINITE);

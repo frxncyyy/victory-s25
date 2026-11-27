@@ -1,0 +1,137 @@
+From 359d579bdd626b0f412f5083564a57a1eaa98013 Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 16:13:42 +0100
+Subject: [PATCH 2/2] Diagnostics: VICTORY_KEY_FILE live keys, scripted
+ sticks/triggers on pad 0, VICTORY_BREAK_DUMP buffer dump at title breakpoints
+
+---
+ crates/victory-hle/src/modules/gameinput.rs | 63 ++++++++++++++++++++-
+ crates/victory-loader/src/crash.rs          | 25 ++++++++
+ 2 files changed, 85 insertions(+), 3 deletions(-)
+
+diff --git a/crates/victory-hle/src/modules/gameinput.rs b/crates/victory-hle/src/modules/gameinput.rs
+index 89f6bf7..9b95ce8 100644
+--- a/crates/victory-hle/src/modules/gameinput.rs
++++ b/crates/victory-hle/src/modules/gameinput.rs
+@@ -1424,11 +1424,23 @@ mod host {
+             // to the pad (the title's start screen) saw nothing.
+             #[cfg(feature = "diagnostics")]
+             if slot == 0 {
+-                for vk in scripted() {
++                let script = scripted();
++                for &vk in &script {
+                     if let Some(&(_, button)) = super::FALLBACK_BUTTONS.iter().find(|(key, _)| *key == vk) {
+                         pad.buttons |= button;
+                     }
+                 }
++                // victory-s25: scripted W/A/S/D (left stick), I/J/K/L (right stick), Z/C (triggers)
++                // drive pad 0 too, so a phone run can walk and look without a keyboard.
++                let on = |vk: u8| if script.contains(&vk) { 1.0f32 } else { 0.0 };
++                let (lx, ly) = (on(b'D') - on(b'A'), on(b'W') - on(b'S'));
++                let (rx, ry) = (on(b'L') - on(b'J'), on(b'I') - on(b'K'));
++                if lx != 0.0 { pad.left_x = lx; }
++                if ly != 0.0 { pad.left_y = ly; }
++                if rx != 0.0 { pad.right_x = rx; }
++                if ry != 0.0 { pad.right_y = ry; }
++                if on(b'Z') != 0.0 { pad.left_trigger = 1.0; }
++                if on(b'C') != 0.0 { pad.right_trigger = 1.0; }
+             }
+             Some(pad)
+         }
+@@ -1623,10 +1635,55 @@ mod host {
+         });
+         let (start, keys) = &*SCRIPT;
+         let now = start.elapsed();
+-        keys.iter()
++        let mut down: Vec<u8> = keys
++            .iter()
+             .filter(|&&(from, to, _)| (from..to).contains(&now))
+             .map(|&(_, _, vk)| vk)
+-            .collect()
++            .collect();
++        down.extend(live_keys());
++        down
++    }
++
++    /// victory-s25: `VICTORY_KEY_FILE=<path>`: keys pressed live from a file another program
++    /// writes (adb on a phone). Each line is `<key> [hold_ms]` (key as in `VICTORY_KEYS`,
++    /// hold 200 ms by default); the file is read and emptied at most every 50 ms.
++    #[cfg(feature = "diagnostics")]
++    fn live_keys() -> Vec<u8> {
++        use std::sync::Mutex;
++        static PATH: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("VICTORY_KEY_FILE").ok());
++        static STATE: Mutex<(Option<Instant>, Vec<(Instant, u8)>)> = Mutex::new((None, Vec::new()));
++        let Some(path) = PATH.as_deref() else { return Vec::new() };
++        let mut st = STATE.lock().unwrap();
++        let now = Instant::now();
++        if st.0.is_none_or(|t| now.duration_since(t) >= Duration::from_millis(50)) {
++            st.0 = Some(now);
++            if let Ok(text) = std::fs::read_to_string(path)
++                && !text.trim().is_empty()
++            {
++                let _ = std::fs::write(path, b"");
++                for line in text.lines() {
++                    let mut it = line.split_whitespace();
++                    let Some(key) = it.next() else { continue };
++                    let hold = it.next().and_then(|h| h.parse::<u64>().ok()).unwrap_or(200);
++                    let vk = match key {
++                        "Enter" => 0x0D,
++                        "Esc" => 0x1B,
++                        "Tab" => 0x09,
++                        "Back" => 0x08,
++                        "Up" => 0x26,
++                        "Down" => 0x28,
++                        "Left" => 0x25,
++                        "Right" => 0x27,
++                        k if k.len() == 1 && k.as_bytes()[0].is_ascii_alphanumeric() => k.as_bytes()[0].to_ascii_uppercase(),
++                        _ => continue,
++                    };
++                    tracing::info!(key, hold, "VICTORY_KEY_FILE: key pressed");
++                    st.1.push((now + Duration::from_millis(hold), vk));
++                }
++            }
++        }
++        st.1.retain(|&(until, _)| until > now);
++        st.1.iter().map(|&(_, vk)| vk).collect()
+     }
+ 
+     /// The foreground window if it belongs to our process.
+diff --git a/crates/victory-loader/src/crash.rs b/crates/victory-loader/src/crash.rs
+index 70fcc18..c6de9b7 100644
+--- a/crates/victory-loader/src/crash.rs
++++ b/crates/victory-loader/src/crash.rs
+@@ -627,6 +627,31 @@ unsafe fn report(what: &str, info: *const EXCEPTION_POINTERS, to_file: bool) {
+     for (i, pc) in unwind(*context).into_iter().enumerate() {
+         line(format!("  #{i:<2} {}", locate(pc as usize)));
+     }
++    // victory-s25: `VICTORY_BREAK_DUMP=1`: at a title breakpoint, take rcx as a byte buffer
++    // {+8 data, +0x10 capacity (u32), +0x18 used (u32)} (the title's bounded append that asserts
++    // when full) and print its head and tail, to see what fills it.
++    if code == EXCEPTION_BREAKPOINT && std::env::var_os("VICTORY_BREAK_DUMP").is_some() {
++        let mut hdr = [0u8; 0x20];
++        if read_memory(context.Rcx as usize, &mut hdr) {
++            let data = u64::from_le_bytes(hdr[8..16].try_into().unwrap()) as usize;
++            let cap = u32::from_le_bytes(hdr[0x10..0x14].try_into().unwrap()) as usize;
++            let used = u32::from_le_bytes(hdr[0x18..0x1c].try_into().unwrap()) as usize;
++            line(format!("  buffer at rcx: data {data:#x} capacity {cap} used {used} (r8 asked {})", context.R8));
++            let show = |line: &mut dyn FnMut(String), from: usize, len: usize| {
++                let mut bytes = vec![0u8; len];
++                if !read_memory(from, &mut bytes) { return; }
++                for (k, chunk) in bytes.chunks(32).enumerate() {
++                    let hex: String = chunk.iter().map(|b| format!("{b:02x}")).collect();
++                    let asc: String = chunk.iter().map(|&b| if (0x20..0x7f).contains(&b) { b as char } else { '.' }).collect();
++                    line(format!("    {:#x}: {hex} {asc}", from + k * 32));
++                }
++            };
++            if data != 0 && used <= cap {
++                show(&mut line, data, used.min(1024));
++                if used > 2048 { line("    ...".into()); show(&mut line, data + used - 1024, 1024); }
++            }
++        }
++    }
+     if to_file {
+         let said = title_output();
+         eprint!("{said}");
+-- 
+2.56.1.windows.1
+

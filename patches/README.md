@@ -5,3 +5,4 @@
 
 ## VIctory-Belobug-AMD (base 4eb6cfd, branch victory-s25 in work/victory)
 - `0001-VICTORY_HOST_VIEWS...patch` — lets the PC translate the shader store with the phone's key (vkd3d-proton heap 1,000,000 views, no raw twins) instead of probing the PC's AMD GPU; the phone sets the same value at run time.
+- `0002-Diagnostics-VICTORY_KEY_FILE...patch` — reliable phone input without a keyboard: keys (and stick/trigger keys) pressed live from a file written over adb; plus `VICTORY_BREAK_DUMP` to see what fills a title buffer at an assert (found the audio stall).

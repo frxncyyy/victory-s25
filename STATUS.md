@@ -1,10 +1,10 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** M1 ✅ (15:22), M3 ✅ (15:29: title code runs, imports bound, dstorage opens rpf; asserts because big rpf missing). M2 (D3D12 device by VIctory) not reached yet: title asserts before device creation. Next: full data from SSD.
-- **Hypothesis:** with full dump on SSD (G:), title proceeds to device creation (M2) and first frame (M4).
-- **Next step:** SSD moved to phone (requested 15:36 on Telegram); poll `sm list-volumes`; then map G: to /storage/<uuid>/victory/game in container 1002, relaunch.
-- **Last Telegram report:** 15:36 (M3 + SSD request). Cron reminder at :24/:54. Procedure: open Telegram, zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter (14:38 a paste landed in the wrong chat, unsent, deleted). Windows "Click to Do" overlay can steal focus: re-open Telegram with open_application. NEVER press Escape inside Telegram (it closes the chat; 15:05 paste went to search box, unsent).
+- **Milestone:** M5 ✅ (16:12, menus render on phone, 30 fps, no crash). M1 15:22, M2/M4 15:44, M3 15:29. Next M6 (prologue loads).
+- **Hypothesis:** first-boot setup + ToS (user approved "no limits") then story start; memory will be the next wall.
+- **Next step:** drive setup with `scripts/key.sh` (VICTORY_KEY_FILE), reach prologue; measure memory; screenshots.
+- **Last Telegram report:** 16:13 (M5 + phone screenshot). Cron reminder at :24/:54. Procedure: open Telegram, zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram. Typing via computer-use overwrites the clipboard.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
@@ -51,8 +51,14 @@
 | 14:55 | Installed app.gamenative 1.4.1 | `adb uninstall app.gamenative` |
 | 14:58 | `appops set app.gamenative MANAGE_EXTERNAL_STORAGE allow`; `dumpsys deviceidle whitelist +app.gamenative` | `appops set ... default`; `dumpsys deviceidle whitelist -app.gamenative` |
 | 15:07 | Added `contents/VKD3D/3.1-1`, `contents/adrenotools/BannersA8xx-r3` (+icd.json) in app data; container CUSTOM_GAME_1001 edited via `scripts/gn_container.py` | delete those dirs / reset container in app |
+| 15:27 | /sdcard/victory/{game(minimal 134 MB),cache(shader store 968 MB),data,logs}; custom game CustomGames/victory (container CUSTOM_GAME_1002) | delete /sdcard/victory, remove game in app |
+| 15:31 | SSD ejected from PC (CM_Request_Device_Eject on its USB parent); Telegram request to move it at 15:34 | — |
+| 15:40 | `echo 1048576 > /proc/sys/vm/max_map_count` (was 65530; not persistent) | `echo 65530 > /proc/sys/vm/max_map_count` (or reboot) |
 
 ## Verified milestones / tests
+- 16:12 **M5** account-picker screen visible on phone (`evidence/20261127_161231_M5_account_picker.png`), 30 fps, frame 1024 at 60 s, no assert. **Root cause of the 27 s assert (`+0x4dcbc9d`)**: title's audio command buffer (98,304 B) full because the audio mixer never advanced: GameNative PulseAudio path did not consume Wine's WASAPI stream. Found by dumping the buffer at the breakpoint (`VICTORY_BREAK_DUMP=1`, patch 0002). Fix: container `audioDriver=alsa`.
+- 15:44 **M2** host D3D12 device ready on Adreno 830 (vkd3d 3.1 patched, FL 12_2 forced, SM 6.8); **M4** frames presented (swapchain 1920x1080, 4 images); SSD read OK via `G:` = `/mnt/media_rw/6AEB-3E13/victory/game` (app has gid external_storage from MANAGE_EXTERNAL_STORAGE).
+- Ruled out for the assert (one variable each, 15:51-16:08): VIctory play.ps1 switches (E1), virtual pad (E2), FEX COMPATIBILITY preset (E3), MAILBOX present (E6), view-heap cap 1M (PC run with phone settings OK), X11 display server (dxgi crash, E10).
 - 15:22 **M1** probe on phone with patched vkd3d-proton (e63b9ef) + Banners A8xx direct ICD: FL 12_1 native (12_2 when forced), SM 6.8, MeshShaderTier 1 (real), mesh triangle PASS (centre 0xff00ff00, corner 0xff000000), no device removal.
 - 15:27 Shader store re-translated on PC for phone key (VICTORY_HOST_VIEWS=1000000 VICTORY_RAW_VIEWS=0 VICTORY_HOST_WAVE=64 VICTORY_HOST_RDNA=0, `translate --warm all`): 25,790 translated, 178 s; deployed to /sdcard/victory/cache/shaders (968 MB) 15:32.
 - 15:29 **M3** VIctory diag (victory-s25 2c…) launched via `scripts/launch.sh` (container 1002, vlaunch.exe → H:\logs): image mapped, 0 missing imports, Series S console, GameInput, DStorage opened appdata0.rpf/common.rpf, then title breakpoint 0x80000003 (missing archives in minimal game dir). Log `logs/run_*_first3/victory.log`.
