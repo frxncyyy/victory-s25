@@ -138,5 +138,6 @@ All 117 are upstream commits (no local changes); `git am` onto 8b48f0e gives exa
 - dxil-spirv/0116 (upstream 42537c68 "Do not read a missing composite meta entry in extractvalue.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
 - dxil-spirv/0117 (upstream 4096eb8d "Parse and emit insertvalue.") — non-CFG upstream change, carried along by the fast-forward (needed for a clean apply of the series).
 - turnip/0004 — refuse shaders using 64-bit floats (ir3 crashes) and shaders above TU_MAX_SHADER_INSTRS NIR instructions (default 100k; one 1 MB DXIL compute shader takes ~11 GB/34 s in ir3) instead of crashing/OOM.
+- turnip/0005 — compute pipelines: NULL check after tu_spirv_to_nir. A shader refused by 0004 crashed the compute path (graphics already checked) → abort/exit 3 at 2 min in the RAZDA r1 run.
 - dxil-spirv/* — submodule fast-forwarded to upstream master 4096eb8 (structurizer rewrite): 0 dxil-spirv crashes/hangs on the full store (was 1,039), valid structured SPIR-V; vkd3d-proton superproject commit 99d1a13.
 - razda/0000-0008 — our VIctory patches ported onto RAZDA4A-XEN dev (76b5813), see patches/razda/README.md; 0000 makes RAZDA dev build with --features diagnostics.
