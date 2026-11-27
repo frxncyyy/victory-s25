@@ -1,7 +1,7 @@
 From 359d579bdd626b0f412f5083564a57a1eaa98013 Mon Sep 17 00:00:00 2001
 From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
 Date: Fri, 27 Nov 2026 16:13:42 +0100
-Subject: [PATCH 2/2] Diagnostics: VICTORY_KEY_FILE live keys, scripted
+Subject: [PATCH 2/3] Diagnostics: VICTORY_KEY_FILE live keys, scripted
  sticks/triggers on pad 0, VICTORY_BREAK_DUMP buffer dump at title breakpoints
 
 ---
