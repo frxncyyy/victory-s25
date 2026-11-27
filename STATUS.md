@@ -8,6 +8,8 @@
 - **17:38** 8 GB swap file `/data/swap/swapfile` prio 5 (before zram prio -2), user suggestion. Deployed vkd3d 0002 (arm64ec) + driver TurnipVS25p1 (gfx.version). Run with both fixes started 17:39.
 - **17:47 verified:** offline spirv2nir (host Mesa debug build) — Mesa's structured-CFG prepass (`vtn_build_structured_cfg`) rejects the 4 invalid shaders even with MESA_SPIRV_FORCE_UNSTRUCTURED; patch 0001 v2 skips that prepass on the unstructured path → all 33 dumped shaders parse (structured: 4 fail). On phone (17:56): "unstructured retry OK" for the FS.
 - **18:04 verified:** next crash = `err:vulkan:vkCreateGraphicsPipelines Exception 0xc0000005 in Unix call` (WINEDEBUG=+seh) creating mesh 236b78b2… + FS 572aa24f…; title then exits 3. Cause: my Turnip builds (p1/p2) used the old A8xx workflow recipe (tu8_kgsl_26) which lacks Max's WinNative series (mesh shaders via compute) → Turnip has no mesh support. Release r3 = combined workflow A8xx leg (`a8xx_gen8.patch` + `patches/common/apply_common.sh`). Rebuilding p3 with that recipe + 0001.
+- **18:11 M6 verified** (`evidence/20261127_181113_M6_prologue_title.png`): driver p3 = r3 combined A8xx recipe (WinNative mesh) + 0001 v2; 52 unstructured retries OK; prologue title card shown. Then 3D at 0.03-0.1 fps (17-31 s/frame: first-use pipelines, 1.6 GB first-frame copies), 89 pipelines refused (most: barycentrics = SV_Barycentrics/GetAttributeAtVertex, unsupported by Turnip).
+- **Kills 18:12:59 / 18:19:58 verified** (killinfo): lmkd killed app.gamenative main process, adj 0, reasons 3/2 (swap/thrashing) while ~11-16 GB swap free. lmkd refuses LMK_PROCPRIO from non-owner clients (tried `scripts/lmkprot`, verified "attempts to modify a process registered by another client"). Now lmkd thresholds tuned (see phone changes 18:21).
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
 - **Last Telegram report:** 18:12 (M6 with screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
@@ -67,6 +69,8 @@
 | 17:36 | `setprop persist.adb.tcp.port 5555` (TCP adb survives reboots) | `setprop persist.adb.tcp.port ""` |
 | 17:38 | swap file 8 GB `/data/swap/swapfile`, `swapon -p 5` (not persistent across reboot) | `swapoff /data/swap/swapfile; rm -r /data/swap` |
 | 17:38 | contents/adrenotools/TurnipVS25p1 (own Turnip build), container 1002 gfx.version=TurnipVS25p1 | gfx.version=BannersA8xx-r3; rm the dir |
+| 18:21 | lmkd tuning: `device_config put lmkd_native thrashing_limit 2000`, `thrashing_limit_critical 3000` (was 300), `swap_free_low_percentage 1`; `resetprop ro.slmk.swap_free_low_percentage 1` and `ro.slmk.2nd.swap_free_low_percentage 1` (were 10); `setprop sys.lmk.slmk_16up_swap_free_low_percentage 1` (was 40); `setprop ctl.restart lmkd` | `device_config delete lmkd_native thrashing_limit; device_config put lmkd_native thrashing_limit_critical 300; device_config delete lmkd_native swap_free_low_percentage; resetprop ro.slmk.swap_free_low_percentage 10; resetprop ro.slmk.2nd.swap_free_low_percentage 10; setprop sys.lmk.slmk_16up_swap_free_low_percentage 40; setprop ctl.restart lmkd` (ro/sys props also reset on reboot) |
+| 18:15 | Mesa shader cache cap: container env MESA_SHADER_CACHE_MAX_SIZE=4G | env back to 512MB |
 | 15:40 | `echo 1048576 > /proc/sys/vm/max_map_count` (was 65530; not persistent) | `echo 65530 > /proc/sys/vm/max_map_count` (or reboot) |
 
 ## Verified milestones / tests

@@ -10,6 +10,7 @@
 #include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
+#include <arpa/inet.h>
 
 #define LMK_PROCPRIO 1
 
@@ -38,7 +39,8 @@ int main(int argc, char **argv) {
             char p[64]; struct stat st;
             snprintf(p, sizeof p, "/proc/%d", pid);
             if (stat(p, &st) || (int)st.st_uid != uid) continue;
-            int pkt[5] = { LMK_PROCPRIO, pid, uid, adj, 0 /* PROC_TYPE_APP */ };
+            /* lmkd reads every field in network byte order */
+            int pkt[5] = { (int)htonl(LMK_PROCPRIO), (int)htonl(pid), (int)htonl(uid), (int)htonl(adj), (int)htonl(0) /* PROC_TYPE_APP */ };
             if (send(s, pkt, sizeof pkt, 0) < 0) { close(s); s = connect_lmkd(); if (s < 0) return 1; }
             n++;
         }
