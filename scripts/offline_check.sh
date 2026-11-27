@@ -24,7 +24,8 @@
 #   offline_check.sh [options] <store dir | file.dxil|.dxbc|.spv|store entry ... | @listfile>
 #   options: -j N (parallel jobs, default nproc)   -t SECS (per-step timeout, default 60)
 #            --no-fix (skip the vkd3d OpUnreachable post-pass = vkd3d before ce0e565)
-#            --keep fail|all|none (copy dxbc/spv/stderr of shaders to logs/offline_check_<ts>/, default fail)
+#            --keep fail|allfail|all|none (copy dxil/spv/stderr of shaders to logs/offline_check_<ts>/;
+#                   fail (default) = non-ok ones, cut to 10 examples per failure reason; allfail = every non-ok)
 #            --dxil-flags "..." (override dxil-spirv flags)   --tag NAME (suffix for output names)
 #            --setup (build/rebuild the tools below, then exit)
 #   From Windows: wsl -d Ubuntu-24.04 -- bash /mnt/c/Users/Pluto/Documents/ccc/scripts/offline_check.sh \
@@ -77,7 +78,12 @@ if [ "${1:-}" = "__worker" ]; then
            VK_ICD_FILENAMES="$MESA_BUILD/src/freedreno/vulkan/freedreno_devenv_icd.x86_64.json"
            LD_PRELOAD="$MESA_BUILD/src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so"
            FD_CHIP_ID=$A830_CHIP_ID MESA_SHADER_CACHE_DISABLE=true)
+   ulimit -c 1   # 1 = no core piped to /wsl-capture-crash (slow, and fills %TEMP%\wsl-crashes)
+   BT=$SRC/bt_where.sh
    csvq() { local s=${1//\"/\'}; s=${s//$'\r'/}; printf '"%s"' "${s:0:300}"; }
+   # ir3 / tu error text that precedes a crash (ir3_context_error is NORETURN
+   # but UNREACHABLE is a no-op with NDEBUG, so it falls through and crashes)
+   tu_errmsg() { grep -o -m1 'Unhandled [a-z ]*: [A-Za-z0-9_]*\|ir3 compile failed.*\|Unsupported .*\|unhandled .*' "$1" | head -1; }
    signame() { local n=$(( $1 - 128 )); local s; s=$(kill -l $n 2>/dev/null) || s=$n; echo "SIG$s"; }
    # first vtn failure message of the structured attempt, then of the unstructured retry
    vtn_msgs() { awk 'BEGIN{p=0; s=""; u=""}
@@ -88,14 +94,16 @@ if [ "${1:-}" = "__worker" ]; then
    for f in "$@"; do
       name=$(basename "$f"); key=${name%.*}; ext=${name##*.}
       [ "$ext" = "$name" ] && ext=""
+      # store layout <2 hex>/<62 hex>: the entry's key is the whole 64-hex hash
+      parent=$(basename "$(dirname "$f")")
+      [[ "$parent" =~ ^[0-9a-f]{2}$ && "$name" =~ ^[0-9a-f]{62}$ ]] && key=$parent$name
       w=$WORK/$key.$BASHPID; mkdir -p "$w"
       stage=-; vh=-; result=""; e1=""; e2=""
       if [ "$ext" = spv ]; then
          spv=$f; vh=$key
       else
          if ! out=$("$TOOLS/vshx" "$f" "$w/in.dxbc" 2>&1); then
-            read -r stage _ <<< "$out"; stage=${stage:--}
-            printf '%s,%s,%s,%s,%s,\n' "$key" - "$stage" bad-entry "$(csvq "$out")"
+            printf '%s,%s,%s,%s,%s,\n' "$key" - - bad-entry "$(csvq "$out")"
             rm -rf "$w"; continue
          fi
          read -r stage vh <<< "$out"
@@ -104,9 +112,12 @@ if [ "${1:-}" = "__worker" ]; then
          rc=$?
          if [ $rc -ne 0 ] || [ ! -s "$w/raw.spv" ]; then
             if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then result=dxil_spirv_timeout
+               e1="no output after ${TMO}s"
             elif [ $rc -gt 128 ]; then result="dxil_spirv_crash:$(signame $rc)"
-            else result=dxil_spirv_fail; fi
-            e1=$(grep -v '^\s*$' "$w/dxs.err" "$w/dxs.out" 2>/dev/null | head -1 | cut -d: -f2-)
+               e1=$(timeout -k 2 "$TMO" bash "$BT" "$DXIL_SPIRV" $DXFLAGS --output "$w/bt.spv" "$w/in.dxbc")
+            else result=dxil_spirv_fail
+               e1=$(grep -v '^\s*$\|\[WARN\]' "$w/dxs.err" "$w/dxs.out" 2>/dev/null | head -1 | cut -d: -f2-)
+            fi
          else
             if [ "$FIX" = 1 ]; then "$TOOLS/spvfix" "$w/raw.spv" "$w/out.spv" 2> "$w/fix.err"
             else cp "$w/raw.spv" "$w/out.spv"; fi
@@ -125,7 +136,7 @@ if [ "${1:-}" = "__worker" ]; then
          mapfile -t vm < <(vtn_msgs "$w/tu.err")
          if [ $rc -eq 124 ] || [ $rc -eq 137 ] || [ $rc -gt 128 ]; then
             if [ $sfail = 1 ] && [ $uok = 0 ] && [ $ufail = 0 ]; then phase=vtn-unstructured
-            elif [ $uok = 1 ]; then phase=post-vtn
+            elif [ $uok = 1 ]; then phase=post-vtn-unstructured
             else
                # crash/timeout with no retry message: structured vtn or later?
                # re-run once with TU_DEBUG=nir, which prints right after spirv_to_nir.
@@ -133,11 +144,14 @@ if [ "${1:-}" = "__worker" ]; then
                if grep -q -m1 'translated nir' "$w/tu.nir.err"; then phase=post-vtn; else phase=vtn-structured; fi
                rm -f "$w/tu.nir.err"
             fi
-            if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then result="timeout@$phase"
-            else result="crash:$(signame $rc)@$phase"; fi
-            e1=${vm[0]:-}
-            [ -z "$e1" ] && e1=$(grep -v 'retrying with unstructured\|^VKLOG warning\|MESA: warning' "$w/tu.err" | tail -1)
-            e2=${vm[1]:-}
+            if [ $rc -eq 124 ] || [ $rc -eq 137 ]; then result="timeout@$phase"; where="no result after ${TMO}s"
+            else result="crash:$(signame $rc)@$phase"
+               where=$(timeout -k 2 "$TMO" "${tu_env[@]}" bash "$BT" "$TOOLS/tucc" "$spv"); fi
+            # first_error: what Turnip said right before dying, else where it died;
+            # second_error: where it died + the structured vtn error (if any)
+            msg=$(tu_errmsg "$w/tu.err")
+            e1=${msg:-${where:-?}}
+            e2="at ${where:-?}${vm[0]:+; vtn: ${vm[0]}}"
          elif [ "$vr" = unsupported-stage ]; then
             result=unsupported-stage
          elif [ "$vr" = 0 ]; then
@@ -155,11 +169,14 @@ if [ "${1:-}" = "__worker" ]; then
          fi
       fi
       printf '%s,%s,%s,%s,%s,%s\n' "$key" "$vh" "$stage" "$result" "$(csvq "$e1")" "$(csvq "$e2")"
-      if [ "$KEEP" = all ] || { [ "$KEEP" = fail ] && [ "$result" != ok ]; }; then
+      if [ "$KEEP" = all ] || { [ "$KEEP" != none ] && [ "$result" != ok ]; }; then
          d=$KEEPDIR/$key; mkdir -p "$d"
          [ -f "$w/in.dxbc" ] && cp "$w/in.dxbc" "$d/$vh.dxil"
          [ -f "$w/out.spv" ] && cp "$w/out.spv" "$d/$vh.spv"
-         for x in dxs.err tu.err tu.out; do [ -s "$w/$x" ] && cp "$w/$x" "$d/"; done
+         # stderr can hold a whole annotated NIR dump: keep the start and the error lines
+         for x in dxs.err tu.err; do
+            [ -s "$w/$x" ] && { head -c 8192 "$w/$x"; echo "[...]"; grep -i 'error\|fail\|unhandled\|retry' "$w/$x" | head -40; } > "$d/$x"
+         done
       fi
       rm -rf "$w"
    done
@@ -203,11 +220,11 @@ while [ $# -gt 0 ]; do
    --dxil-flags) DXFLAGS=$2; shift 2 ;;
    --tag) TAG=_$2; shift 2 ;;
    --setup) setup; exit $? ;;
-   -h|--help) sed -n '2,32p' "$0"; exit 0 ;;
+   -h|--help) sed -n '2,/^# Build steps/p' "$0"; exit 0 ;;
    *) p=$1; [[ "$p" =~ ^[A-Za-z]:\\ ]] && p=$(wslpath "$p"); inputs+=("$p"); shift ;;
    esac
 done
-[ ${#inputs[@]} -gt 0 ] || { sed -n '2,32p' "$0"; exit 2; }
+[ ${#inputs[@]} -gt 0 ] || { sed -n '2,/^# Build steps/p' "$0"; exit 2; }
 for t in "$DXIL_SPIRV" "$TOOLS/spvfix" "$TOOLS/vshx" "$TOOLS/tucc" \
          "$MESA_BUILD/src/freedreno/vulkan/libvulkan_freedreno.so" \
          "$MESA_BUILD/src/freedreno/drm-shim/libfreedreno_noop_drm_shim.so"; do
@@ -235,9 +252,9 @@ tr '\n' '\0' < "$LIST" | xargs -0 -P "$JOBS" -n 8 bash "$0" __worker > "$WORK/ro
 sort "$WORK/rows.csv" >> "$CSV"
 END=$(date +%s)
 
-python3 - "$CSV" "$N" $((END-START)) "$DXFLAGS" "$FIX" > "$SUM" <<'PY'
-import csv, sys, re, collections
-path, n, secs, flags, fix = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
+python3 - "$CSV" "$N" $((END-START)) "$DXFLAGS" "$FIX" "$KEEP" "$KEEPDIR" > "$SUM" <<'PY'
+import csv, sys, re, collections, os, shutil
+path, n, secs, flags, fix, keep, keepdir = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5], sys.argv[6], sys.argv[7]
 rows = list(csv.DictReader(open(path)))
 print(f"offline_check summary: {path}")
 print(f"inputs {n}, rows {len(rows)}, {secs}s, dxil-spirv flags: {flags}, OpUnreachable post-pass: {'on' if fix=='1' else 'off'}")
@@ -261,6 +278,13 @@ for (res, err), lst in sorted(groups.items(), key=lambda kv: -len(kv[1])):
     sec = collections.Counter(norm(r['second_error']) for r in lst if r['second_error'])
     for e, c in sec.most_common(3):
         print(f"      then: {e} ({c})")
+    # --keep fail: this run's own artifact dirs, cut to 10 examples per reason
+    if keep == 'fail':
+        for r in lst[10:]:
+            d = os.path.join(keepdir, r['hash'])
+            if os.path.isdir(d): shutil.rmtree(d, ignore_errors=True)
+if keep != 'none':
+    print(f"\nartifacts (dxil/spv/stderr per shader): {keepdir}" + (" (10 per reason)" if keep == 'fail' else ""))
 PY
 cat "$SUM"
 echo "csv: $CSV" >&2

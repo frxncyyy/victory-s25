@@ -15,7 +15,7 @@
 - **18:36 verified leak:** a victory.exe from the 18:06 run (main thread exited, 12 threads alive, reparented to init) kept 1.8 GB GPU + RAM for 30 min (so runs 18:14-18:33 had ~1.9 GB less). `kill -9` freed it (KgslShmemUsage 1.94 GB → 93 MB, MemAvailable 7.85 GB). launch/stop now kill every uid-10412 process (`scripts/phone_kill_uid.sh`).
 - **18:37:** VIctory patch 0004 (VICTORY_IDLE_LISTS=64, VICTORY_IDLE_LISTS_MB=64; default 512/256 MB idle host lists, each keeping Turnip command memory). Subagents: (1) offline A830 shader check harness; (2) Turnip VK_EXT_external_memory_host on KGSL (for VICTORY_INPLACE zero-copy, audit lever #11, 2-5 GB).
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 18:12 (M6 with screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 18:37. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).

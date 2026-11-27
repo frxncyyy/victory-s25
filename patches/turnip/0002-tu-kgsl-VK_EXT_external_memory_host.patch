@@ -1,0 +1,375 @@
+From: VIctory <victory@localhost>
+Subject: [PATCH 0002] tu/kgsl: Implement VK_EXT_external_memory_host
+
+Import host memory with IOCTL_KGSL_GPUOBJ_IMPORT / KGSL_USER_MEM_TYPE_ADDR
+as an IO-coherent, write-back cached GPU object. The BO's CPU map is the
+imported pointer itself and is never munmapped by the driver; the GPU
+object is released with IOCTL_KGSL_GPUMEM_FREE_ID.
+
+A new optional tu_knl::bo_init_userptr hook carries the import, so only
+KGSL implements it. The extension is exposed only when IO-coherent cached
+memory exists and a one-page import probe succeeds at device load. Host
+pointers are reported compatible with the HOST_VISIBLE | HOST_COHERENT |
+HOST_CACHED memory types only. Any kernel rejection (or misalignment that
+cannot be fixed with a virtual-BO alias) fails the import with
+VK_ERROR_INVALID_EXTERNAL_HANDLE so callers such as vkd3d-proton can fall
+back to a regular allocation.
+
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -368,6 +368,7 @@
+       .EXT_extended_dynamic_state2 = true,
+       .EXT_extended_dynamic_state3 = true,
+       .EXT_external_memory_dma_buf = true,
++      .EXT_external_memory_host = device->has_userptr,
+       .EXT_filter_cubic = device->info->props.has_tex_filter_cubic,
+       .EXT_fragment_density_map = true,
+       .EXT_fragment_density_map_offset = true,
+@@ -1509,6 +1510,9 @@
+    os_get_page_size(&os_page_size);
+    props->minPlacedMemoryMapAlignment = os_page_size;
+ 
++   /* VK_EXT_external_memory_host */
++   props->minImportedHostPointerAlignment = os_page_size;
++
+    /* VK_EXT_mesh_shader */
+    props->maxTaskWorkGroupTotalCount = 1u << 22;
+    props->maxTaskWorkGroupCount[0] = 65535;
+@@ -3846,6 +3850,28 @@
+       reinterpret_cast<uintptr_t>(mem), 0 /* heap_index */);
+ }
+ 
++/* Imported host memory is CPU-cached and imported IO-coherent by the kernel
++ * backend, so only report the cached-coherent types for it.
++ */
++static uint32_t
++tu_userptr_memory_type_bits(const struct tu_physical_device *pdevice)
++{
++   const VkMemoryPropertyFlags flags = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
++                                       VK_MEMORY_PROPERTY_HOST_COHERENT_BIT |
++                                       VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
++   uint32_t bits = 0;
++
++   if (!pdevice->has_userptr)
++      return 0;
++
++   for (uint32_t i = 0; i < pdevice->memory.non_lazy_type_count; i++) {
++      if ((pdevice->memory.types[i] & flags) == flags)
++         bits |= BITFIELD_BIT(i);
++   }
++
++   return bits;
++}
++
+ VKAPI_ATTR VkResult VKAPI_CALL
+ tu_AllocateMemory(VkDevice _device,
+                   const VkMemoryAllocateInfo *pAllocateInfo,
+@@ -3915,6 +3941,16 @@
+          /* take ownership and close the fd */
+          close(fd_info->fd);
+       }
++   } else if (mem->vk.host_ptr) {
++      if (!(tu_userptr_memory_type_bits(device->physical_device) &
++            BITFIELD_BIT(pAllocateInfo->memoryTypeIndex))) {
++         result = vk_errorf(device, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                            "memory type %u can't be used for host pointers",
++                            pAllocateInfo->memoryTypeIndex);
++      } else {
++         result = tu_bo_init_userptr(device, &mem->bo, mem->vk.host_ptr,
++                                     pAllocateInfo->allocationSize, alignment);
++      }
+    } else if (mem->vk.ahardware_buffer) {
+ #ifdef VK_USE_PLATFORM_ANDROID_KHR
+       const native_handle_t *handle = AHardwareBuffer_getNativeHandle(mem->vk.ahardware_buffer);
+@@ -4646,6 +4682,23 @@
+    return VK_SUCCESS;
+ }
+ 
++VKAPI_ATTR VkResult VKAPI_CALL
++tu_GetMemoryHostPointerPropertiesEXT(
++   VkDevice _device,
++   VkExternalMemoryHandleTypeFlagBits handleType,
++   const void *pHostPointer,
++   VkMemoryHostPointerPropertiesEXT *pMemoryHostPointerProperties)
++{
++   VK_FROM_HANDLE(tu_device, device, _device);
++
++   if (handleType != VK_EXTERNAL_MEMORY_HANDLE_TYPE_HOST_ALLOCATION_BIT_EXT)
++      return vk_error(device, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   pMemoryHostPointerProperties->memoryTypeBits =
++      tu_userptr_memory_type_bits(device->physical_device);
++   return VK_SUCCESS;
++}
++
+ VKAPI_ATTR void VKAPI_CALL
+ tu_GetPhysicalDeviceMultisamplePropertiesEXT(
+    VkPhysicalDevice                            physicalDevice,
+--- a/src/freedreno/vulkan/tu_device.h
++++ b/src/freedreno/vulkan/tu_device.h
+@@ -134,6 +134,8 @@
+    bool has_iova_align;
+    /* Whether the kernel can read the GPU timestamp. */
+    bool has_gpu_timestamp;
++   /* Whether host memory can be imported (VK_EXT_external_memory_host). */
++   bool has_userptr;
+    uint64_t va_start;
+    uint64_t va_size;
+ 
+--- a/src/freedreno/vulkan/tu_knl.cc
++++ b/src/freedreno/vulkan/tu_knl.cc
+@@ -114,6 +114,38 @@
+    return VK_SUCCESS;
+ }
+ 
++VkResult
++tu_bo_init_userptr(struct tu_device *dev,
++                   struct tu_bo **bo,
++                   void *host_ptr,
++                   uint64_t size,
++                   uint64_t align)
++{
++   if (!dev->instance->knl->bo_init_userptr)
++      return vk_error(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE);
++
++   /* VUID-VkImportMemoryHostPointerInfoEXT-pHostPointer-01749 and
++    * VUID-VkMemoryAllocateInfo-allocationSize-01745, which we can't satisfy
++    * anyway as the kernel can only import whole pages.
++    */
++   if (!size || (reinterpret_cast<uintptr_t>(host_ptr) & (os_page_size - 1)) ||
++       (size & (os_page_size - 1))) {
++      return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                       "host pointer %p or size 0x%" PRIx64 " not page aligned",
++                       host_ptr, size);
++   }
++
++   VkResult result =
++      dev->instance->knl->bo_init_userptr(dev, bo, host_ptr, size, align);
++   if (result != VK_SUCCESS)
++      return result;
++
++   if (!(*bo)->unique_id)
++      (*bo)->unique_id = (*bo)->gem_handle;
++
++   return VK_SUCCESS;
++}
++
+ int
+ tu_bo_export_dmabuf(struct tu_device *dev, struct tu_bo *bo)
+ {
+--- a/src/freedreno/vulkan/tu_knl.h
++++ b/src/freedreno/vulkan/tu_knl.h
+@@ -66,6 +66,10 @@
+    bool never_unmap : 1;
+    bool cached_non_coherent : 1;
+    bool lazy : 1;
++   /* The BO wraps application memory (VK_EXT_external_memory_host): map is
++    * the imported host pointer, which the driver must never unmap.
++    */
++   bool userptr : 1;
+ 
+    bool dump;
+ 
+@@ -156,6 +160,9 @@
+    VkResult (*bo_init_dmabuf)(struct tu_device *dev, struct tu_bo **out_bo,
+                               uint64_t size, uint64_t align,
+                               enum tu_bo_alloc_flags flags, int prime_fd);
++   /* Optional. Imports host memory for VK_EXT_external_memory_host. */
++   VkResult (*bo_init_userptr)(struct tu_device *dev, struct tu_bo **out_bo,
++                               void *host_ptr, uint64_t size, uint64_t align);
+    int (*bo_export_dmabuf)(struct tu_device *dev, struct tu_bo *bo);
+    VkResult (*bo_alloc_lazy)(struct tu_device *dev, struct tu_bo *bo);
+    VkResult (*bo_map)(struct tu_device *dev, struct tu_bo *bo, void *placed_addr);
+@@ -237,6 +244,13 @@
+                   enum tu_bo_alloc_flags flags,
+                   int fd);
+ 
++VkResult
++tu_bo_init_userptr(struct tu_device *dev,
++                   struct tu_bo **bo,
++                   void *host_ptr,
++                   uint64_t size,
++                   uint64_t align);
++
+ int
+ tu_bo_export_dmabuf(struct tu_device *dev, struct tu_bo *bo);
+ 
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -593,6 +593,114 @@
+    return VK_SUCCESS;
+ }
+ 
++/* Import anonymous host memory as an IO-coherent, CPU-cached GPU object.
++ * The kernel pins the pages for the lifetime of the object. On success,
++ * returns 0 and fills in info.
++ */
++static int
++kgsl_gpuobj_import_useraddr(int fd, void *host_ptr, uint64_t size,
++                            uint64_t align, struct kgsl_gpuobj_info *info)
++{
++   struct kgsl_gpuobj_import_useraddr import_useraddr = {
++      .virtaddr = reinterpret_cast<uintptr_t>(host_ptr),
++   };
++   /* For KGSL_USER_MEM_TYPE_ADDR, kgsl takes the size of the range to
++    * import from priv_len.
++    */
++   struct kgsl_gpuobj_import req = {
++      .priv = reinterpret_cast<uintptr_t>(&import_useraddr),
++      .priv_len = size,
++      .flags = KGSL_MEMFLAGS_IOCOHERENT |
++               (KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT) |
++               kgsl_align_flag(align),
++      .type = KGSL_USER_MEM_TYPE_ADDR,
++   };
++
++   if (safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_IMPORT, &req))
++      return -1;
++
++   *info = (struct kgsl_gpuobj_info) {
++      .id = req.id,
++   };
++
++   int ret = safe_ioctl(fd, IOCTL_KGSL_GPUOBJ_INFO, info);
++   int error = errno;
++
++   /* The memory is cached on the CPU side, so the import is only usable if
++    * the kernel didn't silently drop IO-coherency.
++    */
++   if (!ret && (!(info->flags & KGSL_MEMFLAGS_IOCOHERENT) || info->size != size)) {
++      ret = -1;
++      error = EINVAL;
++   }
++
++   if (ret) {
++      struct kgsl_gpumem_free_id free_req = {
++         .id = req.id,
++      };
++      safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &free_req);
++      errno = error;
++      return -1;
++   }
++
++   return 0;
++}
++
++static VkResult
++kgsl_bo_init_userptr(struct tu_device *dev,
++                     struct tu_bo **out_bo,
++                     void *host_ptr,
++                     uint64_t size,
++                     uint64_t align)
++{
++   struct kgsl_gpuobj_info info;
++
++   if (kgsl_gpuobj_import_useraddr(dev->physical_device->local_fd, host_ptr,
++                                   size, align, &info)) {
++      return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                       "Failed to import host pointer %p (%s)", host_ptr,
++                       strerror(errno));
++   }
++
++   struct tu_bo* bo = tu_device_lookup_bo(dev, info.id);
++   assert(bo && bo->gem_handle == 0);
++
++   *bo = (struct tu_bo) {
++      .gem_handle = info.id,
++      .size = size,
++      .iova = info.gpuaddr,
++      .map = host_ptr,
++      .name = tu_debug_bos_add(dev, size, "userptr"),
++      .refcnt = 1,
++      .shared_fd = -1,
++      /* CPU access always goes through the application's pointer. */
++      .never_unmap = true,
++      .userptr = true,
++   };
++
++   tu_dump_bo_init(dev, bo);
++
++   /* kgsl may ignore the alignment hint for user memory. Go through an
++    * aligned virtual BO if that happens.
++    */
++   if (align > os_page_size && (bo->iova & (align - 1))) {
++      VkResult result = VK_ERROR_INVALID_EXTERNAL_HANDLE;
++      if (dev->physical_device->has_sparse)
++         result = kgsl_bo_create_alias(dev, bo, align);
++
++      if (result != VK_SUCCESS) {
++         kgsl_bo_finish(dev, bo);
++         return vk_errorf(dev, VK_ERROR_INVALID_EXTERNAL_HANDLE,
++                          "Failed to align imported host pointer to 0x%" PRIx64,
++                          align);
++      }
++   }
++
++   *out_bo = bo;
++
++   return VK_SUCCESS;
++}
++
+ static int
+ kgsl_bo_export_dmabuf(struct tu_device *dev, struct tu_bo *bo)
+ {
+@@ -640,7 +748,8 @@
+    tu_debug_bos_del(dev, bo);
+    tu_dump_bo_del(dev, bo);
+ 
+-   if (bo->map) {
++   /* The mapping of a userptr BO belongs to the application. */
++   if (bo->map && !bo->userptr) {
+       TU_RMV(bo_unmap, dev, bo);
+       munmap(bo->map, bo->size);
+    }
+@@ -792,6 +901,32 @@
+ }
+ 
+ static bool
++kgsl_is_userptr_import_supported(int fd)
++{
++   uint64_t page_size;
++   if (!os_get_page_size(&page_size))
++      return false;
++
++   void *ptr = mmap(NULL, page_size, PROT_READ | PROT_WRITE,
++                    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++   if (ptr == MAP_FAILED)
++      return false;
++
++   struct kgsl_gpuobj_info info;
++   bool supported =
++      !kgsl_gpuobj_import_useraddr(fd, ptr, page_size, 0, &info);
++
++   if (supported) {
++      struct kgsl_gpumem_free_id req_free = { .id = info.id };
++      safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req_free);
++   }
++
++   munmap(ptr, page_size);
++
++   return supported;
++}
++
++static bool
+ kgsl_is_virtual_bo_supported(int fd)
+ {
+    bool supported = false;
+@@ -2171,6 +2306,7 @@
+       .submitqueue_close = kgsl_submitqueue_close,
+       .bo_init = kgsl_bo_init,
+       .bo_init_dmabuf = kgsl_bo_init_dmabuf,
++      .bo_init_userptr = kgsl_bo_init_userptr,
+       .bo_export_dmabuf = kgsl_bo_export_dmabuf,
+       .bo_map = kgsl_bo_map,
+       .bo_allow_dump = kgsl_bo_allow_dump,
+@@ -2302,6 +2438,10 @@
+       fd, KGSL_MEMFLAGS_IOCOHERENT |
+              (KGSL_CACHEMODE_WRITEBACK << KGSL_CACHEMODE_SHIFT));
+ 
++   /* Imported host memory is CPU-cached, so it needs IO-coherency. */
++   device->has_userptr = device->has_cached_coherent_memory &&
++                         kgsl_is_userptr_import_supported(fd);
++
+    device->has_sparse = kgsl_is_virtual_bo_supported(fd);
+    device->has_sparse_prr = device->has_sparse;
+    device->has_lazy_bos = device->has_sparse;
