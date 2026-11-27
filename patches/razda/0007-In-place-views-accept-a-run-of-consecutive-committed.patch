@@ -1,0 +1,91 @@
+From 8a6ddad810b38ff0b1ea775629abdfed49fddee2 Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 19:26:07 +0100
+Subject: [PATCH 7/8] In place views: accept a run of consecutive committed RW
+ regions (page pool maps each 64 KiB page as its own view); log why memory is
+ turned down and why the pipeline library is refused
+
+---
+ crates/victory-gpu/src/inplace.rs          | 45 ++++++++++++++++++++++
+ crates/victory-gpu/src/pipeline/library.rs |  2 +-
+ 2 files changed, 46 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
+index ecf439e..8ee77db 100644
+--- a/crates/victory-gpu/src/inplace.rs
++++ b/crates/victory-gpu/src/inplace.rs
+@@ -709,6 +709,26 @@ pub(crate) fn private_whole(at: usize, len: usize) -> bool {
+     let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
+     // SAFETY: a valid out pointer of the right size.
+     let n = unsafe { mem::VirtualQuery(at as *const c_void, &mut info, size_of_val(&info)) };
++    if views_on() && committed_rw_run(at, len) {
++        return true;
++    }
++    if views_on() {
++        static SAID: AtomicU64 = AtomicU64::new(0);
++        let ok = n != 0
++            && info.State == mem::MEM_COMMIT
++            && (info.Type == mem::MEM_PRIVATE || info.Type == mem::MEM_MAPPED)
++            && info.Protect == mem::PAGE_READWRITE
++            && (info.BaseAddress as usize).saturating_add(info.RegionSize) >= at.saturating_add(len);
++        if !ok && SAID.fetch_add(1, Ordering::Relaxed) < 12 {
++            tracing::info!(
++                at = format_args!("{at:#x}"), len,
++                state = format_args!("{:#x}", info.State), kind = format_args!("{:#x}", info.Type),
++                protect = format_args!("{:#x}", info.Protect),
++                base = format_args!("{:#x}", info.BaseAddress as usize), region = info.RegionSize,
++                "in place: memory turned down"
++            );
++        }
++    }
+     n != 0
+         && info.State == mem::MEM_COMMIT
+         && (info.Type == mem::MEM_PRIVATE || (views_on() && info.Type == mem::MEM_MAPPED))
+@@ -716,6 +736,31 @@ pub(crate) fn private_whole(at: usize, len: usize) -> bool {
+         && (info.BaseAddress as usize).saturating_add(info.RegionSize) >= at.saturating_add(len)
+ }
+ 
++/// With [`views_on`]: whether `[at, at + len)` is covered by consecutive
++/// committed read-write regions, private or mapped (the page pool maps each
++/// 64 KiB page as a view of its own, so a window spans several). The host
++/// (vkd3d-proton on Wine) imports the range as one host pointer.
++fn committed_rw_run(at: usize, len: usize) -> bool {
++    let end = at.saturating_add(len);
++    let mut p = at;
++    while p < end {
++        // SAFETY: plain data filled in by the query.
++        let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
++        // SAFETY: a valid out pointer of the right size.
++        let n = unsafe { mem::VirtualQuery(p as *const c_void, &mut info, size_of_val(&info)) };
++        if n == 0
++            || info.State != mem::MEM_COMMIT
++            || !(info.Type == mem::MEM_PRIVATE || info.Type == mem::MEM_MAPPED)
++            || info.Protect != mem::PAGE_READWRITE
++            || info.RegionSize == 0
++        {
++            return false;
++        }
++        p = (info.BaseAddress as usize).saturating_add(info.RegionSize);
++    }
++    true
++}
++
+ fn hr<T>(result: &windows::core::Result<T>) -> String {
+     match result {
+         Ok(_) => "ok".to_owned(),
+diff --git a/crates/victory-gpu/src/pipeline/library.rs b/crates/victory-gpu/src/pipeline/library.rs
+index a9351c1..62b7b2e 100644
+--- a/crates/victory-gpu/src/pipeline/library.rs
++++ b/crates/victory-gpu/src/pipeline/library.rs
+@@ -512,7 +512,7 @@ fn open(device: &ID3D12Device1, blob: Blob) -> Option<Library> {
+     // The rejected bytes are let go (a mapped file is unmapped) before the
+     // empty library is made: nothing reads them any more.
+     drop(blob);
+-    let library = make(&[]).ok()?;
++    let library = make(&[]).inspect_err(|e| tracing::warn!(error = %e, "host pipeline library refused")).ok()?;
+     Some(Library {
+         library,
+         _blob: Blob::None,
+-- 
+2.56.1.windows.1
+

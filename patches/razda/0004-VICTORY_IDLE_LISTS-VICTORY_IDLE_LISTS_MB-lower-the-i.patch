@@ -1,0 +1,74 @@
+From 0a877e3cf166e90344f04b5ca41604b47694a4d3 Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 20:33:47 +0100
+Subject: [PATCH 4/8] VICTORY_IDLE_LISTS / VICTORY_IDLE_LISTS_MB: lower the
+ idle host-list pool (driver command memory on UMA phones)
+
+Ported onto RAZDA4A XEN dev: the count is already a switch there
+(VICTORY_LIST_IDLE_MOST, 16..4096, plus the emergency-pressure cap of 8 and
+VICTORY_LIST_IDLE_TRIM_S), so VICTORY_IDLE_LISTS becomes its alias (the
+RAZDA name wins) and only the 256 MiB upload-memory bound becomes
+VICTORY_IDLE_LISTS_MB.
+---
+ crates/victory-gpu/src/list.rs | 27 ++++++++++++++++++++-------
+ 1 file changed, 20 insertions(+), 7 deletions(-)
+
+diff --git a/crates/victory-gpu/src/list.rs b/crates/victory-gpu/src/list.rs
+index c91d576..ba922ef 100644
+--- a/crates/victory-gpu/src/list.rs
++++ b/crates/victory-gpu/src/list.rs
+@@ -252,23 +252,36 @@ struct Pool {
+ /// a time, so lists were thrown away and others made in the same frame, with
+ /// their preludes and buffers, 12 % of the submitting thread in the opening,
+ /// profile cpu-1). `VICTORY_LIST_IDLE_MOST=N`: N instead of 512, from 16 to
+-/// 4096.
++/// 4096. `VICTORY_IDLE_LISTS=N` is the same switch under the name the phone
++/// scripts set (`VICTORY_LIST_IDLE_MOST` wins when both are set): each idle
++/// list keeps its driver command memory, Turnip's command-stream buffers on
++/// a phone's unified memory.
+ #[cfg(windows)]
+ fn idle_most() -> usize {
+     static MOST: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
+     *MOST.get_or_init(|| {
+-        let set = std::env::var("VICTORY_LIST_IDLE_MOST")
+-            .ok()
+-            .and_then(|v| v.trim().parse().ok());
++        let set = ["VICTORY_LIST_IDLE_MOST", "VICTORY_IDLE_LISTS"]
++            .iter()
++            .find_map(|name| std::env::var(name).ok().and_then(|v| v.trim().parse().ok()));
+         set.map_or(512, |n: usize| n.clamp(16, 4096))
+     })
+ }
+ 
+ /// The most upload memory idle host lists may keep between them (a list
+ /// keeps scratch chunks over a reset only while lists do not share them,
+-/// `VICTORY_SCRATCH_POOL=0`).
++/// `VICTORY_SCRATCH_POOL=0`): 256 MiB, or `VICTORY_IDLE_LISTS_MB=<mb>` to
++/// lower it on a unified-memory host.
+ #[cfg(windows)]
+-const IDLE_BYTES: u64 = 256 << 20;
++fn idle_bytes() -> u64 {
++    static BYTES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    *BYTES.get_or_init(|| {
++        let mb: u64 = std::env::var("VICTORY_IDLE_LISTS_MB")
++            .ok()
++            .and_then(|v| v.trim().parse().ok())
++            .unwrap_or(256);
++        mb << 20
++    })
++}
+ 
+ /// How long idle host lists none took may stay before some are let go, in
+ /// milliseconds (0, by default: they stay, as before;
+@@ -423,7 +436,7 @@ fn keep_idle(lists: impl Iterator<Item = crate::host::HostList>, ran: &[usize])
+         host.reset();
+         let bytes = host.scratch_kept();
+         let mut idle = IDLE.lock().unwrap_or_else(|e| e.into_inner());
+-        if idle.lists.len() < limit && idle.bytes + bytes <= IDLE_BYTES {
++        if idle.lists.len() < limit && idle.bytes + bytes <= idle_bytes() {
+             idle.lists.push(Idle(host, bytes));
+             idle.bytes += bytes;
+         }
+-- 
+2.56.1.windows.1
+

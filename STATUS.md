@@ -32,7 +32,7 @@
 - **20:33 (subagent) verified offline:** dxil-spirv → upstream master 4096eb8 (structurizer rewrite): full store 0 dxil-spirv failures (was 1,039), valid structured SPIR-V; vkd3d 99d1a13 (on top of our ce0e565/ced914e) deployed 20:35. Remaining offline risks: 5 fp64 compute shaders (ir3 crash) and 1 huge compute shader (34bc9791c3bfd446, ~11 GB / 34 s in ir3) → Turnip patch 0004 refuses both (TU_MAX_SHADER_INSTRS, default 100k). Driver TurnipVS25p8 = recipe + 0001-0004, deployed 20:35.
 - **20:30 user suggestion:** switch base to RAZDA4A-XEN (VIctory derivative tuned for 16 GB RAM / 8-16 GB GPUs; bounded list pools, OOM retries, lower copy-back) — subagent porting our 8 VIctory patches onto its `dev` branch.
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 20:18 (barycentrics breakthrough). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 20:38. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).

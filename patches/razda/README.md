@@ -1,0 +1,13 @@
+# RAZDA4A-XEN patches (base `dev` 76b5813, branch `victory-s25` in work/razda-dev)
+
+RAZDA dev is upstream VIctory-Belobug-AMD 4eb6cfd (our old base) plus a squashed import (453597e) and 5 commits. Apply with `git am` onto 76b5813.
+
+- razda/0000 — new, not one of ours: makes the `diagnostics` feature build on RAZDA dev, which failed with E0599 because `slot_story` still called `Vec::get` on the `DynamicBits` bitmask added in 98beb49.
+- razda/0001 — `VICTORY_HOST_VIEWS`: same as victory/0001 (applied cleanly). The store key now differs anyway (TRANSLATOR_VERSION 4, new DXIL opts), so the phone's shader store has to be translated again with this build.
+- razda/0002 — `VICTORY_KEY_FILE` live keys, scripted sticks/triggers, `VICTORY_BREAK_DUMP`: same as victory/0002, plus a stub for builds without `diagnostics` (our original broke the plain release build).
+- razda/0003 — `VICTORY_HOST_RDNA` wins over the AMD probe, logs the store build key, adds `VICTORY_BORDERLESS`: same as victory/0003. RAZDA's `VICTORY_WINDOW_MODE=borderless` only covers its own fallback window, not the title's, so it does not replace this one.
+- razda/0004 — idle host-list pool: partly obsolete. RAZDA already has `VICTORY_LIST_IDLE_MOST` (16..4096), an emergency cap of 8 and `VICTORY_LIST_IDLE_TRIM_S`. `VICTORY_IDLE_LISTS` is now an alias for it, and only the 256 MiB bound becomes `VICTORY_IDLE_LISTS_MB`.
+- razda/0005 — `VICTORY_INPLACE_TOUCH`: same as victory/0005 (RAZDA does not change inplace.rs).
+- razda/0006 — `VICTORY_INPLACE_VIEWS=1`: same as victory/0006. Keep `VICTORY_FILE_PHYSICAL=0` with it, because file-backed sections would be imported in place.
+- razda/0007 — in-place views over runs of committed RW regions, plus logs of why memory is refused and why the pipeline library is refused: same as victory/0007.
+- razda/0008 — `VICTORY_EARLY=0`: same as victory/0008. RAZDA has no equivalent, and its library still starts every pipeline an earlier run used.

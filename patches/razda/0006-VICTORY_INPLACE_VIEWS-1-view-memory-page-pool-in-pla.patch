@@ -1,0 +1,57 @@
+From bdc069f85e840d5374390fbc63b2721f81ebc5c1 Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 18:58:08 +0100
+Subject: [PATCH 6/8] VICTORY_INPLACE_VIEWS=1: view memory (page pool) in place
+ too on Wine/vkd3d hosts; remaps let go through title_memory_freeing
+
+---
+ crates/victory-gpu/src/inplace.rs | 19 ++++++++++++++++---
+ 1 file changed, 16 insertions(+), 3 deletions(-)
+
+diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
+index 5cb799f..ecf439e 100644
+--- a/crates/victory-gpu/src/inplace.rs
++++ b/crates/victory-gpu/src/inplace.rs
+@@ -137,8 +137,9 @@ pub(crate) fn place_for(start: u64, len: u64, window: bool) -> Option<Placed> {
+     if level() < if window { 1 } else { 2 } {
+         return None;
+     }
+-    // View memory: known from the runtime without asking Windows.
+-    if cover(start as usize, len as usize) != Cover::None {
++    // View memory: known from the runtime without asking Windows. Turned
++    // down unless `VICTORY_INPLACE_VIEWS=1` (see [`views_on`]).
++    if !views_on() && cover(start as usize, len as usize) != Cover::None {
+         STATS[4].fetch_add(1, Ordering::Relaxed);
+         return None;
+     }
+@@ -231,6 +232,18 @@ pub(crate) enum From {
+     Section(usize),
+ }
+ 
++/// `VICTORY_INPLACE_VIEWS=1`: view memory (the title's page pool, mapped
++/// from a section) is opened in place too, as [`From::Part`] of the view.
++/// Windows' runtime refuses that (the section is reserved, not committed),
++/// but vkd3d-proton under Wine imports any committed read-write host
++/// pointer. The runtime maps pages anew through [`title_memory_freeing`],
++/// which lets go of what was placed there, so a remapped view is not read
++/// through a stale heap. Off by default (Windows refuses it anyway).
++fn views_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_INPLACE_VIEWS").is_some_and(|v| v == "1"))
++}
++
+ /// `VICTORY_INPLACE_TOUCH` (on unless `0`): before opening a heap on title
+ /// memory, write every committed read-write page of it once (an atomic add
+ /// of zero, which no concurrent title write can lose). Under Wine a page
+@@ -698,7 +711,7 @@ pub(crate) fn private_whole(at: usize, len: usize) -> bool {
+     let n = unsafe { mem::VirtualQuery(at as *const c_void, &mut info, size_of_val(&info)) };
+     n != 0
+         && info.State == mem::MEM_COMMIT
+-        && info.Type == mem::MEM_PRIVATE
++        && (info.Type == mem::MEM_PRIVATE || (views_on() && info.Type == mem::MEM_MAPPED))
+         && info.Protect == mem::PAGE_READWRITE
+         && (info.BaseAddress as usize).saturating_add(info.RegionSize) >= at.saturating_add(len)
+ }
+-- 
+2.56.1.windows.1
+

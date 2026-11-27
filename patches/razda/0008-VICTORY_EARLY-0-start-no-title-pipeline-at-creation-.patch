@@ -1,0 +1,31 @@
+From 43f9a54d41b4e52b90f1258a15a3bcc8dd0d2b8d Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 20:06:59 +0100
+Subject: [PATCH 8/8] VICTORY_EARLY=0: start no title pipeline at creation
+ (early pipelines stay alive: gigabytes on a UMA phone)
+
+---
+ crates/victory-gpu/src/pipeline/library.rs | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
+diff --git a/crates/victory-gpu/src/pipeline/library.rs b/crates/victory-gpu/src/pipeline/library.rs
+index 62b7b2e..a480e65 100644
+--- a/crates/victory-gpu/src/pipeline/library.rs
++++ b/crates/victory-gpu/src/pipeline/library.rs
+@@ -915,6 +915,13 @@ fn used_lock() -> &'static RwLock<HashSet<String>> {
+ /// requested before or not, so that the driver's own cache holds it for
+ /// later runs.
+ pub(crate) fn wanted_early(key: &str) -> bool {
++    // `VICTORY_EARLY=0`: nothing is started at creation, every pipeline is
++    // made at its first use (each pipeline made early stays alive with its
++    // shaders: on a phone's unified memory 1,500 of them cost gigabytes).
++    static OFF: OnceLock<bool> = OnceLock::new();
++    if *OFF.get_or_init(|| std::env::var_os("VICTORY_EARLY").is_some_and(|v| v == "0")) {
++        return false;
++    }
+     static ALL: OnceLock<bool> = OnceLock::new();
+     if *ALL.get_or_init(|| std::env::var_os("VICTORY_EARLY_ALL").is_some_and(|v| v == "1")) {
+         return true;
+-- 
+2.56.1.windows.1
+

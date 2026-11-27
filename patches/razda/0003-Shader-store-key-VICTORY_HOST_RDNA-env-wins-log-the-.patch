@@ -1,0 +1,102 @@
+From 333d4b2249069cf4107d5b81f3809b6f4a7c2606 Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 17:12:16 +0100
+Subject: [PATCH 3/8] Shader store key: VICTORY_HOST_RDNA env wins; log the
+ store build key; VICTORY_BORDERLESS borderless fullscreen title window
+
+---
+ crates/victory-gpu/src/shader_cache.rs      | 11 ++++++++++-
+ crates/victory-hle/src/modules/lifecycle.rs | 22 +++++++++++++++++++++
+ crates/victory-shader/src/emit/lower.rs     |  7 ++++++-
+ 3 files changed, 38 insertions(+), 2 deletions(-)
+
+diff --git a/crates/victory-gpu/src/shader_cache.rs b/crates/victory-gpu/src/shader_cache.rs
+index f529044..a1ab42f 100644
+--- a/crates/victory-gpu/src/shader_cache.rs
++++ b/crates/victory-gpu/src/shader_cache.rs
+@@ -150,7 +150,16 @@ fn build() -> [u8; BUILD_LEN] {
+     for value in victory_shader::emit::host_settings() {
+         hash.update(&value.to_le_bytes());
+     }
+-    *hash.finalize().as_bytes()
++    let key = *hash.finalize().as_bytes();
++    // victory-s25: say the key (once per distinct value) so a store made on another machine can be checked.
++    static SAID: std::sync::Mutex<Vec<[u8; 32]>> = std::sync::Mutex::new(Vec::new());
++    if let Ok(mut said) = SAID.lock() && !said.contains(&key) {
++        said.push(key);
++        tracing::info!(key = %key.iter().take(8).map(|b| format!("{b:02x}")).collect::<String>(),
++            fixed = %blake3::hash(fixed).to_hex().chars().take(16).collect::<String>(),
++            host = ?victory_shader::emit::host_settings(), "shader store build key");
++    }
++    key
+ }
+ 
+ /// What tells one set of translations from another ([`build`]).
+diff --git a/crates/victory-hle/src/modules/lifecycle.rs b/crates/victory-hle/src/modules/lifecycle.rs
+index a02ac0f..242ec10 100644
+--- a/crates/victory-hle/src/modules/lifecycle.rs
++++ b/crates/victory-hle/src/modules/lifecycle.rs
+@@ -111,6 +111,7 @@ pub extern "system" fn CreateWindowExW(
+     param: *const c_void,
+ ) -> HWND {
+     let (x, y, width, height) = fit(parent, x, y, width, height);
++    let (ex_style, style, x, y, width, height) = borderless(parent, ex_style, style, x, y, width, height);
+     // SAFETY: the title's own arguments, forwarded (the size fitted).
+     let hwnd = unsafe {
+         wm::CreateWindowExW(
+@@ -137,6 +138,7 @@ pub extern "system" fn CreateWindowExA(
+     param: *const c_void,
+ ) -> HWND {
+     let (x, y, width, height) = fit(parent, x, y, width, height);
++    let (ex_style, style, x, y, width, height) = borderless(parent, ex_style, style, x, y, width, height);
+     // SAFETY: the title's own arguments, forwarded (the size fitted).
+     let hwnd = unsafe {
+         wm::CreateWindowExA(
+@@ -153,6 +155,26 @@ pub extern "system" fn CreateWindowExA(
+ /// its proportions, and centred; what it shows is scaled to it (the swap
+ /// chain stretches). `VICTORY_WINDOW_MAX=WIDTHxHEIGHT` applies a smaller
+ /// limit without changing the title's render targets.
++/// victory-s25: `VICTORY_BORDERLESS=1`: the title's top-level window is made a borderless popup over
++/// the whole screen, so a compositor (gamescope on Android) treats it as fullscreen and shows the
++/// swap chain alone instead of alternating it with the window's unpainted (white) surface.
++fn borderless(
++    parent: HWND, ex_style: u32, style: u32, x: i32, y: i32, width: i32, height: i32,
++) -> (u32, u32, i32, i32, i32, i32) {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    let on = *ON.get_or_init(|| std::env::var("VICTORY_BORDERLESS").is_ok_and(|v| v.trim() == "1"));
++    if !on || !parent.is_null() || (style & wm::WS_CHILD) != 0 {
++        return (ex_style, style, x, y, width, height);
++    }
++    // SAFETY: plain queries.
++    let (w, h) = unsafe { (wm::GetSystemMetrics(wm::SM_CXSCREEN), wm::GetSystemMetrics(wm::SM_CYSCREEN)) };
++    if w <= 0 || h <= 0 {
++        return (ex_style, style, x, y, width, height);
++    }
++    tracing::info!(w, h, "VICTORY_BORDERLESS: title window made a borderless popup over the screen");
++    (0, wm::WS_POPUP | wm::WS_VISIBLE, 0, 0, w, h)
++}
++
+ fn fit(parent: HWND, x: i32, y: i32, width: i32, height: i32) -> (i32, i32, i32, i32) {
+     let mut area = RECT::default();
+     // SAFETY: `area` receives the primary monitor's work area.
+diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
+index 21302b2..78534aa 100644
+--- a/crates/victory-shader/src/emit/lower.rs
++++ b/crates/victory-shader/src/emit/lower.rs
+@@ -1648,7 +1648,12 @@ pub(super) fn host_rdna() -> u32 {
+     if let Some(bits) = TEST_RDNA.get() {
+         return bits;
+     }
+-    if HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed) { super::rdna_float() } else { 0 }
++    // victory-s25: `VICTORY_HOST_RDNA=0|1` wins over what the opened device said, so a PC with an
++    // AMD card can translate a store for a phone (Adreno: not RDNA).
++    static FORCED: std::sync::OnceLock<Option<bool>> = std::sync::OnceLock::new();
++    let forced = *FORCED.get_or_init(|| std::env::var("VICTORY_HOST_RDNA").ok().map(|v| v.trim() == "1"));
++    let on = forced.unwrap_or_else(|| HOST_RDNA.load(std::sync::atomic::Ordering::Relaxed));
++    if on { super::rdna_float() } else { 0 }
+ }
+ 
+ /// The refusal of a first half of an interpolation whose result is read
+-- 
+2.56.1.windows.1
+

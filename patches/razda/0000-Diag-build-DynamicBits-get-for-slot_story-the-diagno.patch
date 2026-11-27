@@ -1,0 +1,44 @@
+From 8d4da564489462df046511053e6f9f44095b227b Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 20:37:17 +0100
+Subject: [PATCH 0/8] Diag build: DynamicBits::get for slot_story (the
+ diagnostics feature did not compile on dev)
+
+98beb49 replaced the dynamic slots' Vec<bool> with the DynamicBits bitmask,
+but the diagnostics-only slot_story still called Vec::get on it, so
+`cargo build --profile diag -p victory --features diagnostics` failed with
+E0599. DynamicBits gets a diagnostics-only `get` with the same answer.
+---
+ crates/victory-gpu/src/descriptor/host.rs | 9 ++++++++-
+ 1 file changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index e424592..87ca011 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -206,6 +206,13 @@ impl DynamicBits {
+         self.find_in(0, second_end, n)
+     }
+ 
++    /// Whether slot `i` is taken (`None` past the end), as the `Vec<bool>`
++    /// this replaced answered `get` (`slot_story`, diagnostics builds).
++    #[cfg(feature = "diagnostics")]
++    fn get(&self, i: usize) -> Option<bool> {
++        (i < self.len).then(|| (self.words[i >> 6] >> (i & 63)) & 1 != 0)
++    }
++
+     fn set_range(&mut self, first: usize, n: usize) {
+         let mut i = first;
+         let end = first + n;
+@@ -1603,7 +1610,7 @@ pub(crate) fn slot_story(slot: u32) -> String {
+         let mut text = if index < host.count {
+             format!("title slot {index}, made from {}", host.describe_slot(index).unwrap_or_default())
+         } else {
+-            let taken = host.next.lock().unwrap_or_else(|e| e.into_inner()).1.get((index - host.count) as usize).copied();
++            let taken = host.next.lock().unwrap_or_else(|e| e.into_inner()).1.get((index - host.count) as usize);
+             format!("dynamic slot {} (taken {taken:?})", index - host.count)
+         };
+         if twin {
+-- 
+2.56.1.windows.1
+
