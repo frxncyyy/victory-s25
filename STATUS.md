@@ -42,7 +42,7 @@
 - **21:29 verified (`scripts/quick_show.sh`):** VICTORY_SHOW_AFTER=1 blacks out the whole screen on the phone (r3: loading image never shown; without it the loading image shows again). Removed.
 - **21:44 PC baseline RAZDA, phone-like settings (verified, `logs/pcrun_20261127_213211_razda720`, PC = Radeon 890M iGPU UMA + 28 GB):** 3D prologue ~5.9 fps (~170 ms/frame: ~70 preparing, ~65 copying back), private peak 21 GB, GPU 3.4 GB dedicated + 9.5 GB shared. Phone paused (battery 22-23%, wireless +0.38 A idle). User request 21:40: optimise memory/fps on the PC and replicate the phone graphics stack 1:1 on the PC → 2 subagents (opus): A = PC fps/memory tuning in work/razda-dev; B = our vkd3d-proton (win64) + phone env/store key on the PC, rendering diff vs reference. GPU lock `work/pc_gpu.lock` serialises their runs.
 - **Rule change:** do NOT stop lmkd any more (D12 revised). Next: deploy fixes, run prologue with lmkd ON, cut memory (KGSL 4.7 GB is the big item).
-- **Last Telegram report:** 21:37 (asked for a USB-C cable: battery 22%, wireless charger cannot keep up). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 22:07 (phone paused for battery 27%; PC agents A/B). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
