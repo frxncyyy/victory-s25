@@ -16,3 +16,4 @@
 - vkd3d-proton/0003 — CreatePipelineLibrary with a non-null zero-length blob = empty library (native D3D12 accepts it; VIctory's library was refused, so no pipelines were kept between runs).
 - victory/0007 — in-place views: accept runs of consecutive committed RW regions (the page pool maps each 64 KiB page as its own view); diagnostics for refusals and the pipeline library.
 - victory/0008 — VICTORY_EARLY=0: no title pipeline started at creation; 1,500 early pipelines stayed alive and pushed swap past 12 GB on the phone.
+- turnip/0003 — VK_KHR_fragment_shader_barycentric via ir3 lowering ((1-i-j,i,j) weights; per-vertex values by interpolating at constant corners): 4,638 of 4,648 barycentric PS compile offline; phone probe PASS identical to PC.
