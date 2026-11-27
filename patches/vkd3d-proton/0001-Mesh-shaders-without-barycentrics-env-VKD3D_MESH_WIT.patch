@@ -1,0 +1,43 @@
+From e63b9ef0f3e9c6835c22a98568baf92e5be6a63c Mon Sep 17 00:00:00 2001
+From: victory-s25 <noreply@example.invalid>
+Date: Fri, 27 Nov 2026 15:19:12 +0100
+Subject: [PATCH] Mesh shaders without barycentrics: env
+ VKD3D_MESH_WITHOUT_BARYCENTRICS=1 and victory.exe/d3d12probe.exe profiles
+ (Turnip A8xx)
+
+---
+ libs/vkd3d/device_workarounds.c | 11 +++++++++++
+ 1 file changed, 11 insertions(+)
+
+diff --git a/libs/vkd3d/device_workarounds.c b/libs/vkd3d/device_workarounds.c
+index a9098e9..af9dae0 100644
+--- a/libs/vkd3d/device_workarounds.c
++++ b/libs/vkd3d/device_workarounds.c
+@@ -158,6 +158,10 @@ static const struct vkd3d_instance_application_meta application_override[] = {
+     /* There aren't many games that use mesh shaders outside of UE5 Nanite fallbacks.
+      * UE5 is broken w.r.t. feature checks, so we have to do opt-in instead :( */
+     { VKD3D_STRING_COMPARE_EXACT, "AlanWake2.exe", VKD3D_CONFIG_FLAGS_NONE, VKD3D_CONFIG_FLAGS_NONE, VKD3D_APPLICATION_FEATURE_MESH_SHADER_WITHOUT_BARYCENTRICS },
++    /* victory-s25: VIctory (Xbox Series compatibility layer) and its D3D12 probe need mesh shaders on
++     * Turnip A8xx, which has mesh shaders (compute emulation) but no fragment barycentrics. */
++    { VKD3D_STRING_COMPARE_EXACT, "victory.exe", VKD3D_CONFIG_FLAGS_NONE, VKD3D_CONFIG_FLAGS_NONE, VKD3D_APPLICATION_FEATURE_MESH_SHADER_WITHOUT_BARYCENTRICS },
++    { VKD3D_STRING_COMPARE_EXACT, "d3d12probe.exe", VKD3D_CONFIG_FLAGS_NONE, VKD3D_CONFIG_FLAGS_NONE, VKD3D_APPLICATION_FEATURE_MESH_SHADER_WITHOUT_BARYCENTRICS },
+     /* Monster Hunter Wilds (2246340).
+      * There is an impossible amdgpu bug with PRT sparse.
+      * No upload HVV as a performance opt since it's very CPU intensive, and there's no obvious GPU uplift from this. */
+@@ -1087,6 +1091,13 @@ void vkd3d_physical_device_info_apply_workarounds(struct vkd3d_physical_device_i
+      * Unfortunately, we don't know of a robust way to detect UE5, so have to apply this globally.
+      * Similarly, Intel Arc does not expose barycentrics, but does expose mesh shaders ...
+      * Unclear if that will ever be resolved. */
++    /* victory-s25: allow forcing mesh shaders without barycentrics from the environment. */
++    {
++        char env[8];
++        if (vkd3d_get_env_var("VKD3D_MESH_WITHOUT_BARYCENTRICS", env, sizeof(env)) && env[0] == '1')
++            vkd3d_application_feature_override |= VKD3D_APPLICATION_FEATURE_MESH_SHADER_WITHOUT_BARYCENTRICS;
++    }
++
+     if (!(vkd3d_application_feature_override & VKD3D_APPLICATION_FEATURE_MESH_SHADER_WITHOUT_BARYCENTRICS) &&
+             !device->vk_info.KHR_fragment_shader_barycentric && device->vk_info.EXT_mesh_shader)
+     {
+-- 
+2.43.0
+

@@ -10,6 +10,13 @@ AtomicInt64OnDescriptorHeapResource=1
 EnhancedBarriers=1
 UMA=1 CacheCoherentUMA=0
 shader-visible CBV_SRV_UAV heap 1000000: 0x00000000
+step: pso: query Device2
+step: pso: create pipeline state
+step: res: create RT
+step: cmd: create queue/list
+step: cmd: DispatchMesh
+step: submit: execute
 device removed reason: 0x00000000
+step: readback: map
 pixel centre=0xff00ff00 corner=0xff000000
 RESULT: mesh-shader triangle PASS

@@ -1,31 +1,41 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** M0 (prerequisites) in progress. Started 2026-11-27 14:23.
-- **Hypothesis:** stack = GameNative/Winlator-family app rebuilt debuggable + Wine (arm64ec or x64) + FEX/Box64 + vkd3d-proton (patched) + Turnip or Qualcomm driver. Not chosen yet.
-- **Next step:** stack/driver survey (subagent A), VIctory audit (subagent B), toolchain install, dump→SSD copy (running), phone prep.
-- **Last Telegram report:** 14:39 (M0 status). Cron reminder at :24/:54. Procedure: open Telegram, zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter (14:38 a paste landed in the wrong chat, unsent, deleted). Windows "Click to Do" overlay can steal focus: press Escape.
+- **Milestone:** M0 done (prereqs). Working on **M1** (D3D12 probe incl. mesh triangle on phone). Started 2026-11-27 14:23.
+- **Hypothesis (being tested):** patched vkd3d-proton (mesh without barycentrics) + Banners Turnip A8xx via direct ICD → probe mesh triangle PASS.
+- **Next step:** deploy patched vkd3d-proton (WSL build running) → probe; then VIctory first launch (M2) with the phone's shader-store keys.
+- **Last Telegram report:** 15:06 (M0→A status). Cron reminder at :24/:54. Procedure: open Telegram, zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter (14:38 a paste landed in the wrong chat, unsent, deleted). Windows "Click to Do" overlay can steal focus: re-open Telegram with open_application. NEVER press Escape inside Telegram (it closes the chat; 15:05 paste went to search box, unsent).
 
 ## Decisions (why)
 - D1 Work dir for code: `C:\Users\Pluto\Documents\work\` (keeps the dump dir clean). VIctory cloned at `work\victory`, base commit `4eb6cfdf9e61cb112f1f811344ec0dd309eddd6c` (2026-11-26).
-- D2 SSD layout: dump copied to `D:\victory\game` (exFAT, Samsung T7 931 GB). Existing user folders on D: untouched.
+- D2 SSD layout: dump copied to `D:\victory\game` (exFAT, Samsung T7 931 GB). Existing user folders on D: untouched. **Verified 14:50**: robocopy 208.6 GB OK; SHA-256 of all 109 files identical (`logs/sha_src.txt` vs `logs/sha_ssd.txt`).
+- D3 Shader store translated on the PC (offline): 25,790 shaders, 199 untranslatable (unused GS, as README says), 183 s, 979 MB in `work\vcache\shaders` (verified: `logs/shaders.log`). **Caveat (audit):** store keys include host wave width / heap limit / AMD flags → must re-translate with phone parameters (`VICTORY_HOST_WAVE`, `translate --warm all`). VIctory diag build OK in 1m39s.
+- D4 App = **GameNative v1.4.1** (open source, adb intent `app.gamenative.LAUNCH_GAME` with `app_id`/`game_source=CUSTOM_GAME`, container JSON editable as root). Survey: `work/research/stack_survey.md`. Root makes a debuggable rebuild unnecessary for data access.
+- D5 Wine = GameNative Proton 11.0-2 ARM64EC (bundled), emulator = FEX 2611-gn-7 (bundled, ARM64EC). Upgrade to Proton 11.0-3 / FEX gn-9 later only if needed.
+- D6 Driver = **Banners-Turnip v27.0.0-20261127-r3-A8xx** loaded through **our own ICD json** (`VK_ICD_FILENAMES=.../BannersA8xx-r3/icd.json`), NOT GameNative's wrapper ICD. Why: verified the A8xx build exposes VK_EXT_mesh_shader (task+mesh) and `vkCmdDrawMeshTasksEXT` resolves (`logs/vkprobe_banners.txt`).
+- D7 vkd3d-proton: upstream 3.1 + patch (mesh shaders without barycentrics). Why: vkd3d-proton 3.1 disables EXT_mesh_shader globally when `VK_KHR_fragment_shader_barycentric` is missing (UE5 workaround, `device_workarounds.c:1090`); Turnip A8xx lacks barycentrics → MeshShaderTier 0 natively (verified 15:20). Forcing `VKD3D_FEATURE_LEVEL=12_2` only fakes the cap → DispatchMesh calls a NULL pointer (verified 15:16).
+- D8 GameNative CustomGames root is `/sdcard/Android/data/app.gamenative/CustomGames/<game>/` (+ `.gamenative` {"appId":N}); the app migrates it to `/data/data/app.gamenative/CustomGames/<game>/` on first launch. Files written as root need owner 10412 and SELinux `u:object_r:app_data_file:s0:c156,c257,c512,c768`.
 
 ## Inventory (verified)
 ### Phone (verified: `logs/phone_inventory.txt`, adb 14:25)
-- SM-S938B, build S938BXXUCDZIF, Android 17 (SDK 37), One UI 9.0, SoC SM8750 (8 Elite, 8 cores, Oryon; atomics, lrcpc, ilrcpc, i8mm, bf16).
-- Kernel 6.6.127-android15-8 (GKI, 4K pages), PAGE_SIZE 4096, VmallocTotal 257687552 kB (48-bit VA... to confirm via /proc/self/maps).
-- MemTotal 11,379,708 kB; MemAvailable ~6.1 GB at idle; zram0 12 GB swap (`ram_expand_size=8192` RAM Plus setting).
+- SM-S938B, build S938BXXUCDZIF, Android 17 (SDK 37), One UI 9.0, SoC SM8750 (8 Elite: 6×3.53 GHz + 2×4.47 GHz Oryon), Adreno830v2 max 1.2 GHz.
+- Kernel 6.6.127-android15-8 (GKI, 4K pages), PAGE_SIZE 4096.
+- MemTotal 11,379,708 kB; MemAvailable ~6.1 GB at idle; zram0 12 GB swap (`ram_expand_size=8192`), swappiness 100.
 - /data 218 GB, 123 GB free. Battery 100 %, 22.5 °C, USB powered.
-- Auto Blocker: `settings get secure auto_blocker_enabled` = null (adb install not yet tested).
-- Root: KernelSU (`me.weishu.kernelsu` manager, `ksud samsung-v2.2`), `su -c id` → uid 0 (verified 14:30 after user enabled it). ro.boot.flash.locked=1 / verifiedbootstate green as reported by props.
-- Wi-Fi IP 192.168.178.132. GOS/Game Booster installed (`com.samsung.android.game.gos`, `.gametools`, `.gamehome`).
+- Root: KernelSU **Jailbreak mode (LKM)** v32687-5 → root is lost on reboot: NEVER reboot. `su -c id` → uid 0 (verified 14:30). SELinux enforcing.
+- Wi-Fi IP 192.168.178.132. GOS/Game Booster installed.
+- Vulkan (Banners Turnip A8xx in container, `logs/vkprobe_banners.txt`): Mesa 27.0.0-devel 8972cf7, Vulkan 1.4.368, 177 ext, one 8334 MB heap (UMA). Has mesh_shader, descriptor_buffer, mutable_descriptor, atomic_int64, image_atomic_int64, subgroup_size_control, robustness2, memory_budget, BC textures. **Missing:** shaderFloat64, fragment_shader_barycentric, **external_memory_host** (matters for VICTORY_INPLACE / OpenExistingHeapFromAddress).
 ### PC (verified)
-- Ryzen AI 9 HX 470, Radeon 890M (RDNA 3.5, SM6.6 + mesh shaders capable), 27.6 GB RAM, Windows 11. No MSVC yet; rustup, gh, Python 3.12 installed via winget 14:30.
+- Ryzen AI 9 HX 470, Radeon 890M, 27.6 GB RAM, Windows 11. MSVC 14.44 + SDK 26100, Rust 1.98.1, gh, Python 3.12, WSL Ubuntu 24.04 (mingw-w64 13, meson 1.3.2, glslang 15.1).
 ### Dump (verified: `scripts/check_dump.sh .` → 104/104 layout entries present, non-empty)
-- ~209 GB in working dir. `game_scarlett_master.exe` 120,181,760 B.
+- ~209 GB. `game_scarlett_master.exe` 120,181,760 B.
 
-## Versions / URLs
-- VIctory-Belobug-AMD `4eb6cfd` — https://github.com/Belobug/VIctory-Belobug-AMD, toolchain Rust 1.98.1 x86_64-pc-windows-msvc.
+## Versions / URLs (sha256 in `work/downloads/sha256.txt`)
+- VIctory-Belobug-AMD `4eb6cfd` — https://github.com/Belobug/VIctory-Belobug-AMD, Rust 1.98.1 x86_64-pc-windows-msvc.
+- GameNative v1.4.1 apk sha256 4bd5ea97… https://github.com/utkarshdalal/GameNative/releases/tag/v1.4.1 (source tag commit 14c59053).
+- Banners-Turnip A8xx r3 sha256 36576a87… https://github.com/The412Banner/Banners-Turnip/releases/tag/v27.0.0-20261127-r3
+- vkd3d-proton v3.1 (4522cc1a) + patch `victory-s25` branch in WSL `~/vkd3d-proton`.
+- Also downloaded (unused yet): Proton 11.0-3 arm64ec wcp, FEX gn-9 wcp, StevenMXZ Turnip v40.
 
 ## Measurements
 (none yet)
@@ -38,12 +48,18 @@
 | 14:33 | `settings put global settings_enable_monitor_phantom_procs false` (was unset) | `settings delete global settings_enable_monitor_phantom_procs` |
 | 14:33 | `svc power stayon true` → `stay_on_while_plugged_in`=15 (was 0) | `settings put global stay_on_while_plugged_in 0` |
 | 14:37 | `adb tcpip 5555` (adbd also on TCP until reboot) | `adb usb` |
+| 14:55 | Installed app.gamenative 1.4.1 | `adb uninstall app.gamenative` |
+| 14:58 | `appops set app.gamenative MANAGE_EXTERNAL_STORAGE allow`; `dumpsys deviceidle whitelist +app.gamenative` | `appops set ... default`; `dumpsys deviceidle whitelist -app.gamenative` |
+| 15:07 | Added `contents/VKD3D/3.1-1`, `contents/adrenotools/BannersA8xx-r3` (+icd.json) in app data; container CUSTOM_GAME_1001 edited via `scripts/gn_container.py` | delete those dirs / reset container in app |
 
 ## Verified milestones / tests
-- 14:36 D3D12 probe on PC 890M (reference): FL 12_2, SM 6.8, MeshShaderTier 1, RBT 3, 1M-descriptor heap OK, mesh triangle PASS (`scripts/probe/d3d12probe.exe`).
-- 14:37 Wireless ADB verified: `adb connect 192.168.178.132:5555` + `shell getprop` OK, USB still attached.
-- 14:35 GitHub private repo https://github.com/frxncyyy/victory-s25 (whitelist .gitignore: no game content).
+- 14:36 D3D12 probe on PC 890M (reference): FL 12_2, SM 6.8, MeshShaderTier 1, RBT 3, 1M-descriptor heap OK, mesh triangle PASS.
+- 14:37 Wireless ADB verified (`adb connect 192.168.178.132:5555`).
+- 15:04 Probe on phone, stock GameNative (vkd3d 2.14.1 + wrapper Turnip Gen8 V30): `FAIL no D3D12 device`.
+- 15:08 Probe on phone, vkd3d 3.1 + Banners A8xx + forced FL12_2: FL 12_2, SM 6.8, RBT 3, 1M heap OK, but mesh tier faked → DispatchMesh NULL call (`logs/probe_*`).
+- 15:20 Without forcing: FL 12_1, SM 6.8, MeshShaderTier 0 (vkd3d barycentrics workaround).
 
 ## Open problems
-- P1 PC fork itself uses ~30 GB private + 10.5 GB VRAM; phone has ~6-7 GB usable. Massive memory cut required (hypothesis: mirrors/shadow copies dominate).
-- P2 Mesh shaders + SM6.6 bindless on Adreno 830 under vkd3d-proton: unknown, to survey.
+- P1 Memory: PC fork ~30 GB private + 10.5 GB VRAM; audit (`work/research/victory_audit.md`) estimates 11-15 GB floor with all switches; needs in-place title memory, which needs external_memory_host (missing on Turnip A8xx) or another way. Phone has ~6-7 GB usable.
+- P2 Fault-driven write tracking (~7k write-watch faults + ~500 guard faults per frame, ~100k mprotect/s) is very expensive under Wine+FEX; Android `vm.max_map_count` 65530 likely exceeded (root can raise it).
+- P3 Title shaders may need wave32 (Adreno wave64/128), fp64 (missing), barycentrics (missing).
