@@ -9,3 +9,4 @@
 - `0003-...patch` — `VICTORY_HOST_RDNA` must override the AMD device probe so the PC translates the phone's store (key 2c96d2af3d9f7f47); log the store build key; `VICTORY_BORDERLESS=1` borderless fullscreen title window (fixes white flicker under gamescope).
 - vkd3d-proton/0002 — dxil-spirv emits loop merge blocks with no terminator (invalid SPIR-V, crashes Mesa spirv_to_nir); add OpUnreachable.
 - turnip/0001 — when spirv_to_nir rejects a shader (dxil-spirv's invalid structured CFG), retry through the unstructured path + nir_lower_goto_ifs instead of failing the pipeline.
+- victory/0004 — idle host-list pool (512 lists / 256 MB) made configurable: each idle list keeps Turnip command-stream GPU memory on the phone.

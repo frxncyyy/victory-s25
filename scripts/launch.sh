@@ -7,6 +7,8 @@ export MSYS_NO_PATHCONV=1
 cd "$(dirname "$0")/.."
 A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"
 $A shell am force-stop app.gamenative; sleep 1
+# leftovers reparented to init (a victory.exe whose main thread exited kept 1.8 GB GPU + RAM, 18:06-18:35)
+$A push scripts/phone_kill_uid.sh /data/local/tmp/kill_uid.sh >/dev/null; $A shell "su -c 'sh /data/local/tmp/kill_uid.sh 10412'"; sleep 1
 $A shell "su -c 'pkill -f vlaunch.exe; pkill -f wineserver; pkill -f oomguard; pkill -f lmkprot'" 2>/dev/null
 $A shell "su -c 'setprop ctl.start lmkd'"; $A shell am kill-all
 $A shell "mkdir -p /sdcard/victory/logs; : > /sdcard/victory/keys.txt"
