@@ -1,0 +1,76 @@
+From bfb1fbac21b4d3932d1f79a9a64699fb84a8d71d Mon Sep 17 00:00:00 2001
+From: frxncyyy <99586620+frxncyyy@users.noreply.github.com>
+Date: Fri, 27 Nov 2026 18:55:46 +0100
+Subject: [PATCH] VICTORY_INPLACE_TOUCH: write each committed RW page once
+ before opening a heap on it (Wine write-watch pages stay
+ unpopulated/read-only; pinning drivers need real pages)
+
+---
+ crates/victory-gpu/src/inplace.rs | 49 +++++++++++++++++++++++++++++++
+ 1 file changed, 49 insertions(+)
+
+diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
+index 4bb00c4..5cb799f 100644
+--- a/crates/victory-gpu/src/inplace.rs
++++ b/crates/victory-gpu/src/inplace.rs
+@@ -231,8 +231,57 @@ pub(crate) enum From {
+     Section(usize),
+ }
+ 
++/// `VICTORY_INPLACE_TOUCH` (on unless `0`): before opening a heap on title
++/// memory, write every committed read-write page of it once (an atomic add
++/// of zero, which no concurrent title write can lose). Under Wine a page
++/// under write watching stays read-only and unpopulated until written, and
++/// a driver that pins the memory for the card (Turnip on KGSL pins user
++/// pages) then gets the shared zero page or nothing: the card would never
++/// see what the CPU writes. The write watch records each page as written
++/// once, as a title write would.
++fn touch_on() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_INPLACE_TOUCH").is_none_or(|v| v != "0"))
++}
++
++/// Writes every committed read-write page in `[at, at + bytes)` once (see
++/// [`touch_on`]); `bytes` 0 means the whole allocation at `at`.
++fn touch(at: usize, bytes: usize) {
++    let mut p = at;
++    loop {
++        let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
++        // SAFETY: a query of an address, into a local.
++        let n = unsafe { mem::VirtualQuery(p as *const c_void, &mut info, size_of_val(&info)) };
++        if n == 0 || (bytes == 0 && info.AllocationBase as usize != at) {
++            break;
++        }
++        let end = info.BaseAddress as usize + info.RegionSize;
++        let stop = if bytes == 0 { end } else { end.min(at + bytes) };
++        if info.State == mem::MEM_COMMIT && info.Protect == mem::PAGE_READWRITE {
++            let mut q = p & !0xfff;
++            while q < stop {
++                // SAFETY: a committed read-write page; an atomic add of zero
++                // changes no byte.
++                unsafe { std::sync::atomic::AtomicU8::from_ptr(q as *mut u8).fetch_add(0, Ordering::Relaxed) };
++                q += 0x1000;
++            }
++        }
++        if bytes != 0 && end >= at + bytes {
++            break;
++        }
++        p = end;
++    }
++}
++
+ /// Opens a heap on memory the process has.
+ pub(crate) fn open(device: &ID3D12Device, from: From) -> windows::core::Result<ID3D12Heap> {
++    if touch_on() {
++        match from {
++            From::Region(at) => touch(at, 0),
++            From::Part(at, bytes) => touch(at, bytes),
++            From::Section(_) => {}
++        }
++    }
+     // SAFETY: the calls take an address or a handle and check both
+     // themselves; a refusal is an error code.
+     unsafe {
+-- 
+2.56.1.windows.1
+

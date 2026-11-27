@@ -83,7 +83,12 @@ if [ "${1:-}" = "__worker" ]; then
    csvq() { local s=${1//\"/\'}; s=${s//$'\r'/}; printf '"%s"' "${s:0:300}"; }
    # ir3 / tu error text that precedes a crash (ir3_context_error is NORETURN
    # but UNREACHABLE is a no-op with NDEBUG, so it falls through and crashes)
-   tu_errmsg() { grep -o -m1 'Unhandled [a-z ]*: [A-Za-z0-9_]*\|ir3 compile failed.*\|Unsupported .*\|unhandled .*' "$1" | head -1; }
+   tu_errmsg() {
+      local m c
+      m=$(grep -o -m1 'Unhandled [a-z ]*: [A-Za-z0-9_]*\|ir3 compile failed.*\|unhandled .*' "$1" | head -1)
+      c=$(grep -o -m1 'Unsupported SPIR-V capability: [A-Za-z0-9_]*' "$1" | head -1)
+      [ -n "$m" ] && [ -n "$c" ] && m="$m [vtn: $c]"
+      echo "${m:-$c}"; }
    signame() { local n=$(( $1 - 128 )); local s; s=$(kill -l $n 2>/dev/null) || s=$n; echo "SIG$s"; }
    # first vtn failure message of the structured attempt, then of the unstructured retry
    vtn_msgs() { awk 'BEGIN{p=0; s=""; u=""}

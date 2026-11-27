@@ -11,3 +11,4 @@
 - turnip/0001 — when spirv_to_nir rejects a shader (dxil-spirv's invalid structured CFG), retry through the unstructured path + nir_lower_goto_ifs instead of failing the pipeline.
 - victory/0004 — idle host-list pool (512 lists / 256 MB) made configurable: each idle list keeps Turnip command-stream GPU memory on the phone.
 - turnip/0002 — VK_EXT_external_memory_host on KGSL (KGSL_USER_MEM_TYPE_ADDR import, probed at load): lets vkd3d-proton OpenExistingHeapFromAddress so VICTORY_INPLACE can use title memory in place on unified memory.
+- victory/0005 — before OpenExistingHeapFromAddress, touch every committed RW page (atomic add 0): under Wine write-watched pages are unpopulated/read-only and KGSL pins would get the zero page.
