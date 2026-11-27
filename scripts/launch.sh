@@ -10,7 +10,7 @@ $A shell am force-stop app.gamenative; sleep 1
 # leftovers reparented to init (a victory.exe whose main thread exited kept 1.8 GB GPU + RAM, 18:06-18:35)
 $A push scripts/phone_kill_uid.sh /data/local/tmp/kill_uid.sh >/dev/null; $A shell "su -c 'sh /data/local/tmp/kill_uid.sh 10412'"; sleep 1
 $A shell "su -c 'pkill -f vlaunch.exe; pkill -f wineserver; pkill -f oomguard; pkill -f lmkprot'" 2>/dev/null
-$A shell "su -c 'setprop ctl.start lmkd'"; $A shell am kill-all
+$A push scripts/phone_lmkd_tune.sh /data/local/tmp/lmkd_tune.sh >/dev/null; $A shell "su -c 'sh /data/local/tmp/lmkd_tune.sh'"; $A shell am kill-all
 $A shell "mkdir -p /sdcard/victory/logs; : > /sdcard/victory/keys.txt"
 $A push scripts/phone_wineserver_tmpfs.sh /data/local/tmp/wstmp.sh >/dev/null; $A shell "su -c 'sh /data/local/tmp/wstmp.sh'" | head -1   # Wine section files on tmpfs, not f2fs (STATUS 19:05)
 $A logcat -c

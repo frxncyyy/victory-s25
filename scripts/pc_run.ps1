@@ -1,6 +1,6 @@
 # Run VIctory natively on this PC (reference images, memory profile). Bounded: kills the game after -Seconds.
 # Usage: pwsh scripts\pc_run.ps1 -Seconds 300 [-Phone] [-Extra @{VICTORY_X='1'}]
-param([int]$Seconds = 240, [switch]$Phone, [hashtable]$Extra = @{}, [string]$Label = "pc")
+param([int]$Seconds = 240, [switch]$Phone, [hashtable]$Extra = @{}, [string]$Label = "pc", [string]$Exe = 'C:\Users\Pluto\Documents\work\victory\target\diag\victory.exe')
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -19,7 +19,7 @@ if ($Phone) { foreach ($k in @{ VICTORY_KEEP_FREED='0'; VICTORY_TEXTURE_KEEP='0'
 foreach ($k in $Extra.GetEnumerator()) { $base[$k.Key] = $k.Value }
 foreach ($k in $base.GetEnumerator()) { Set-Item "Env:$($k.Key)" $k.Value }
 $base.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content "$out\env.txt"
-$exe = 'C:\Users\Pluto\Documents\work\victory\target\diag\victory.exe'
+$exe = $Exe
 $p = Start-Process -FilePath $exe -ArgumentList @('run', "$root\game_scarlett_master.exe", '--execute', '--console', 'series-s') `
   -WorkingDirectory 'C:\Users\Pluto\Documents\work' -RedirectStandardOutput "$out\victory.log" -RedirectStandardError "$out\victory.err" -PassThru
 "pid $($p.Id)"
