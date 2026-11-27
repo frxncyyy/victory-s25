@@ -12,3 +12,4 @@
 - victory/0004 — idle host-list pool (512 lists / 256 MB) made configurable: each idle list keeps Turnip command-stream GPU memory on the phone.
 - turnip/0002 — VK_EXT_external_memory_host on KGSL (KGSL_USER_MEM_TYPE_ADDR import, probed at load): lets vkd3d-proton OpenExistingHeapFromAddress so VICTORY_INPLACE can use title memory in place on unified memory.
 - victory/0005 — before OpenExistingHeapFromAddress, touch every committed RW page (atomic add 0): under Wine write-watched pages are unpopulated/read-only and KGSL pins would get the zero page.
+- victory/0006 — VICTORY_INPLACE_VIEWS=1: page-pool view memory also opened in place on Wine/vkd3d (Windows refuses it; vkd3d just imports the host pointer); remaps let go via title_memory_freeing.
