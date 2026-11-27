@@ -1,7 +1,7 @@
 #!/bin/bash
 # Wait for the title's account picker (dark screen, mean luma < 45 in the centre) and press A until it is gone.
 export MSYS_NO_PATHCONV=1
-A="adb -s ${ADB_SERIAL:-R3CXC07ZCHW}"; PY=/c/Users/Pluto/AppData/Local/Programs/Python/Python312/python.exe
+A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"; PY=/c/Users/Pluto/AppData/Local/Programs/Python/Python312/python.exe
 T="$(cygpath -w /tmp)\pp.png"
 lum(){ $A exec-out screencap -p > /tmp/pp.png; $PY -I -c "from PIL import Image,ImageStat;im=Image.open(r'$T').convert('L').crop((600,200,1700,900));print(int(ImageStat.Stat(im).mean[0]))"; }
 for i in $(seq 1 40); do

@@ -3,7 +3,7 @@
 # Frees memory first (am kill-all: background processes only), then keeps all GameNative processes protected
 # from lmkd (oom_score_adj -900 re-applied every 1 s for 30 min; process-local, gone when they exit).
 export MSYS_NO_PATHCONV=1
-A="adb -s ${ADB_SERIAL:-R3CXC07ZCHW}"
+A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"
 $A shell am force-stop app.gamenative; sleep 1
 $A shell "su -c 'pkill -f vlaunch.exe; pkill -f wineserver; pkill -f oomguard'" 2>/dev/null
 $A shell am kill-all

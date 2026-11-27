@@ -2,7 +2,7 @@
 # Launch the D3D12 probe (custom game 1001) through GameNative via intent, wait, collect results.
 # Output: logs/probe_<ts>/{d3d12probe.txt,vkd3d.log,logcat.txt,screen.png}
 export MSYS_NO_PATHCONV=1
-A="adb -s ${ADB_SERIAL:-R3CXC07ZCHW}"
+A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"
 TS=$(date +%Y%m%d_%H%M%S); OUT="$(dirname "$0")/../logs/probe_$TS"; mkdir -p "$OUT"
 G=/data/data/app.gamenative/CustomGames/d3d12probe
 PFX=/data/data/app.gamenative/files/imagefs_shared/home/xuser-CUSTOM_GAME_1001/.wine/drive_c

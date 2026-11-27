@@ -3,7 +3,7 @@
 # Usage (in WSL): bash build_turnip.sh [extra patch files from patches/turnip/ applied after Banners' own]
 set -e
 sudo -n DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ninja-build patchelf unzip flex bison git perl python3-pip glslang-tools curl zip patch >/dev/null
-pip3 install -q --break-system-packages meson mako >/dev/null 2>&1 || true
+[ -x ~/mvenv/bin/meson ] || { python3 -m venv ~/mvenv && ~/mvenv/bin/pip install -q meson==1.9.1 mako pyyaml packaging; }
 cd ~
 [ -d banners-a8xx ] || git clone -q -b A8xx https://github.com/The412Banner/Banners-Turnip banners-a8xx
 cd banners-a8xx
@@ -11,5 +11,5 @@ export BUILD_VERSION=vs25 EXTRA_PATCH="patches/tu8_kgsl_26.patch" EXTRA_SCRIPT="
 [ -d turnip_workdir/mesa/.git ] && export SKIP_SOURCE_DOWNLOAD=1
 for p in "$@"; do mkdir -p ourpatches; cp "$p" ourpatches/; done
 export OUR_PATCHES="$(ls -d ~/banners-a8xx/ourpatches/*.patch 2>/dev/null | tr '\n' ' ')"
-PATH="$HOME/.local/bin:$PATH" bash ./build_turnip.sh 2>&1 | tail -30
+PATH="$HOME/mvenv/bin:$HOME/.local/bin:$PATH" bash ./build_turnip.sh 2>&1 | tail -30
 ls -la turnip_workdir/*.zip

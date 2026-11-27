@@ -1,7 +1,7 @@
 #!/bin/bash
 # Sample phone memory every N s into logs/mem_<ts>.csv: victory RSS/swap, MemAvailable, SwapFree, lmk kills, battery temp/level.
 export MSYS_NO_PATHCONV=1
-A="adb -s ${ADB_SERIAL:-R3CXC07ZCHW}"; N=${1:-10}; DUR=${2:-1800}
+A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"; N=${1:-10}; DUR=${2:-1800}
 F="$(cd "$(dirname "$0")/.." && pwd)/logs/mem_$(date +%Y%m%d_%H%M%S).csv"
 echo "time,victory_rss_mb,victory_swap_mb,memavail_mb,swapfree_mb,lmk_kills,batt_temp_c,batt_level" > "$F"; echo "$F"
 END=$(( $(date +%s) + DUR ))

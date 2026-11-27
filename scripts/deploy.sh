@@ -3,7 +3,7 @@
 # Usage: deploy.sh [diag|release]
 export MSYS_NO_PATHCONV=1
 PROFILE=${1:-diag}
-A="adb -s ${ADB_SERIAL:-R3CXC07ZCHW}"
+A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"
 ROOT='C:\Users\Pluto\Documents\ccc'
 G=/data/data/app.gamenative/CustomGames/victory
 CTX=u:object_r:app_data_file:s0:c156,c257,c512,c768

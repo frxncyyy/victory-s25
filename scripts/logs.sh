@@ -2,7 +2,7 @@
 # Pull VIctory log (latest), vkd3d log, crashes, filtered logcat and meminfo into logs/run_<ts>/.
 # Usage: logs.sh [label]
 export MSYS_NO_PATHCONV=1
-A="adb -s ${ADB_SERIAL:-R3CXC07ZCHW}"
+A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"
 OUT="$(cd "$(dirname "$0")/.." && pwd)/logs/run_$(date +%Y%m%d_%H%M%S)${1:+_$1}"; mkdir -p "$OUT"; W=$(cygpath -w "$OUT")
 L=$($A shell "cat /sdcard/victory/logs/latest.txt 2>/dev/null" | tr -d '\r' | tr '\\' '/' | xargs -r basename)
 [ -n "$L" ] && $A pull "/sdcard/victory/logs/$L" "$W\victory.log" >/dev/null 2>&1

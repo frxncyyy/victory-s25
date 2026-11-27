@@ -4,7 +4,7 @@
 # Usage: deploy_vkd3d.sh <x86_64|arm64ec> [PROFILE_DIR=3.1-1]
 export MSYS_NO_PATHCONV=1
 ARCH=${1:-x86_64}; PROF=${2:-3.1-1}
-A="adb -s ${ADB_SERIAL:-R3CXC07ZCHW}"
+A="adb -s ${ADB_SERIAL:-192.168.178.132:5555}"
 CTX=u:object_r:app_data_file:s0:c156,c257,c512,c768
 STAGE='C:\Users\Pluto\Documents\ccc\logs\vkd3d_stage'
 wsl -d Ubuntu-24.04 -- bash -c "rm -rf /mnt/c/Users/Pluto/Documents/ccc/logs/vkd3d_stage && mkdir -p /mnt/c/Users/Pluto/Documents/ccc/logs/vkd3d_stage/system32 /mnt/c/Users/Pluto/Documents/ccc/logs/vkd3d_stage/syswow64 && cp ~/vkd3d-out/$ARCH/d3d12*.dll /mnt/c/Users/Pluto/Documents/ccc/logs/vkd3d_stage/system32/ && cp ~/vkd3d-out/i686/d3d12*.dll /mnt/c/Users/Pluto/Documents/ccc/logs/vkd3d_stage/syswow64/" || exit 1

@@ -8,7 +8,7 @@ Prints the resulting envVars/dxwrapper/graphics fields. Keeps owner/SELinux cont
 """
 import json, subprocess, sys, os, tempfile
 
-SERIAL = os.environ.get("ADB_SERIAL", "R3CXC07ZCHW")
+SERIAL = os.environ.get("ADB_SERIAL", "192.168.178.132:5555")
 BASE = "/data/data/app.gamenative/files/imagefs_shared/home"
 
 
