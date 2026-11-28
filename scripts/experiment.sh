@@ -24,7 +24,7 @@ WD=""; GP=""; start=$(date +%s); SEEN=0
 ( while true; do bash scripts/key.sh Enter:20000 >/dev/null 2>&1; done ) & AH=$!
 while [ $(( $(date +%s) - start )) -lt $MAX_WAIT_S ]; do
   grep -q "victory gone" $OUT/run.txt && { echo "victory gone before gameplay"; break; }
-  T=$(bt temperature); if [ "${T:-0}" -gt 450 ]; then echo "temp $T > 45 C: stop"; break; fi
+  # heat stop removed (user 15:21 "remove the heat guard"); phone_unthrottle.sh keeps the 115 C near-trip release.
   [ -z "$WD" ] && WD=$(grep -o 'logs/watch_[0-9_]*' $OUT/run.txt | head -1)
   if [ -n "$WD" ]; then
     FILES=($(ls $WD/*.png 2>/dev/null)); N=${#FILES[@]}
