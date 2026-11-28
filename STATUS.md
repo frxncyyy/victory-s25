@@ -7,7 +7,7 @@
 - **Running:** control run (M23 config + noubwc, ih3 x64, base settings) after the base_prefix registry fix (D20) -> then aggressive ARM64EC run.
 - **Next:** lock lighting → `scripts/phaseb_series.sh configs/phaseb_series1.txt` (F0 base, F1 low settings, F2 RENDER_SCALE 0.5, then ranked speed levers). Target 5-10 fps.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 15:38 (CPU cap lifted via cpufreq_limit, reboot+wine registry repair, ports dropped, M25b running). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 16:06 (post-reboot assert root cause = registry Audio=pulse, fixed; control run going). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D21 (16:04) REAL ROOT CAUSE of the post-reboot ~25 s title assert: the registry copied from container 1001 has HKCU\Software\Wine\Drivers "Audio"="pulse" (1001 uses pulseaudio) -> PulseAudio never drains the title's audio stream -> stream-write overflow int3 at title+0x4dcbc9d (= D9). GameNative writes the audio driver into the registry only at container creation. Fix: 1001 registry (has the DXVK/vkd3d DllOverrides) with "Audio"="alsa". The base_prefix registry (D20) avoided the assert only because it has no D3D overrides -> wined3d/builtin d3d12 (white screen, crash in wined3d).
