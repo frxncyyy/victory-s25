@@ -1,0 +1,96 @@
+From 7947e50d8e645b3d6c7397fc53aa9b40bd44a67b Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 01:10:33 +0100
+Subject: [PATCH] VICTORY_TAIL_COMMITTED=1: tail windows end where the title's
+ committed read-write memory ends (64 KiB-aligned) instead of at the 4 MiB
+ cell end, so they are smaller and can be opened in place
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/inplace.rs | 24 ++++++++++++++++++++++++
+ crates/victory-gpu/src/shadow.rs  | 27 ++++++++++++++++++++++++++-
+ 2 files changed, 50 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
+index 8ee77db..79fd143 100644
+--- a/crates/victory-gpu/src/inplace.rs
++++ b/crates/victory-gpu/src/inplace.rs
+@@ -740,6 +740,30 @@ pub(crate) fn private_whole(at: usize, len: usize) -> bool {
+ /// committed read-write regions, private or mapped (the page pool maps each
+ /// 64 KiB page as a view of its own, so a window spans several). The host
+ /// (vkd3d-proton on Wine) imports the range as one host pointer.
++/// victory-s25: the end of the run of committed read-write regions (private or mapped) that
++/// begins at `at`, at most `limit`; `at` itself if the page at `at` is not one. For
++/// `VICTORY_TAIL_COMMITTED=1` (`crate::shadow`): a tail window then stops where the title's
++/// memory stops instead of reaching reserved pages it never committed.
++pub(crate) fn committed_rw_end(at: usize, limit: usize) -> usize {
++    let mut p = at;
++    while p < limit {
++        // SAFETY: plain data filled in by the query.
++        let mut info: mem::MEMORY_BASIC_INFORMATION = unsafe { std::mem::zeroed() };
++        // SAFETY: a valid out pointer of the right size.
++        let n = unsafe { mem::VirtualQuery(p as *const c_void, &mut info, size_of_val(&info)) };
++        if n == 0
++            || info.State != mem::MEM_COMMIT
++            || !(info.Type == mem::MEM_PRIVATE || info.Type == mem::MEM_MAPPED)
++            || info.Protect != mem::PAGE_READWRITE
++            || info.RegionSize == 0
++        {
++            break;
++        }
++        p = (info.BaseAddress as usize).saturating_add(info.RegionSize);
++    }
++    p.min(limit)
++}
++
+ fn committed_rw_run(at: usize, len: usize) -> bool {
+     let end = at.saturating_add(len);
+     let mut p = at;
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 3705962..899c569 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -5882,7 +5882,25 @@ const TAIL_STEP: u64 = 256 << 10;
+ fn tail_of(address: u64, end: u64) -> (u64, u64) {
+     let (cell, len) = window_of(address, end, WINDOW);
+     let start = address & !(TAIL_STEP - 1);
+-    (start, cell + len - start)
++    let cell_end = cell + len;
++    if tail_committed() {
++        // victory-s25: stop where the title's committed read-write memory stops (rounded down to
++        // 64 KiB, so the window can be opened in place), never short of the ask itself.
++        let e = crate::inplace::committed_rw_end(start as usize, cell_end as usize) as u64;
++        let aligned = e & !((64 << 10) - 1);
++        let e = if aligned > address { aligned } else { e.max((address + 1).min(cell_end)) };
++        return (start, e.max(address + 1).min(cell_end) - start);
++    }
++    (start, cell_end - start)
++}
++
++/// victory-s25: `VICTORY_TAIL_COMMITTED=1` (with `VICTORY_WINDOW_TAILS=1`): a tail window ends
++/// at the end of the committed read-write run it starts in, not at its 4 MiB cell's end. Phone
++/// run r7: 440 asks without a length held 1,086 MB of tails, and in place turned windows down
++/// because they reached reserved pages (state MEM_RESERVE) the title never committed.
++fn tail_committed() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_TAIL_COMMITTED").is_some_and(|v| v == "1"))
+ }
+ 
+ /// Of `windows` (start, bytes), the one an ask of `[address, end)` that
+@@ -5931,6 +5949,13 @@ fn cover(windows: impl Iterator<Item = (u64, u64)>) -> u64 {
+ fn longest_tail(windows: impl Iterator<Item = (u64, u64)>, address: u64, end: u64) -> Option<(u64, u64)> {
+     let (cell, len) = window_of(address, end, WINDOW);
+     let step = address & !(TAIL_STEP - 1);
++    if tail_committed() {
++        // Tails end where committed memory ends: any tail of this cell that starts at or below
++        // the ask's step and reaches past the ask's first byte holds it; the longest is taken.
++        return windows
++            .filter(|&(start, bytes)| start >= cell && start <= step && start + bytes > address && start + bytes <= cell + len)
++            .max_by_key(|&(start, bytes)| (start + bytes, std::cmp::Reverse(start)));
++    }
+     windows
+         .filter(|&(start, bytes)| start >= cell && start <= step && start + bytes == cell + len)
+         .min()
+-- 
+2.56.1.windows.1
+
