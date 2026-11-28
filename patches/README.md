@@ -151,3 +151,4 @@ All 117 are upstream commits (no local changes); `git am` onto 8b48f0e gives exa
 - razda/0015 — VICTORY_GUARD_HOT_SLACK_MS (was a fixed 50 ms) and VICTORY_GUARD_HOT up to 5 s: hot guard blocks can actually stay open on the slow phone.
 - razda/0016 — VICTORY_WC_NO_BACK_HOST=1 (with VICTORY_WC_NO_BACK=1): shader writes to write-combined title memory skip snapshot/compare/copy-back in host-memory copies (risky; measure with VICTORY_WC_STATS=1).
 - razda/0017 — VICTORY_WATCH_REST keeps Wine's one-call reset where nothing rests.
+- razda/0018 — VICTORY_NO_TITLE_WATCHDOG also patches the watchdog's heartbeat path (je at +0x2215c70: 30 s without the main loop's heartbeat → deliberate crash; phone r15 died there in a loading stall).

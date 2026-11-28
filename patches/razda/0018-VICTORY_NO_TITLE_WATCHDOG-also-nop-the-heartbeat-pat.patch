@@ -1,0 +1,155 @@
+From 2b34f7a85a5d4073a8ae86f130902208121322cf Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 03:06:15 +0100
+Subject: [PATCH] VICTORY_NO_TITLE_WATCHDOG: also nop the heartbeat path (je
+ +0x2215c70: 30 s without the main loop's heartbeat -> deliberate crash; phone
+ r15)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-loader/src/watchdog.rs | 114 +++++++++++++++++---------
+ 1 file changed, 76 insertions(+), 38 deletions(-)
+
+diff --git a/crates/victory-loader/src/watchdog.rs b/crates/victory-loader/src/watchdog.rs
+index 705009b..c3f4f42 100644
+--- a/crates/victory-loader/src/watchdog.rs
++++ b/crates/victory-loader/src/watchdog.rs
+@@ -10,59 +10,97 @@
+ //! unhandled 0xc0000005 at +0x29e0880 from +0x2215c35, the title's main thread gone, frames
+ //! stopped). RAZDA's docs name the same watchdog (30 s) for pipelines made on title threads.
+ //!
+-//! The patch: the `jae` at +0x2215bdc (`73 2e`) becomes two `nop`s, so the comparison never
+-//! leads to the crash. Compared byte for byte first and left alone if the bytes differ.
++//! The patch: both jumps to the crash (see [`SITES`]) become two `nop`s. Each site is compared
++//! byte for byte first and left alone if the bytes differ.
+ 
+-/// The bytes from +0x2215bca (call of the check, test, the compare, the jae, the loop step).
+-pub const AT: usize = 0x2215bca;
+-pub const BYTES: [u8; 23] = [
+-    0xb9, 0xd6, 0xe1, 0xae, 0x89, // mov ecx, 0x89aee1d6
+-    0xe8, 0x9c, 0xe2, 0x7b, 0xfe, // call +0x9d3e70
+-    0x84, 0xc0, // test al, al
+-    0x74, 0x06, // je +0x2215bde
+-    0xc5, 0x78, 0x2e, 0xc7, // vucomiss xmm8, xmm7
+-    0x73, 0x2e, // jae +0x2215c0c (the deliberate crash)
+-    0x48, 0xff, 0xc7, // inc rdi
++/// A place to patch: where its compared bytes start, the bytes, and the offset of the 2-byte
++/// conditional jump (to `nop nop`) within them.
++struct Site {
++    at: usize,
++    bytes: &'static [u8],
++    jump: usize,
++    what: &'static str,
++}
++
++/// The two ways the watchdog reaches its deliberate crash (+0x2215c0c / +0x2215c16):
++/// - per entry: elapsed seconds at or past the threshold (`jae` at +0x2215bdc; run r8);
++/// - the main loop's heartbeat (+0x71b6338) unchanged for 30 one-second sleeps (`dec ebp; je
++///   +0x2215c76` at +0x2215c70; run r15 died there after a 30 s loading stall). With the `je`
++///   gone the count goes on below zero and is set to 30 again whenever the heartbeat moves.
++const SITES: [Site; 2] = [
++    Site {
++        at: 0x2215bca,
++        bytes: &[
++            0xb9, 0xd6, 0xe1, 0xae, 0x89, // mov ecx, 0x89aee1d6
++            0xe8, 0x9c, 0xe2, 0x7b, 0xfe, // call +0x9d3e70
++            0x84, 0xc0, // test al, al
++            0x74, 0x06, // je +0x2215bde
++            0xc5, 0x78, 0x2e, 0xc7, // vucomiss xmm8, xmm7
++            0x73, 0x2e, // jae +0x2215c0c (the deliberate crash)
++            0x48, 0xff, 0xc7, // inc rdi
++        ],
++        jump: 18,
++        what: "jae at +0x2215bdc",
++    },
++    Site {
++        at: 0x2215c5d,
++        bytes: &[
++            0x48, 0x8b, 0x05, 0xd4, 0x06, 0xfa, 0x04, // mov rax, [+0x71b6338] (the heartbeat)
++            0xbb, 0x1e, 0x00, 0x00, 0x00, // mov ebx, 30
++            0x49, 0x39, 0xc7, // cmp r15, rax
++            0x75, 0xd6, // jne +0x2215c44 (it moved)
++            0xff, 0xcd, // dec ebp
++            0x74, 0x04, // je +0x2215c76 (30 s without it: the deliberate crash)
++            0x89, 0xeb, // mov ebx, ebp
++        ],
++        jump: 19,
++        what: "je at +0x2215c70",
++    },
+ ];
+-/// Offset of the `jae` within [`BYTES`].
+-const JAE: usize = 18;
+ 
+ /// Whether `VICTORY_NO_TITLE_WATCHDOG=1`.
+ pub fn asked() -> bool {
+     std::env::var("VICTORY_NO_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "1")
+ }
+ 
+-/// Turns the watchdog's `jae` into `nop nop` in the image of `size` bytes at `base`. What
+-/// became of it, in words.
++/// Turns the watchdog's jumps to its crash into `nop nop` in the image of `size` bytes at
++/// `base`. What became of each, in words.
+ ///
+ /// # Safety
+ /// The image stays mapped and no thread runs its code yet.
+ #[cfg(windows)]
+-pub unsafe fn apply(base: usize, size: usize) -> &'static str {
++pub unsafe fn apply(base: usize, size: usize) -> String {
+     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+-    if AT.checked_add(BYTES.len()).is_none_or(|end| end > size) {
+-        return "outside the image: left alone";
+-    }
+-    let at = base + AT;
+-    // SAFETY: inside the mapped image (checked above).
+-    let there = unsafe { std::slice::from_raw_parts(at as *const u8, BYTES.len()) };
+-    if there != BYTES {
+-        return "bytes differ (another build of the title?): left alone";
+-    }
+-    let jae = at + JAE;
+-    let mut old = 0u32;
+-    // SAFETY: two bytes inside the mapped image; protection restored below.
+-    unsafe {
+-        if VirtualProtect(jae as *const _, 2, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
+-            return "VirtualProtect failed: left alone";
++    let mut said = Vec::new();
++    for site in &SITES {
++        if site.at.checked_add(site.bytes.len()).is_none_or(|end| end > size) {
++            said.push(format!("{}: outside the image, left alone", site.what));
++            continue;
++        }
++        let at = base + site.at;
++        // SAFETY: inside the mapped image (checked above).
++        let there = unsafe { std::slice::from_raw_parts(at as *const u8, site.bytes.len()) };
++        if there != site.bytes {
++            said.push(format!("{}: bytes differ (another build of the title?), left alone", site.what));
++            continue;
++        }
++        let jump = at + site.jump;
++        let mut old = 0u32;
++        // SAFETY: two bytes inside the mapped image; protection restored below.
++        unsafe {
++            if VirtualProtect(jump as *const _, 2, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
++                said.push(format!("{}: VirtualProtect failed, left alone", site.what));
++                continue;
++            }
++            std::ptr::write_volatile(jump as *mut u8, 0x90);
++            std::ptr::write_volatile((jump + 1) as *mut u8, 0x90);
++            let mut ignored = 0u32;
++            VirtualProtect(jump as *const _, 2, old, &mut ignored);
++            FlushInstructionCache(GetCurrentProcess(), jump as *const _, 2);
+         }
+-        std::ptr::write_volatile(jae as *mut u8, 0x90);
+-        std::ptr::write_volatile((jae + 1) as *mut u8, 0x90);
+-        let mut ignored = 0u32;
+-        VirtualProtect(jae as *const _, 2, old, &mut ignored);
+-        FlushInstructionCache(GetCurrentProcess(), jae as *const _, 2);
++        said.push(format!("{} -> nop nop", site.what));
+     }
+-    "patched (jae at +0x2215bdc -> nop nop)"
++    format!("patched: {}", said.join("; "))
+ }
+-- 
+2.56.1.windows.1
+
