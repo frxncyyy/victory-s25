@@ -9,7 +9,7 @@
 - **Ready, not deployed (waiting for the SSD):** razda-dev 7947e50 = f890e2a + VICTORY_TAIL_COMMITTED (razda/0012). Plan: r8 = deployed f890e2a with VICTORY_NO_DOUBLES=1 only (image test); r9 = + exe 7947e50 + VICTORY_TAIL_COMMITTED=1 (memory test).
 - **Then:** memory (GPU 5-6.9 GB: windows 2.6 GB over 1.4 GB of title memory, unsized asks 1.1 GB, textures 1.2 GB) → swap thrash → 10-min survival + speed.
 - **Blockers:** none. Speed target 5-10 fps (user). Subagent on RAZDA CPU costs. PC safety rules D13 (pc_guard.ps1).
-- **Last Telegram report:** 02:50. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 03:25. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D14 (02:12) VICTORY_INPLACE=0: in-place title memory breaks the 3D image on Turnip/KGSL (r7-r9 read-only pins, r11 writable pins: black); without it the prologue renders (r10).
