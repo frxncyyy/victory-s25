@@ -1,0 +1,69 @@
+From 2e57303630ccb1b06cafd6e5f2f7de43d1dbd514 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 20:26:46 +0100
+Subject: [PATCH] command: UAV barriers leave the clear stage and transfer
+ writes out of their source half when no native UAV clear is pending
+ (VKD3D_UAV_BARRIER_NO_CLEAR_SRC=1; off by default)
+
+UNORDERED_ACCESS names VK_PIPELINE_STAGE_2_CLEAR_BIT and VK_ACCESS_2_TRANSFER_WRITE_BIT because a UAV may be cleared natively; list->cmd.clear_uav_pending says whether one was recorded since the last UAV barrier. Without one no transfer write can be pending, and the source half needs only the shader stages. On Turnip a transfer-write source is a CCU write, whose clean and invalidate otherwise come with every UAV barrier (about 900 a frame in the title). The destination half is unchanged.
+---
+ libs/vkd3d/command.c | 36 ++++++++++++++++++++++++++++++++----
+ 1 file changed, 32 insertions(+), 4 deletions(-)
+
+diff --git a/libs/vkd3d/command.c b/libs/vkd3d/command.c
+index c6f6ee8..71b9a34 100644
+--- a/libs/vkd3d/command.c
++++ b/libs/vkd3d/command.c
+@@ -13982,6 +13982,16 @@ static bool d3d12_command_list_check_resource_barrier_trivial_copy_resource(
+     return true;
+ }
+ 
++static bool vkd3d_uav_barrier_no_clear_src(void)
++{
++    static int on = -1;
++    char env[8];
++
++    if (on < 0)
++        on = vkd3d_get_env_var("VKD3D_UAV_BARRIER_NO_CLEAR_SRC", env, sizeof(env)) && env[0] == '1';
++    return on;
++}
++
+ static void STDMETHODCALLTYPE d3d12_command_list_ResourceBarrier(d3d12_command_list_iface *iface,
+         UINT barrier_count, const D3D12_RESOURCE_BARRIER *barriers)
+ {
+@@ -14209,10 +14219,28 @@ static void STDMETHODCALLTYPE d3d12_command_list_ResourceBarrier(d3d12_command_l
+ 
+                 assert(state_mask);
+ 
+-                vk_access_and_stage_flags_from_d3d12_resource_state(list, preserve_resource,
+-                        state_mask, list->vk_queue_flags,
+-                        &batch.vk_memory_barrier.srcStageMask,
+-                        &batch.vk_memory_barrier.srcAccessMask);
++                {
++                    VkPipelineStageFlags2 src_stages = 0;
++                    VkAccessFlags2 src_access = 0;
++
++                    vk_access_and_stage_flags_from_d3d12_resource_state(list, preserve_resource,
++                            state_mask, list->vk_queue_flags, &src_stages, &src_access);
++
++                    /* victory-s25 (VKD3D_UAV_BARRIER_NO_CLEAR_SRC=1): UNORDERED_ACCESS names the clear stage
++                     * and transfer writes because a UAV may be cleared natively. When no native UAV clear was
++                     * recorded since the last UAV barrier (clear_uav_pending), no such write can be pending and
++                     * the source half needs only the shader stages. On Turnip a transfer-write source is a CCU
++                     * write, whose clean and invalidate otherwise come with every UAV barrier. The destination
++                     * half is unchanged, so a later clear is still ordered after the shaders' writes. */
++                    if (vkd3d_uav_barrier_no_clear_src() && !list->cmd.clear_uav_pending)
++                    {
++                        src_stages &= ~VK_PIPELINE_STAGE_2_CLEAR_BIT;
++                        src_access &= ~VK_ACCESS_2_TRANSFER_WRITE_BIT;
++                    }
++
++                    batch.vk_memory_barrier.srcStageMask |= src_stages;
++                    batch.vk_memory_barrier.srcAccessMask |= src_access;
++                }
+ 
+                 vk_access_and_stage_flags_from_d3d12_resource_state(list, preserve_resource,
+                         state_mask, list->vk_queue_flags,
+-- 
+2.43.0
+
