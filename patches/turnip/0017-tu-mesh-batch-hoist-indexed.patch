@@ -1,0 +1,280 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -131,17 +131,29 @@
+  * closed by anything else recorded in the pass (another draw, a barrier, a
+  * clear, a query) and at the pass's end. Off by default.
+  */
+-static inline bool
++/* Patch 0017: TU_MESH_BATCH=2 also batches indexed (0013) draws and, with
++ * TU_MESH_RING=2, puts each batch's block of computes in front of the render
++ * pass (the pass no longer counts as having mesh draws, so it may run in
++ * GMEM); those batches' records use the second ring alone for the whole
++ * pass, every other mesh draw the first. */
++static inline int
+ tu_mesh_batch(void)
+ {
+    static int on = -1;
+    if (on < 0) {
+       const char *e = getenv("TU_MESH_BATCH");
+-      on = e && e[0] == '1';
++      on = (e && (e[0] == '1' || e[0] == '2')) ? e[0] - '0' : 0;
+    }
+    return on;
+ }
+ 
++/* Batches put in front of their render pass (TU_MESH_BATCH=2 with two rings). */
++static inline bool
++tu_mesh_hoist(void)
++{
++   return tu_mesh_batch() == 2 && tu_mesh_rings() == 2;
++}
++
+ static inline bool
+ tu_mesh_indexed(void)
+ {
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -643,6 +643,13 @@
+    uint32_t *mesh_batch_start;
+    uint32_t *mesh_batch_cur;
+    uint32_t *mesh_batch_end;
++   /* Patch 0017: the open batch's block lies in front of the pass; such
++    * blocks of the pass so far (iova, dwords) and the ring they take. */
++   bool mesh_batch_hoisted;
++   uint32_t mesh_hoist_count;
++   uint32_t mesh_hoist_alloc;
++   uint64_t mesh_hoist_iova[64];
++   uint32_t mesh_hoist_dwords[64];
+    bool msaa_disable;
+    tu_lrz_blend_status lrz_blend_status;
+    bool disable_fs;
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -4238,6 +4238,21 @@
+ 
+    tu_autotune::rp_key_opt rp_key = cmd_buffer->device->autotune->emit_preempt_latency_tracking_rp_hash(cmd_buffer);
+ 
++   /* victory-s25 (patch 0017): the pass's batches of mesh computes, after
++    * whatever read the second ring before has finished. */
++   tu_mesh_batch_flush(cmd_buffer);
++   if (cmd_buffer->state.mesh_hoist_count) {
++      tu_cs_emit_wfi(&cmd_buffer->cs);
++      for (uint32_t i = 0; i < cmd_buffer->state.mesh_hoist_count; i++) {
++         tu_cs_emit_pkt7(&cmd_buffer->cs, CP_INDIRECT_BUFFER, 3);
++         tu_cs_emit_qw(&cmd_buffer->cs, cmd_buffer->state.mesh_hoist_iova[i]);
++         tu_cs_emit(&cmd_buffer->cs, cmd_buffer->state.mesh_hoist_dwords[i]);
++      }
++      cmd_buffer->state.mesh_hoist_count = 0;
++      cmd_buffer->state.mesh_hoist_alloc = 0;
++      cmd_buffer->state.compute_program_stale = true;
++   }
++
+    tu_autotune::rp_ctx_t rp_ctx = NULL;
+    if (use_sysmem_rendering(cmd_buffer, &rp_ctx, rp_key))
+       tu_cmd_render_sysmem<CHIP>(cmd_buffer, rp_ctx);
+@@ -10726,6 +10741,41 @@
+    tu_mesh_emit_cp_barrier<CHIP>(cmd, cs);
+ }
+ 
++#include "util/os_time.h"
++#include "util/log.h"
++
++/* victory-s25 (patch 0017): batch counters, logged every 5 s: batches
++ * (in the stream, in front of the pass), batched draws, block dwords used,
++ * and draws not batched by reason. */
++enum {
++   TU_MB_BATCHES, TU_MB_HOISTED, TU_MB_DRAWS, TU_MB_DWORDS,
++   TU_MB_NO_INDIRECT, TU_MB_NO_TASK, TU_MB_NO_PRED, TU_MB_NO_SIZE, TU_MB_NO_LIST,
++   TU_MB_COUNT
++};
++static uint64_t tu_mb_stats[TU_MB_COUNT];
++
++static void
++tu_mb_count(unsigned which, uint64_t n)
++{
++   p_atomic_add(&tu_mb_stats[which], n);
++   static uint64_t last = 0;
++   uint64_t now = os_time_get_nano();
++   uint64_t was = p_atomic_read(&last);
++   if (now - was < 5000000000ull || p_atomic_cmpxchg(&last, was, now) != was)
++      return;
++   uint64_t s[TU_MB_COUNT];
++   for (unsigned i = 0; i < TU_MB_COUNT; i++)
++      s[i] = p_atomic_xchg(&tu_mb_stats[i], 0);
++   mesa_logi("tu mesh batch (5 s): %" PRIu64 " batches (%" PRIu64 " in front of the pass), "
++             "%" PRIu64 " draws, %.1f draws/batch, %" PRIu64 " block dwords; not batched: "
++             "indirect %" PRIu64 ", task %" PRIu64 ", predication %" PRIu64 ", too big %" PRIu64 ", "
++             "no room for the index list %" PRIu64,
++             s[TU_MB_BATCHES], s[TU_MB_HOISTED], s[TU_MB_DRAWS],
++             s[TU_MB_BATCHES] ? (double) s[TU_MB_DRAWS] / s[TU_MB_BATCHES] : 0.0,
++             s[TU_MB_DWORDS], s[TU_MB_NO_INDIRECT], s[TU_MB_NO_TASK], s[TU_MB_NO_PRED],
++             s[TU_MB_NO_SIZE], s[TU_MB_NO_LIST]);
++}
++
+ /* victory-s25 (patch 0016): batches of direct mesh draws (TU_MESH_BATCH). */
+ #define TU_MESH_BATCH_DWORDS 16000
+ 
+@@ -10746,12 +10796,24 @@
+                        cmd->state.mesh_batch_end, tu_mesh_batch_cur_iova(cmd), true);
+    /* The batch's records are written before the draws behind the block. */
+    tu_cs_emit_wfi(&ext);
++   tu_mb_count(TU_MB_BATCHES, 1);
++   tu_mb_count(TU_MB_DWORDS, (uint64_t) (ext.cur - cmd->state.mesh_batch_start));
++   cmd->state.mesh_batch_open = false;
++   if (cmd->state.mesh_batch_hoisted) {
++      /* Called in front of the pass (tu_cmd_render). */
++      uint32_t n = cmd->state.mesh_hoist_count++;
++      cmd->state.mesh_hoist_iova[n] = cmd->state.mesh_batch_iova;
++      cmd->state.mesh_hoist_dwords[n] = (uint32_t) (ext.cur - cmd->state.mesh_batch_start);
++      cmd->state.mesh_hoist_alloc += cmd->state.mesh_batch_alloc;
++      cmd->state.mesh_batch_hoisted = false;
++      tu_mb_count(TU_MB_HOISTED, 1);
++      return;
++   }
+    uint32_t left = (uint32_t) (ext.end - ext.cur);
+    if (left)
+       *ext.cur++ = pm4_pkt7_hdr(CP_NOP, left - 1);
+-   cmd->state.mesh_batch_open = false;
+    cmd->state.mesh_after_batch = true;
+-   if (tu_mesh_rings() == 2)
++   if (tu_mesh_rings() == 2 && !tu_mesh_hoist())
+       cmd->state.mesh_batch_parity ^= 1;
+ }
+ 
+@@ -10767,14 +10829,58 @@
+    const uint32_t budget = TU_MESH_RECORD_OFFSET - 4096;
+    uint32_t bytes = align(count * ms->mesh.stride, 256);
+    uint32_t bound = ms->state.size + 2048;
+-   if (bytes > budget || bound + 64 > TU_MESH_BATCH_DWORDS)
++   if (bytes > budget || bound + 64 > TU_MESH_BATCH_DWORDS) {
++      tu_mb_count(TU_MB_NO_SIZE, 1);
++      return false;
++   }
++   /* An index list (0013) lies at list_offset from the draw's place: it must
++    * stay inside its ring. */
++   const uint64_t list_end = ms->mesh.indexed ?
++      (uint64_t) ms->mesh.list_offset + (uint64_t) count * ms->mesh.max_primitives * 12 : 0;
++   const bool hoist = tu_mesh_hoist() && !cmd->state.suspending &&
++      cmd->vk.level == VK_COMMAND_BUFFER_LEVEL_PRIMARY &&
++      cmd->state.mesh_hoist_count < 63;
++   if (cmd->state.mesh_batch_open && cmd->state.mesh_batch_hoisted != hoist)
++      tu_mesh_batch_flush(cmd);
++   uint32_t taken = (hoist ? cmd->state.mesh_hoist_alloc : 0) +
++                    (cmd->state.mesh_batch_open ? cmd->state.mesh_batch_alloc : 0);
++   if (list_end && taken + list_end > TU_MESH_RING_SIZE) {
++      if (cmd->state.mesh_batch_open && !hoist) {
++         tu_mesh_batch_flush(cmd);
++         taken = 0;
++      }
++      if (taken + list_end > TU_MESH_RING_SIZE) {
++         tu_mb_count(TU_MB_NO_LIST, 1);
++         return false;
++      }
++   }
++   if (hoist && cmd->state.mesh_hoist_alloc +
++                (cmd->state.mesh_batch_open ? cmd->state.mesh_batch_alloc : 0) + bytes > budget) {
++      tu_mb_count(TU_MB_NO_SIZE, 1);
+       return false;
++   }
+ 
+    if (cmd->state.mesh_batch_open &&
+        (cmd->state.mesh_batch_alloc + bytes > budget ||
+         (uint32_t) (cmd->state.mesh_batch_end - cmd->state.mesh_batch_cur) < bound + 64))
+       tu_mesh_batch_flush(cmd);
+ 
++   if (!cmd->state.mesh_batch_open && hoist) {
++      /* A block of its own, called in front of the pass. */
++      struct tu_cs_memory mem;
++      if (tu_cs_alloc(&cmd->sub_cs, TU_MESH_BATCH_DWORDS / 16, 16, &mem) != VK_SUCCESS)
++         return false;
++      cmd->state.mesh_batch_iova = mem.iova;
++      cmd->state.mesh_batch_start = mem.map;
++      cmd->state.mesh_batch_cur = mem.map;
++      cmd->state.mesh_batch_end = mem.map + TU_MESH_BATCH_DWORDS;
++      cmd->state.mesh_batch_open = true;
++      cmd->state.mesh_batch_hoisted = true;
++      cmd->state.mesh_batch_alloc = 0;
++      /* The second ring, behind the pass's earlier batches. */
++      cmd->state.mesh_batch_base = TU_MESH_RING_SIZE + cmd->state.mesh_hoist_alloc;
++   }
++
+    if (!cmd->state.mesh_batch_open) {
+       tu_cs_reserve(cs, TU_MESH_BATCH_DWORDS);
+       if (cs->status != VK_SUCCESS)
+@@ -10788,8 +10894,9 @@
+       cmd->state.mesh_batch_end = start + TU_MESH_BATCH_DWORDS;
+       cmd->state.mesh_batch_open = true;
+       cmd->state.mesh_batch_alloc = 0;
+-      cmd->state.mesh_batch_base = tu_mesh_rings() == 2 ?
++      cmd->state.mesh_batch_base = (tu_mesh_rings() == 2 && !tu_mesh_hoist()) ?
+          (uint64_t) (cmd->state.mesh_batch_parity & 1) * TU_MESH_RING_SIZE : 0;
++      cmd->state.mesh_batch_hoisted = false;
+       /* First, whatever read this part of the ring before has finished. */
+       struct tu_cs ext;
+       tu_cs_init_external(&ext, cmd->device, cmd->state.mesh_batch_cur,
+@@ -10809,9 +10916,12 @@
+    tu6_draw_common<CHIP>(cmd, cs, false, 0);
+    cmd->state.mesh_batch_in_draw = false;
+ 
+-   cmd->state.rp.has_mesh = true;
++   /* A pass whose mesh computes all run in front of it needn't be sysmem. */
++   if (!cmd->state.mesh_batch_hoisted)
++      cmd->state.rp.has_mesh = true;
+    cmd->state.compute_program_stale = true;
+    cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
++   tu_mb_count(TU_MB_DRAWS, 1);
+ 
+    /* The mesh shader's compute, in the block in front of the batch's draws. */
+    struct tu_cs ext;
+@@ -10838,10 +10948,23 @@
+    /* The draw, where it was recorded. */
+    tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
+    tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, cmd->state.program->fs_state);
++   if (ms->mesh.indexed) {
++      uint32_t initiator =
++         (tu_draw_initiator(cmd, DI_SRC_SEL_DMA) & ~CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__MASK) |
++         CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT);
++      tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
++      tu_cs_emit(cs, initiator);
++      tu_cs_emit(cs, 1);
++      tu_cs_emit(cs, count * ms->mesh.max_primitives * 3);
++      tu_cs_emit(cs, 0);
++      tu_cs_emit_qw(cs, tu_mesh_ring(cmd, ms->mesh.list_offset));
++      tu_cs_emit(cs, count * ms->mesh.max_primitives * 3);
++   } else {
+    tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 3);
+    tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+    tu_cs_emit(cs, 1);
+    tu_cs_emit(cs, count * ms->mesh.max_primitives * ms->mesh.verts_per_prim);
++   }
+ 
+    trace_end_draw(&cmd->rp_trace, cs);
+    tu_mesh_region_offset = 0;
+@@ -11053,7 +11176,16 @@
+    const struct tu_shader *ts = cmd->state.shaders[MESA_SHADER_TASK];
+    const struct tu_shader *ms = cmd->state.shaders[MESA_SHADER_MESH];
+ 
+-   if (tu_mesh_batch() && !draw->indirect && !ts && !ms->mesh.indexed &&
++   if (tu_mesh_batch()) {
++      if (draw->indirect)
++         tu_mb_count(TU_MB_NO_INDIRECT, 1);
++      else if (ts)
++         tu_mb_count(TU_MB_NO_TASK, 1);
++      else if (cmd->state.predication_active)
++         tu_mb_count(TU_MB_NO_PRED, 1);
++   }
++   if (tu_mesh_batch() && !draw->indirect && !ts &&
++       (!ms->mesh.indexed || tu_mesh_batch() == 2) &&
+        !cmd->state.predication_active) {
+       uint32_t count = draw->groups[0] * draw->groups[1] * draw->groups[2];
+       if (count && count <= ms->mesh.chunk_workgroups &&
+@@ -11071,7 +11203,8 @@
+       /* Another command buffer's last mesh draw may have used either ring. */
+       if (cmd->state.mesh_draws == 0)
+          tu_cs_emit_wfi(cs);
+-      tu_mesh_region_offset = (uint64_t) (cmd->state.mesh_draws & 1) * TU_MESH_RING_SIZE;
++      tu_mesh_region_offset = tu_mesh_hoist() ? 0 :
++         (uint64_t) (cmd->state.mesh_draws & 1) * TU_MESH_RING_SIZE;
+       cmd->state.mesh_draws++;
+       cmd->state.mesh_first_chunk = true;
+       /* The generated vertex shader's ring address is a constant. */
