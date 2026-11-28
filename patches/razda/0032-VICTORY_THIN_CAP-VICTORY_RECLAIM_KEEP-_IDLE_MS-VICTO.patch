@@ -1,0 +1,256 @@
+From 084ddc0f7a9ad0506eb77a1227f19b24eede82bd Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 08:11:14 +0100
+Subject: [PATCH 32/33] VICTORY_THIN_CAP, VICTORY_RECLAIM_KEEP(+_IDLE_MS),
+ VICTORY_SNAPSHOT_KEEP_MB: phone pressure without churn (all off by default)
+
+- VICTORY_THIN_CAP=<n>: recordings VICTORY_THIN translates at once under memory
+  pressure (0: no cap). Unset: 2 at level 1, 1 at level 2 as before. With
+  VICTORY_PRESSURE_AVAIL_MB the phone's gameplay is level 2 throughout, so THIN
+  serialized every list's translation onto one thread (30 ms permit waits a chunk).
+- VICTORY_RECLAIM_KEEP=1: pressure keeps the pools a frame refills: upload pool
+  at its limited budget instead of 0, snapshot pool not emptied, idle host lists
+  trimmed to 32 instead of drained, preludes to their normal cap, 16 spare THIN
+  lists, lists retire after 256 resets, texture copies idle VICTORY_RECLAIM_IDLE_MS
+  (15000) instead of 250 ms. A failed allocation's reclaim still empties all.
+- VICTORY_SNAPSHOT_KEEP_MB=<mb>: byte cap of the snapshot pool (unset: 128 MB
+  limited-RAM hosts / 512 MB, as before).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/host.rs      | 95 ++++++++++++++++++++++++++---
+ crates/victory-gpu/src/list/thin.rs |  2 +-
+ crates/victory-gpu/src/resource.rs  |  4 +-
+ crates/victory-gpu/src/shadow.rs    | 36 ++++++++++-
+ 4 files changed, 124 insertions(+), 13 deletions(-)
+
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 5a977fd..e57ef05 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -396,11 +396,70 @@ pub(crate) fn emergency_pressure() -> bool {
+ pub(crate) fn recording_concurrency_cap() -> usize {
+     match current_pressure_level() {
+         0 => usize::MAX,
+-        1 => 2,
+-        _ => 1,
++        level => match thin_cap() {
++            Some(0) => usize::MAX,
++            Some(n) => n,
++            None if level == 1 => 2,
++            None => 1,
++        },
+     }
+ }
+ 
++/// victory-s25-speed: `VICTORY_THIN_CAP=<n>`: how many recordings the
++/// threads of `VICTORY_THIN` translate at once under memory pressure (`0`:
++/// as many as there are threads, as without pressure). Unset: 2 at level 1,
++/// 1 at level 2, as before. On the phone, with `VICTORY_PRESSURE_AVAIL_MB`,
++/// gameplay stands at level 2 throughout (MemAvailable 150-600 MB): every
++/// list of the title's ~45,000 calls a frame would be translated by one
++/// thread, each chunk first waiting up to 30 ms for its turn
++/// ([`crate::list::thin`]'s `WorkPermit`): slower than the title's five
++/// recording threads without the switch.
++fn thin_cap() -> Option<usize> {
++    static CAP: OnceLock<Option<usize>> = OnceLock::new();
++    *CAP.get_or_init(|| {
++        let cap = std::env::var("VICTORY_THIN_CAP").ok()?.trim().parse::<usize>().ok()?;
++        tracing::info!(cap, "VICTORY_THIN_CAP: recordings translated at once under memory pressure (0: no cap)");
++        Some(cap)
++    })
++}
++
++/// victory-s25-speed: `VICTORY_RECLAIM_KEEP=1` (off by default): memory
++/// pressure no longer empties what every frame makes again. On the phone
++/// pressure is not a spike but the steady state of gameplay (level 2 from
++/// `VICTORY_PRESSURE_AVAIL_MB` the whole time), and frames take 1-6 s, so
++/// the rules made for a PC's short spikes churned: the upload pool kept 0
++/// bytes (every upload buffer of a list made anew: ~10 a second, 6.5 MB/s of
++/// fresh driver memory in r23's gameplay), the snapshot pool was emptied at
++/// each sweep (the next frame faulted in its 174 MB and more again), host
++/// lists retired after 32 resets, spare lists of the list threads cut to 2,
++/// and host copies of textures idle for 250 ms (a quarter of one frame)
++/// let go. With the switch, under pressure: the upload pool keeps its
++/// limited-RAM budget (64 MB), the snapshot pool keeps
++/// [`crate::shadow::snapshot_keep`] bytes, lists retire after 256 resets,
++/// the list threads keep 16 spare lists, and textures go after
++/// [`reclaim_idle_ms`]. What is idle still goes (windows, textures, lists
++/// past their caps); only the pools a frame refills are kept.
++pub(crate) fn reclaim_keep() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| {
++        let on = std::env::var_os("VICTORY_RECLAIM_KEEP").is_some_and(|v| v == "1");
++        if on {
++            tracing::info!(idle_ms = reclaim_idle_ms(), "VICTORY_RECLAIM_KEEP: pools a frame refills are kept under memory pressure");
++        }
++        on
++    })
++}
++
++/// With [`reclaim_keep`]: how long a host copy of a texture is idle before
++/// pressure lets it go (`VICTORY_RECLAIM_IDLE_MS`, 15,000 unless given;
++/// without the switch 250).
++pub(crate) fn reclaim_idle_ms() -> u64 {
++    static MS: OnceLock<u64> = OnceLock::new();
++    *MS.get_or_init(|| {
++        std::env::var("VICTORY_RECLAIM_IDLE_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(15_000).max(250)
++    })
++}
++
+ /// How long host copies of textures the title fills must have been idle to
+ /// be let go, in milliseconds, and how many bytes of them go at most (the
+ /// longest idle first): none but those of ten minutes while what is in use
+@@ -904,7 +963,7 @@ fn sweep() {
+     let host_pressure = crate::residency::refresh() || shared_pressure;
+     if host_pressure {
+         trim_spare_chunks();
+-        trim_upload_pool(0);
++        trim_upload_pool(if reclaim_keep() { upload_pool_budget() } else { 0 });
+         trim_preludes();
+         send::trim();
+         card_steps::trim();
+@@ -3026,7 +3085,7 @@ struct UploadPool {
+ static UPLOAD_POOL: Mutex<UploadPool> = Mutex::new(UploadPool { kept: Vec::new(), bytes: 0 });
+ 
+ fn upload_pool_budget() -> u64 {
+-    if crate::residency::critical_commit() || crate::residency::pressured() {
++    if crate::residency::critical_commit() || (crate::residency::pressured() && !reclaim_keep()) {
+         0
+     } else if crate::residency::limited_host_ram() {
+         64 << 20
+@@ -5059,15 +5118,31 @@ impl Host {
+         IN_EMERGENCY.store(true, Ordering::Release);
+         let _guard = FlagGuard;
+         let commit_before_mb = available_commit_bytes().map_or(0, |b| b >> 20);
+-        let drained = crate::list::drain_idle();
+-        crate::list::thin::trim_backs(0);
+-        trim_preludes_to(0);
++        // (A failed allocation, `force_settle`, still empties everything.)
++        let keep = reclaim_keep() && !force_settle;
++        // (Kept: the idle lists up to the pressure trim's 32, as the sweep keeps them.)
++        let drained = if keep {
++            crate::list::trim_idle(32);
++            0
++        } else {
++            crate::list::drain_idle()
++        };
++        crate::list::thin::trim_backs(if keep { 16 } else { 0 });
++        if keep {
++            trim_preludes();
++        } else {
++            trim_preludes_to(0);
++        }
+         trim_spare_chunks();
+         trim_batch_buffers();
+-        trim_upload_pool(0);
++        trim_upload_pool(if keep { upload_pool_budget() } else { 0 });
+         send::trim();
+         card_steps::trim();
+-        crate::shadow::trim_snapshots();
++        if keep {
++            crate::shadow::trim_snapshots();
++        } else {
++            crate::shadow::trim_snapshots_all();
++        }
+         if force_settle && let Ok(mut sub) = self.submitted.try_lock() {
+             self.settle(&mut sub, WHY_SYNC);
+         }
+@@ -7740,7 +7815,7 @@ impl HostList {
+         // pressure lists go sooner so that memory goes back. After 8 resets
+         // a frame of ~90 lists made ~11 anew (12.7 ms a frame in run
+         // pcrun_20261127_221340); after 32, ~3.
+-        let max_resets = if emergency_pressure() { 32 } else { 256 };
++        let max_resets = if emergency_pressure() && !reclaim_keep() { 32 } else { 256 };
+         self.resets.load(Ordering::Relaxed) >= max_resets
+     }
+ 
+diff --git a/crates/victory-gpu/src/list/thin.rs b/crates/victory-gpu/src/list/thin.rs
+index bfbc61c..e55417a 100644
+--- a/crates/victory-gpu/src/list/thin.rs
++++ b/crates/victory-gpu/src/list/thin.rs
+@@ -339,7 +339,7 @@ impl Drop for Recording {
+                 STATS[3].fetch_add(1, Relaxed);
+                 super::close(inner.back as This);
+             }
+-            let limit = if crate::host::emergency_pressure() { 2 } else { BACKS_MOST };
++            let limit = if crate::host::emergency_pressure() && !crate::host::reclaim_keep() { 2 } else { BACKS_MOST };
+             let mut backs = held(&BACKS);
+             if backs.len() < limit {
+                 backs.push(inner.back);
+diff --git a/crates/victory-gpu/src/resource.rs b/crates/victory-gpu/src/resource.rs
+index 5d93946..e5955c6 100644
+--- a/crates/victory-gpu/src/resource.rs
++++ b/crates/victory-gpu/src/resource.rs
+@@ -2168,7 +2168,9 @@ pub(crate) fn let_go_idle() {
+     let keep = *KEEP
+         .get_or_init(|| !matches!(std::env::var("VICTORY_TEXTURE_KEEP").as_deref(), Ok("0") | Ok("1")));
+     let (idle_ms, most) = if crate::host::emergency_pressure() {
+-        (250, 1 << 30)
++        // victory-s25-speed: `VICTORY_RECLAIM_KEEP=1`: idle for whole frames
++        // of the phone's (1-6 s), not a quarter of one.
++        (if crate::host::reclaim_keep() { crate::host::reclaim_idle_ms() } else { 250 }, 1 << 30)
+     } else {
+         match memory {
+             Some([budget, used, ..]) if keep => {
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 9a5745d..ede0312 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -1603,7 +1603,7 @@ fn snapshots_kept() -> usize {
+ /// the largest, and of those the largest one and the next ones up to `KEPT`
+ /// bytes in all.
+ fn give_back(v: Vec<u8>) {
+-    let kept = if crate::residency::limited_host_ram() { 128 << 20 } else { 512 << 20 };
++    let kept = snapshot_keep();
+     let mut pool = POOL.lock().unwrap_or_else(|e| e.into_inner());
+     pool.push(v);
+     pool.sort_by_key(|v| std::cmp::Reverse(v.capacity()));
+@@ -1622,10 +1622,44 @@ fn give_back(v: Vec<u8>) {
+ }
+ 
+ pub(crate) fn trim_snapshots() {
++    // victory-s25-speed: with `VICTORY_RECLAIM_KEEP=1` pressure leaves the
++    // pool as `give_back` keeps it (its next frame takes the same buffers
++    // again; emptied, it faulted them in anew from a kernel that had to
++    // reclaim for them).
++    if crate::host::reclaim_keep() {
++        return;
++    }
++    trim_snapshots_all();
++}
++
++/// Empties the snapshot pool, whatever `VICTORY_RECLAIM_KEEP` says (a failed
++/// allocation's reclaim).
++pub(crate) fn trim_snapshots_all() {
+     let gone = std::mem::take(&mut *POOL.lock().unwrap_or_else(|e| e.into_inner()));
+     drop(gone);
+ }
+ 
++/// The bytes of snapshot buffers [`give_back`] keeps for reuse (the largest
++/// one always): `VICTORY_SNAPSHOT_KEEP_MB=<mb>` (victory-s25-speed); unset:
++/// 128 MB on a host of limited RAM, 512 MB otherwise, as before. A frame of
++/// r23's gameplay snapshotted 560-640 MB of title buffers' copies; with
++/// 128 MB the 174 MB buffer of the big heap was the one kept and every other
++/// snapshot was memory fresh from the kernel and given back to it (some
++/// 110,000 zero-filled page faults a frame, and the release's unmapping).
++pub(crate) fn snapshot_keep() -> usize {
++    static KEEP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *KEEP.get_or_init(|| {
++        match std::env::var("VICTORY_SNAPSHOT_KEEP_MB").ok().and_then(|v| v.trim().parse::<usize>().ok()) {
++            Some(mb) => {
++                tracing::info!(mb, "VICTORY_SNAPSHOT_KEEP_MB: bytes of snapshot buffers kept for reuse");
++                mb << 20
++            }
++            None if crate::residency::limited_host_ram() => 128 << 20,
++            None => 512 << 20,
++        }
++    })
++}
++
+ const NOT_WATCHED: u8 = 2;
+ /// Watched, not by the kernel but by the guards, when last asked about.
+ const GUARDED: u8 = 3;
+-- 
+2.56.1.windows.1
+

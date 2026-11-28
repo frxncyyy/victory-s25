@@ -1,0 +1,28 @@
+#!/bin/bash
+# Phase B: run a list of one-variable configs, each N times (default 2), on top of a fixed base env.
+# Usage: phaseb_series.sh <series_file>   (lines: "<label>|<env edits for gn_container, space-separated>|<settings.xml: base|low>")
+# Every run: app stopped, env reset to BASE + the line's edits, settings.xml placed, experiment.sh (cooling, gameplay
+# detection, MEASURE_S s idle, per-frame CSV) → logs/experiments.csv. Stops on a 45 C / 20 % guard inside experiment.sh.
+cd "$(dirname "$0")/.."
+export ADB_SERIAL=${ADB_SERIAL:-192.168.178.132:5555} MSYS_NO_PATHCONV=1
+A="adb -s $ADB_SERIAL"; PY=/c/Users/Pluto/AppData/Local/Programs/Python/Python312/python.exe
+SET=/sdcard/victory/data/7952987A/storage/settings/settings.xml
+RUNS=${RUNS:-2}; export MEASURE_S=${MEASURE_S:-180}
+# Base = the Phase A config with the darkness fix (M9d), exe victory-speed3.exe, store cache-razda-nd-int2.
+BASE="env+=VICTORY_CARD_BUFFERS=1 env+=VICTORY_CARD_BUFFERS_MIN_MB=1000000 env-=VICTORY_PRESSURE_AVAIL_MB env-=VICTORY_LIST_SHED_CALLS env+=VICTORY_WINDOW_KB=64 env-=VICTORY_BVH_BUILDER env-=VICTORY_AMBIENT_RT env+=VICTORY_AMBIENT=0.8 env+=VICTORY_INT_HANDLES=2 env+=VICTORY_MESH_POISON=1 env+=VICTORY_INT_VIEWS_FLOAT=1 env+=VICTORY_INT_TEXTURES_TYPELESS=1 env-=VICTORY_BACK_WATCH env-=VICTORY_ROOT_MISS env+=TU_DEBUG=sysmem env+=VICTORY_FRAME_TIMES_FILE=H:\\frametimes.csv env+=VICTORY_CACHE_DIR=H:\\cache-razda-nd-int2"
+# Switches tried by earlier lines are reset to their base value before each line (list them here).
+RESETS="env-=VICTORY_RENDER_SCALE env-=VICTORY_OUTPUT_ANY env+=VICTORY_OUTPUT=1280x720 env+=VICTORY_LATE_WAIT_LISTS=32 env-=VICTORY_THIN env-=VICTORY_THIN_CAP env-=VICTORY_THIN_THREADS env-=VICTORY_WC_NO_BACK env-=VICTORY_WC_NO_BACK_HOST env-=VICTORY_PORT_DESCRIPTORS env-=VICTORY_RECLAIM_KEEP env-=VICTORY_JOIN_PARTS env-=VICTORY_JOIN_BARRIERS env-=VICTORY_PORT_JOURNAL env-=VICTORY_LAND_SKIP env+=VICTORY_TEXTURE_MAX=384 env+=VICTORY_TEXTURE_BUDGET_MB=512"
+$A shell "[ -f $SET.base ] || cp $SET $SET.base"
+$A push configs/settings_low_phone.xml /sdcard/victory/settings_low_phone.xml >/dev/null
+while IFS='|' read -r LABEL EDITS SETTINGS; do
+  [ -z "$LABEL" ] && continue; case "$LABEL" in \#*) continue;; esac
+  for r in $(seq 1 $RUNS); do
+    bash scripts/stop.sh >/dev/null 2>&1
+    $PY -I scripts/gn_container.py CUSTOM_GAME_1002 $BASE $RESETS $EDITS >/dev/null || { echo "env edit failed: $LABEL"; exit 1; }
+    if [ "$SETTINGS" = "low" ]; then $A shell "cp /sdcard/victory/settings_low_phone.xml $SET"; else $A shell "cp $SET.base $SET"; fi
+    echo "=== $LABEL run $r ($(date +%T)) edits: $EDITS settings: ${SETTINGS:-base}"
+    bash scripts/experiment.sh "${LABEL}-r$r" "$EDITS settings=${SETTINGS:-base}" 2>&1 | grep -viE "deprec|getdata" | tail -2
+  done
+done < "$1"
+bash scripts/stop.sh >/dev/null 2>&1
+echo "series done $(date +%T)"

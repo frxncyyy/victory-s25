@@ -1,0 +1,5 @@
+# label|env edits (on top of BASE+RESETS in scripts/phaseb_series.sh)|settings.xml (base|low)
+# Cumulative: each line keeps the previous kept changes. Reviewed after each pair; later lines appended as results come in.
+F0-base||base
+F1-lowsettings||low
+F2-renderscale05|env+=VICTORY_RENDER_SCALE=0.5|low
