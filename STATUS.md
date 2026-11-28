@@ -1,13 +1,13 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** M7/9 — player-controlled gameplay reached 05:11 (r23); 10-min survival window running. Phase A not reached: the gameplay-area load is swap-bound and the app gets killed (r16); neon noise on characters FIXED 05:06 (VICTORY_INT_VIEWS_FLOAT=1).
+- **Milestone:** PHASE A MET (05:22, r23): player-controlled prologue gameplay, clean rendering, >10 min without crash/device loss/lmk kill; 3 gameplay screenshots in evidence/ inspected and posted (05:12, 05:22, 05:24). Next: Phase B (speed; gameplay now 5-6 s/frame).
 - **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 + patches (99d1a13) · Turnip TurnipVS25p11 (Banners A8xx + patches 0001-0007) · RAZDA4A-XEN port `work/razda-dev` e159985 (patches razda/0000-0023) · store `/sdcard/victory/cache-razda-nd`.
 - **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
-- **Running:** r23 (04:58) = r22 env + exe f177a135 (patch 0024) + VICTORY_INT_VIEWS_FLOAT=1 (FIXES the neon noise) + 150 s A holds to skip the cutscene → aim: player-controlled gameplay.
+- **Running:** r23 still alive in gameplay (Phase A run). Phase A config = r18 env + memory switches (r22) + VICTORY_INT_VIEWS_FLOAT=1, exe razda-dev 3762a42 (md5 f177a135), Turnip p11.
 - **Next:** r18 = memory cuts + speed switches PORT_GUARD=1, GUARD_HOT=1500, GUARD_HOT_SLACK_MS=200, WATCH_REST=100, LAND_THREADS=4; then PORT_DESCRIPTORS / ASYNC_SUBMIT. Target 5-10 fps (user); best so far r12 median 1.42 s/frame.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 05:13 (gameplay milestone, with screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 05:24 (Phase A, 3 gameplay screenshots). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D14 (02:12) VICTORY_INPLACE=0: in-place title memory breaks the 3D image on Turnip/KGSL (r7-r9 read-only pins, r11 writable pins: black); without it the prologue renders (r10).
@@ -179,3 +179,4 @@
 - **05:13:49 (verified):** player input works — after W/D presses the character turned; profile silhouette at the window, cell interior visible (`evidence/20261128_051349_r23_GAMEPLAY_turned_cell.png`). Frames 5.7-6.1 s in gameplay.
 - **05:15:44 (verified):** third gameplay moment — the character walked/turned into the dark cell interior, hair rim-lit, ceiling light and wall details visible (`evidence/20261128_051544_r23_GAMEPLAY_walking_into_cell.png`); scene is very dark — check against the PC fork whether the cell interior should be this dark.
 - **05:22 PHASE A survival (verified, r23):** gameplay since ~05:10:30, alive at 05:22 (same pid 20293 since 04:58), 0 device-lost / 0xc0000005 / unhandled in victory log and vkd3d.log; lmkd killed only background apps (uids 10288/10100), never the game (10412). GPU 5.8-5.9 GB, RAM free 160-620 MB, swap ~3.5 GB, 5-6 s/frame in gameplay, battery 57%, 42.8-43.0 °C. Gameplay evidence: `20261128_051112_r23_GAMEPLAY_move_prompt.png`, `20261128_051349_r23_GAMEPLAY_turned_cell.png`, `20261128_051544_r23_GAMEPLAY_walking_into_cell.png`. Frames 104-113 (05:19-05:20) near-black = camera pressed behind the character's head in the unlit cell (frame 103), frames still advancing; interiors are similarly dark in the PC reference.
+- **05:24 Telegram:** gameplay screenshots 2/3 and 3/3 posted with captions; Phase A declared met.
