@@ -1,0 +1,137 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -22,6 +22,26 @@
+  */
+ #define TU_MESH_RING_SIZE (64u << 20)
+ 
++/* victory-s25 (patch 0012): TU_MESH_RING=2 makes the ring two whole rings
++ * (each laid out as above), and consecutive mesh draws of a command buffer
++ * use them in turn: a draw's mesh shader writes its records while the draw
++ * before it still reads the other ring's, with no wait for idle between
++ * them. Draws two apart share a ring; a wait for idle always lies between
++ * them (the barrier after the middle draw's dispatch). 1 (default): one
++ * ring, as before.
++ */
++static inline unsigned
++tu_mesh_rings(void)
++{
++   static int rings = 0;
++   if (!rings) {
++      const char *e = getenv("TU_MESH_RING");
++      rings = (e && e[0] == '2') ? 2 : 1;
++   }
++   return rings;
++}
++
++
+ enum tu_mesh_param {
+    TU_MESH_PARAM_TABLE,
+    TU_MESH_PARAM_SOURCE,
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -623,6 +623,11 @@
+     */
+    bool compute_program_stale;
+ 
++   /* victory-s25 (patch 0012, TU_MESH_RING=2): mesh draws recorded so far, and
++    * whether the next chunk is the first of its draw. */
++   uint32_t mesh_draws;
++   bool mesh_first_chunk;
++
+    bool predication_active;
+    bool msaa_disable;
+    tu_lrz_blend_status lrz_blend_status;
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -4465,7 +4465,7 @@
+    VkResult result = VK_SUCCESS;
+    mtx_lock(&dev->mutex);
+    if (!dev->mesh_ring) {
+-      result = tu_bo_init_new(dev, NULL, &dev->mesh_ring, TU_MESH_RING_SIZE,
++      result = tu_bo_init_new(dev, NULL, &dev->mesh_ring, (uint64_t) TU_MESH_RING_SIZE * tu_mesh_rings(),
+                               TU_BO_ALLOC_INTERNAL_RESOURCE, "mesh ring");
+    }
+    if (result == VK_SUCCESS && !dev->mesh_setup) {
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -7861,12 +7861,17 @@
+    }
+ }
+ 
++/* victory-s25 (patch 0012): the ring of the mesh draw being recorded on this
++ * thread (TU_MESH_RING=2), as an offset from the ring buffer's start; set
++ * only inside tu_mesh_draw. */
++static thread_local uint64_t tu_mesh_region_offset = 0;
++
+ static uint64_t
+ tu_inline_ubo_iova(struct tu_cs *cs, const struct tu_inline_ubo *ubo,
+                    const struct tu_descriptor_state *descriptors)
+ {
+    if (ubo->mesh_ring)
+-      return cs->device->mesh_ring->iova;
++      return cs->device->mesh_ring->iova + tu_mesh_region_offset;
+    return (descriptors->set_iova[ubo->base] & ~0x3f) + ubo->offset;
+ }
+ 
+@@ -10523,7 +10528,7 @@
+ static uint64_t
+ tu_mesh_ring(const struct tu_cmd_buffer *cmd, uint32_t offset)
+ {
+-   return cmd->device->mesh_ring->iova + offset;
++   return cmd->device->mesh_ring->iova + tu_mesh_region_offset + offset;
+ }
+ 
+ static uint64_t
+@@ -10773,6 +10778,13 @@
+                    const struct tu_shader *ms, uint32_t base,
+                    uint32_t groups, uint64_t args)
+ {
++   /* TU_MESH_RING=2: the wait for the records a chunk before this one of the
++    * same draw (same ring) reads is here, not after every draw. */
++   if (tu_mesh_rings() == 2) {
++      if (!cmd->state.mesh_first_chunk)
++         tu_cs_emit_wfi(cs);
++      cmd->state.mesh_first_chunk = false;
++   }
+    tu_mesh_emit_dispatch<CHIP>(cmd, cs, ms, base, groups, args);
+    tu_mesh_emit_record_barrier<CHIP>(cmd, cs);
+ 
+@@ -10795,8 +10807,10 @@
+       tu_cs_emit(cs, groups * ms->mesh.max_primitives * ms->mesh.verts_per_prim);
+    }
+ 
+-   /* The next chunk reuses the records this draw reads. */
+-   tu_cs_emit_wfi(cs);
++   /* The next chunk reuses the records this draw reads (with two rings the
++    * next chunk of the same draw waits before its dispatch instead). */
++   if (tu_mesh_rings() != 2)
++      tu_cs_emit_wfi(cs);
+ }
+ 
+ /* Runs the mesh shader over the mesh table: count workgroups when known on
+@@ -10864,6 +10878,17 @@
+    const struct tu_shader *ts = cmd->state.shaders[MESA_SHADER_TASK];
+    const struct tu_shader *ms = cmd->state.shaders[MESA_SHADER_MESH];
+ 
++   if (tu_mesh_rings() == 2) {
++      /* Another command buffer's last mesh draw may have used either ring. */
++      if (cmd->state.mesh_draws == 0)
++         tu_cs_emit_wfi(cs);
++      tu_mesh_region_offset = (uint64_t) (cmd->state.mesh_draws & 1) * TU_MESH_RING_SIZE;
++      cmd->state.mesh_draws++;
++      cmd->state.mesh_first_chunk = true;
++      /* The generated vertex shader's ring address is a constant. */
++      cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
++   }
++
+    if (draw->indirect)
+       tu6_emit_empty_vs_params<CHIP>(cmd);
+    else
+@@ -10928,6 +10953,7 @@
+    }
+ 
+    trace_end_draw(&cmd->rp_trace, cs);
++   tu_mesh_region_offset = 0;
+ }
+ 
+ template <chip CHIP>
