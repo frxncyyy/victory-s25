@@ -14,7 +14,7 @@ BASE="env+=VICTORY_CARD_BUFFERS=1 env+=VICTORY_CARD_BUFFERS_MIN_MB=1000000 env-=
 RESETS="env-=WINEDEBUG env-=TU_MESH_INDEXED env-=TU_MESH_BARRIER env-=TU_MESH_RING env-=MESA_GPU_TRACES env-=MESA_GPU_TRACEFILE env-=VICTORY_INPLACE_REMAKE env-=VICTORY_CARD_SPANS env-=VICTORY_TARGETS_AT_SCALE env-=VICTORY_RENDER_SCALE_FORCE env+=VICTORY_GUARD_HOT=1500 env+=VICTORY_GUARD_HOT_SLACK_MS=200 env+=VICTORY_WATCH_REST=100 env+=VICTORY_INPLACE=0 env+=VICTORY_INPLACE_VIEWS=1 env-=VICTORY_INPLACE_TELL env-=VICTORY_WINDOW_UNION env-=VICTORY_SNAPSHOT_FRESH_MB env-=VICTORY_LIST_IDLE_TRIM_S env+=VICTORY_IDLE_LISTS=32 env+=TU_CS_KEEP_MAX_KB=1024 env-=VICTORY_TEXTURE_ROOM_PERCENT env-=VICTORY_SCRATCH_SPARE_MB env-=VICTORY_SEND_SPARE_MB env-=VICTORY_KEEP_FREED env-=VICTORY_TEXTURE_KEEP_PERCENT env-=VICTORY_STAGING_IDLE_MS env-=VICTORY_WINDOW_IDLE_MS env+=VICTORY_LAND_THREADS=4 env-=VICTORY_RENDER_SCALE env-=VICTORY_OUTPUT_ANY env+=VICTORY_OUTPUT=1280x720 env+=VICTORY_LATE_WAIT_LISTS=32 env-=VICTORY_THIN env-=VICTORY_THIN_CAP env-=VICTORY_THIN_THREADS env-=VICTORY_WC_NO_BACK env-=VICTORY_WC_NO_BACK_HOST env-=VICTORY_PORT_DESCRIPTORS env-=VICTORY_RECLAIM_KEEP env-=VICTORY_JOIN_PARTS env-=VICTORY_JOIN_BARRIERS env-=VICTORY_PORT_JOURNAL env-=VICTORY_LAND_SKIP env+=VICTORY_TEXTURE_MAX=384 env+=VICTORY_TEXTURE_BUDGET_MB=512"
 $A shell "[ -f $SET.base ] || cp $SET $SET.base"
 $A push configs/settings_low_phone.xml /sdcard/victory/settings_low_phone.xml >/dev/null
-while IFS='|' read -r LABEL EDITS SETTINGS; do
+while IFS='|' read -r -u 3 LABEL EDITS SETTINGS; do   # fd 3: adb/powershell inside the loop read stdin and swallowed the rest of the config (s32, s36)
   [ -z "$LABEL" ] && continue; case "$LABEL" in \#*) continue;; esac
   for r in $(seq 1 $RUNS); do
     bash scripts/stop.sh >/dev/null 2>&1
@@ -23,6 +23,6 @@ while IFS='|' read -r LABEL EDITS SETTINGS; do
     echo "=== $LABEL run $r ($(date +%T)) edits: $EDITS settings: ${SETTINGS:-base}"
     bash scripts/experiment.sh "${LABEL}-r$r" "$EDITS settings=${SETTINGS:-base}" 2>&1 | grep -viE "deprec|getdata" | tail -2
   done
-done < "$1"
+done 3< "$1"
 bash scripts/stop.sh >/dev/null 2>&1
 echo "series done $(date +%T)"
