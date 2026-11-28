@@ -7,7 +7,7 @@
 - **Running:** 19:52 queue s32 on opt7 (INPLACE=1, REMAKE=0, CARD_SPANS=1): T0 GPU tracepoints, G1 GMEM; then (logs/chain_d.sh) install Turnip p16 + re-warm + series33: D3 p16 old mesh behaviour (baseline), D2 0011 barrier, D1 0011+0012 ring2. P1/P2/P3 postponed.
 - **Next:** deploy + measure the two subagents builds (zero-copy GPU memory; CPU memory/frame time) one change at a time; target 5 fps.
 - **Blockers:** memory still the limit (card ~5.0 GB, title data ~5 GB mostly in swap) though M29 (tex budget 512) cut the thrash: 1.0 s/frame in the cell. PC safety D13 (pc_guard).
-- **Last Telegram report:** 19:40 (M30 zero-copy +42%, artifacts; M33 running). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 20:10 (GPU cost is ours: mesh emulation + barriers; T0 trace; p17). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D22 (16:35) Prefix rebuild: base_prefix registry + applied_config.json removed (GameNative re-applies its container settings: audio ALSA winealsa keys) + D3D DllOverrides via env WINEDLLOVERRIDES=d3dcompiler_47=n,b;d3d12=n;d3d12core=n;dxgi=n;d3d11=n;d3d10core=n;d3d9=n (GameNative does not write them; container 1001's registry had them). Old prefix pieces kept: .wine.gn-fresh-1633, *.reg.corrupt-1522/.from1001/.base, applied_config.json.bak-1633. LAND_THREADS=6 leaked into control runs (not in RESETS) -> added env+=VICTORY_LAND_THREADS=4 to RESETS.
