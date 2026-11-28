@@ -1,41 +1,49 @@
 #!/system/bin/sh
-# Root, nohup: keep the GPU thermal cap lifted while safe (user 12:30 allowed removing throttling). GPU only: CPU sensors
-# reach 105 C under this load (12:32), the CPU caps stay. Every 2 s: thermal_pwrlevel=0 (1.2 GHz cap), min_pwrlevel=$1.
-# Guard: battery > 44.0 C, gpu zone > 95 C or cpu zone > 110 C -> release (restore floor), pause until battery < 40 C, resume.
+# Root, nohup: run the phone flat out (user 15:21: "remove the heat guard, I accept the risks").
+# Every 2 s: GPU thermal_pwrlevel=0 (1200 MHz cap), GPU floor min_pwrlevel=$1 (0 = 1200 MHz always),
+# CPU: Samsung cpufreq_limit/cpufreq_max_limit=-1 (SSRM had it at 2246400: perf 2.0 / prime 1.96-2.25 GHz).
+# Only safety: any cpu/gpu zone > 115 C (near the hardware trip: a thermal shutdown reboots the phone) -> give the
+# limits back until all zones < 100 C, then resume. NEVER stop Samsung thermal / Qualcomm perf HAL services (D18: reboot).
 # Stop: touch /data/local/tmp/unthrottle.stop   Log: /data/local/tmp/unthrottle.log
-MINLVL=${1:-5}
+MINLVL=${1:-0}
 K=/sys/class/kgsl/kgsl-3d0
+CL=/sys/devices/system/cpu/cpufreq_limit/cpufreq_max_limit
 S=/data/local/tmp/unthrottle.stop
 L=/data/local/tmp/unthrottle.log
-GZ=""
-CZ=""
+Z=""
 for z in /sys/class/thermal/thermal_zone*; do
   n=$(cat $z/type)
   case "$n" in
-    gpuss*) GZ="$GZ $z/temp" ;;
-    cpu-*) CZ="$CZ $z/temp" ;;
+    gpuss*) Z="$Z $z/temp" ;;
+    cpu-*) Z="$Z $z/temp" ;;
   esac
 done
 rm -f $S
 ORIG=$(cat $K/min_pwrlevel)
-echo "$(date +%T) start minlvl=$MINLVL orig_min=$ORIG" >> $L
+ORIGCL=$(cat $CL)
+echo "$(date +%T) start v3 minlvl=$MINLVL orig_min=$ORIG orig_cpu_limit=$ORIGCL" >> $L
 N=0
 while [ ! -f $S ]; do
-  B=$(cat /sys/class/power_supply/battery/temp)
-  G=$(cat $GZ | sort -n | tail -1)
-  H=$(cat $CZ | sort -n | tail -1)
-  if [ "$B" -gt 440 ] || [ "$G" -gt 95000 ] || [ "$H" -gt 110000 ]; then
-    echo "$(date +%T) GUARD batt=$B gpuT=$G cpuT=$H release (pause until batt < 40.0 C)" >> $L
+  H=$(cat $Z 2>/dev/null | sort -n | tail -1)
+  if [ "$H" -gt 115000 ]; then
+    echo "$(date +%T) NEAR-TRIP hot=$H -> limits back until < 100 C" >> $L
     echo $ORIG > $K/min_pwrlevel
-    while [ ! -f $S ] && [ "$(cat /sys/class/power_supply/battery/temp)" -gt 400 ]; do sleep 10; done
-    echo "$(date +%T) resume batt=$(cat /sys/class/power_supply/battery/temp)" >> $L
+    echo $ORIGCL > $CL
+    while [ ! -f $S ] && [ "$(cat $Z 2>/dev/null | sort -n | tail -1)" -gt 100000 ]; do sleep 5; done
+    echo "$(date +%T) resume" >> $L
     continue
   fi
   if [ "$(cat $K/thermal_pwrlevel)" != "0" ]; then echo 0 > $K/thermal_pwrlevel; fi
   if [ "$(cat $K/min_pwrlevel)" != "$MINLVL" ]; then echo $MINLVL > $K/min_pwrlevel; fi
+  if [ "$(cat $CL)" != "-1" ]; then echo -1 > $CL; fi
   N=$((N+1))
-  if [ $((N % 30)) -eq 0 ]; then echo "$(date +%T) batt=$B gpuT=$G cpuT=$H clk=$(cat $K/gpuclk)" >> $L; fi
-  sleep 2
+  if [ $((N % 30)) -eq 0 ]; then echo "$(date +%T) hot=$H gpu=$(cat $K/gpuclk) cpu6max=$(cat /sys/devices/system/cpu/cpufreq/policy6/scaling_max_freq) batt=$(cat /sys/class/power_supply/battery/temp)" >> $L; fi
+  # Samsung SSRM rewrites the CPU limit every ~5 s: put it back within 0.2 s.
+  for t in 1 2 3 4 5 6 7 8 9 10; do
+    if [ "$(cat $CL)" != "-1" ]; then echo -1 > $CL; fi
+    sleep 0.2
+  done
 done
 echo $ORIG > $K/min_pwrlevel
-echo "$(date +%T) stopped, min_pwrlevel restored $ORIG" >> $L
+echo $ORIGCL > $CL
+echo "$(date +%T) stopped, limits restored" >> $L
