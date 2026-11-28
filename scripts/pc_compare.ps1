@@ -4,7 +4,7 @@
 #                    translation (dark on PC too) or the Turnip/phone path (lit on PC).
 #   -Mode baseline : upstream RAZDA4A-XEN launcher defaults (configs/pc_env_upstream_baseline.txt), exe victory.exe, PC-key store.
 # Keys: write "Enter 20000" etc. to work\pc_keys.txt (scripts/pc_keys.sh). Captures: work\pccap-<mode>\frame-N.png.
-param([ValidateSet('phone','baseline')][string]$Mode = 'phone', [int]$Seconds = 900)
+param([ValidateSet('phone','baseline')][string]$Mode = 'phone', [int]$Seconds = 900, [double]$RamFloorGB = 0.4, [double]$CommitFloorGB = 2)
 $w = 'C:\Users\Pluto\Documents\work'; $root = Split-Path $PSScriptRoot -Parent
 if ($Mode -eq 'phone') {
   $exe = "$w\razda-dev\target\diag\victory-int2.exe"; $envf = "$root\configs\pc_env_phone_M11.txt"; $cache = "$w\vcache-razda-nd-int2"
@@ -34,4 +34,4 @@ $p.PriorityClass = 'BelowNormal'; $p.WaitForExit()
 Get-ChildItem Env: | Where-Object Name -like 'VICTORY_*' | ForEach-Object { Remove-Item "Env:$($_.Name)" }
 
 # 2) the run (pc_run.ps1 watchdog; floors lowered after the 32 GB page file, 11:21).
-& "$PSScriptRoot\pc_run.ps1" -Seconds $Seconds -Label "cmp-$Mode" -Exe $exe -NoBase -EnvFile $envf -Extra $extra -CommitFloorGB 3 -RamFloorGB 1.5
+& "$PSScriptRoot\pc_run.ps1" -Seconds $Seconds -Label "cmp-$Mode" -Exe $exe -NoBase -EnvFile $envf -Extra $extra -CommitFloorGB $CommitFloorGB -RamFloorGB $RamFloorGB
