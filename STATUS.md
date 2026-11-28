@@ -4,7 +4,7 @@
 - **Milestone:** Phase A gameplay reached before the 15:22 reboot (M22 noubwc clean picture = PC reference). Post-reboot world-entry crashes fixed (D23: max_map_count). Now: control run back to gameplay, then all-in performance to 5 fps.
 - **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 patched · Turnip TurnipVS25p12 (patches 0001-0008) · exe victory-ih3.exe (x64, 7bc1253d; ARM64EC ec5 072b1862 ready) · store /sdcard/victory/cache-razda-ih3 (2363 pipelines warmed).
 - **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
-- **Running:** 19:52 queue s32 on opt7 (INPLACE=1, REMAKE=0, CARD_SPANS=1): T0 GPU tracepoints, G1 GMEM, P1 guard-hot, P2 THIN 6, P3 scale 0.4.
+- **Running:** 19:52 queue s32 on opt7 (INPLACE=1, REMAKE=0, CARD_SPANS=1): T0 GPU tracepoints, G1 GMEM; then (logs/chain_d.sh) install Turnip p16 + re-warm + series33: D3 p16 old mesh behaviour (baseline), D2 0011 barrier, D1 0011+0012 ring2. P1/P2/P3 postponed.
 - **Next:** deploy + measure the two subagents builds (zero-copy GPU memory; CPU memory/frame time) one change at a time; target 5 fps.
 - **Blockers:** memory still the limit (card ~5.0 GB, title data ~5 GB mostly in swap) though M29 (tex budget 512) cut the thrash: 1.0 s/frame in the cell. PC safety D13 (pc_guard).
 - **Last Telegram report:** 19:40 (M30 zero-copy +42%, artifacts; M33 running). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
