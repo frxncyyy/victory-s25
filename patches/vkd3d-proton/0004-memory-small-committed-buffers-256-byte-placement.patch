@@ -1,0 +1,61 @@
+From f158798203013952fb4f10d6e3838b52298be571 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 18:59:29 +0100
+Subject: [PATCH] memory: committed buffers under 2 MiB take 256-byte placement
+ instead of 64 KiB (VKD3D_SMALL_BUFFERS=0: as before)
+
+They are suballocated from chunks anyway; the 64 KiB rounding made each of
+VIctory's thousands of small copies of title memory cost 64 KiB of the phone's
+unified memory.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ libs/vkd3d/resource.c | 25 +++++++++++++++++++++++++
+ 1 file changed, 25 insertions(+)
+
+diff --git a/libs/vkd3d/resource.c b/libs/vkd3d/resource.c
+index 25754b7..19cd1aa 100644
+--- a/libs/vkd3d/resource.c
++++ b/libs/vkd3d/resource.c
+@@ -4374,6 +4374,20 @@ HRESULT d3d12_resource_create_borrowed(struct d3d12_device *device, const D3D12_
+     return hr;
+ }
+ 
++/* victory-s25: see d3d12_resource_create_committed (VKD3D_SMALL_BUFFERS, on unless 0). */
++static bool vkd3d_small_committed_buffers(void)
++{
++    static int on = -1;
++    if (on < 0)
++    {
++        char env[8];
++        on = !(vkd3d_get_env_var("VKD3D_SMALL_BUFFERS", env, sizeof(env)) && env[0] == '0');
++        if (!on)
++            INFO("VKD3D_SMALL_BUFFERS=0: committed buffers keep 64 KiB placement.\n");
++    }
++    return on;
++}
++
+ HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12_RESOURCE_DESC1 *desc,
+         const D3D12_HEAP_PROPERTIES *heap_properties, D3D12_HEAP_FLAGS heap_flags, D3D12_RESOURCE_STATES initial_state,
+         const D3D12_CLEAR_VALUE *optimized_clear_value,
+@@ -4573,6 +4587,17 @@ HRESULT d3d12_resource_create_committed(struct d3d12_device *device, const D3D12
+         memset(&allocate_info, 0, sizeof(allocate_info));
+         allocate_info.heap_desc.Properties = *heap_properties;
+         allocate_info.heap_desc.Alignment = object->desc.Alignment;
++        /* victory-s25: a committed buffer took a whole 64 KiB placement unit even when it is
++         * suballocated from a chunk (every buffer under 2 MiB is): VIctory's thousands of small
++         * copies of title memory (views, constant blocks, 64 KiB-grid windows of a few bytes)
++         * cost 64 KiB each on a unified-memory phone. Suballocated buffers now take their
++         * width rounded to 256 bytes (constant buffer placement; above every Vulkan offset
++         * alignment Turnip asks for). Shared heaps are never suballocated and keep 64 KiB.
++         * VKD3D_SMALL_BUFFERS=0 restores the old behaviour. */
++        if (vkd3d_small_committed_buffers() && !(heap_flags & (D3D12_HEAP_FLAG_SHARED | D3D12_HEAP_FLAG_ALLOW_WRITE_WATCH)) &&
++                allocate_info.heap_desc.Alignment == D3D12_DEFAULT_RESOURCE_PLACEMENT_ALIGNMENT &&
++                desc->Width < VKD3D_VA_BLOCK_SIZE)
++            allocate_info.heap_desc.Alignment = D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT;
+         allocate_info.heap_desc.SizeInBytes = align(desc->Width, allocate_info.heap_desc.Alignment);
+         allocate_info.heap_desc.Flags = heap_flags | D3D12_HEAP_FLAG_ALLOW_ONLY_BUFFERS;
+         allocate_info.vk_memory_priority = object->priority.residency_count ? vkd3d_convert_to_vk_prio(object->priority.d3d12priority) : 0.f;
+-- 
+2.43.0
+
