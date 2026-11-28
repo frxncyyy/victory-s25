@@ -2,3 +2,4 @@ time,label,exe_md5,driver,frames,mean_ms,median_ms,p95_ms,gpu_peak_mb,rss_peak_m
 2026-11-28 05:37,B0-baseline-1,f177a135,TurnipVS25p11,0,0,0,0,0,0,0,39.5,42.1,57,56,none,"Phase A config"
 2026-11-28 06:20,B0-ih-1,5e0c1e44,TurnipVS25p11,0,0,0,0,0,0,0,39.8,39.8,56,56,none,"INT_HANDLES test + baseline"
 2026-11-28 06:27,B0-ih-2,5e0c1e44,TurnipVS25p11,0,0,0,0,0,0,0,38.5,38.7,57,57,none,"INT_HANDLES test + baseline, zram first"
+2026-11-28 06:55,B0-ih-3,5e0c1e44,TurnipVS25p11,0,0,0,0,0,0,0,37.8,39.8,58,57,none,"INT_HANDLES test + baseline, warm ih store, file-first swap"
