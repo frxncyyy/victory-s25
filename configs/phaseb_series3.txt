@@ -1,0 +1,2 @@
+# M12 (12:28): lighting fix on the phone (D16): no INT_VIEWS_FLOAT, texture budget 512 -> 1536 with TEXTURE_MAX 256 (memory bound until TEXTURE_FULL_MAX patch).
+M12-lightfix|env-=VICTORY_INT_VIEWS_FLOAT env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536|base
