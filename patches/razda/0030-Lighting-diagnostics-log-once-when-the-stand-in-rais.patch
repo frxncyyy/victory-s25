@@ -1,0 +1,52 @@
+From 99f973aa77dfaf5e62da7b4b75b6a30a0315b571 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 08:56:35 +0100
+Subject: [PATCH 30/31] Lighting diagnostics: log once when the stand-in raises
+ the light through its R32_FLOAT view, and once per narrow-channel integer
+ view format under VICTORY_INT_VIEWS_FLOAT (still converted on Turnip)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/descriptor/host.rs | 11 +++++++++++
+ crates/victory-gpu/src/draw.rs            |  3 +++
+ 2 files changed, 14 insertions(+)
+
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 794fc6c..8878816 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -4006,6 +4006,17 @@ fn int_view_format(format: u32, dimension: u32) -> u32 {
+     if mode == 0 || mode == 2 && dimension != BUFFER {
+         return format;
+     }
++    // Diagnostic: the first view of each integer format of 8- or 16-bit (or 10-bit) channels,
++    // which no FLOAT format can stand in for: the title's float-typed accesses of those are
++    // still converted on Turnip. Logged once per format and dimension.
++    if matches!(format, 12 | 14 | 25 | 30 | 32 | 36 | 38 | 50 | 52 | 57 | 59 | 62 | 64) {
++        static SEEN: std::sync::Mutex<Vec<(u32, u32)>> = std::sync::Mutex::new(Vec::new());
++        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
++        if !seen.contains(&(format, dimension)) {
++            seen.push((format, dimension));
++            tracing::info!(format, dimension, "VICTORY_INT_VIEWS_FLOAT: a view of an integer format of narrow channels (still converted on Turnip)");
++        }
++    }
+     match format {
+         // R32G32B32A32, R32G32B32, R32G32, R32: UINT and SINT -> FLOAT.
+         3 | 4 => 2,
+diff --git a/crates/victory-gpu/src/draw.rs b/crates/victory-gpu/src/draw.rs
+index a164f49..38054ab 100644
+--- a/crates/victory-gpu/src/draw.rs
++++ b/crates/victory-gpu/src/draw.rs
+@@ -3319,6 +3319,9 @@ impl State {
+         // victory-s25: R32_TYPELESS (39) when its host copy was made typeless
+         // (`VICTORY_INT_TEXTURES_TYPELESS=1`): viewed as R32_FLOAT then.
+         let light_float = role == Role::Resolve && of.Format.0 == 39 && crate::resource::int_textures_typeless();
++        if light_float {
++            once!(width = of.Width, height = of.Height, "the stand-in raises the light through its R32_FLOAT view (VICTORY_INT_TEXTURES_TYPELESS)");
++        }
+         if (of.Format.0 != format && !light_float) || volume != (role == Role::Air) {
+             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
+             return false;
+-- 
+2.56.1.windows.1
+
