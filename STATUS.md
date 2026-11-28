@@ -7,7 +7,7 @@
 - **Running:** 21:33 C3 (opt12e) -> T1 trace -> C4 (p23 + opt14 + UBWC).
 - **Next:** deploy + measure the two subagents builds (zero-copy GPU memory; CPU memory/frame time) one change at a time; target 5 fps.
 - **Blockers:** memory still the limit (card ~5.0 GB, title data ~5 GB mostly in swap) though M29 (tex budget 512) cut the thrash: 1.0 s/frame in the cell. PC safety D13 (pc_guard).
-- **Last Telegram report:** 21:10 (D0 468 ms correct + C1 443 ms / 2.99 GB with streaks; screenshot D0). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 21:38 (BREAKTHROUGH C2 408 ms clean, 20x since 18:39, screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D22 (16:35) Prefix rebuild: base_prefix registry + applied_config.json removed (GameNative re-applies its container settings: audio ALSA winealsa keys) + D3D DllOverrides via env WINEDLLOVERRIDES=d3dcompiler_47=n,b;d3d12=n;d3d12core=n;dxgi=n;d3d11=n;d3d10core=n;d3d9=n (GameNative does not write them; container 1001's registry had them). Old prefix pieces kept: .wine.gn-fresh-1633, *.reg.corrupt-1522/.from1001/.base, applied_config.json.bak-1633. LAND_THREADS=6 leaked into control runs (not in RESETS) -> added env+=VICTORY_LAND_THREADS=4 to RESETS.
