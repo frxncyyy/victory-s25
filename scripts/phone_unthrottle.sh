@@ -2,6 +2,7 @@
 # Root, nohup: run the phone flat out (user 15:21: "remove the heat guard, I accept the risks").
 # Every 2 s: GPU thermal_pwrlevel=0 (1200 MHz cap), GPU floor min_pwrlevel=$1 (0 = 1200 MHz always),
 # CPU: Samsung cpufreq_limit/cpufreq_max_limit=-1 (SSRM had it at 2246400: perf 2.0 / prime 1.96-2.25 GHz).
+# Rest: while no victory.exe runs, the stock limits are back (user 15:27: let it rest).
 # Only safety: any cpu/gpu zone > 115 C (near the hardware trip: a thermal shutdown reboots the phone) -> give the
 # limits back until all zones < 100 C, then resume. NEVER stop Samsung thermal / Qualcomm perf HAL services (D18: reboot).
 # Stop: touch /data/local/tmp/unthrottle.stop   Log: /data/local/tmp/unthrottle.log
@@ -31,6 +32,12 @@ while [ ! -f $S ]; do
     echo $ORIGCL > $CL
     while [ ! -f $S ] && [ "$(cat $Z 2>/dev/null | sort -n | tail -1)" -gt 100000 ]; do sleep 5; done
     echo "$(date +%T) resume" >> $L
+    continue
+  fi
+  # Rest between runs (user 15:27): no game process -> normal limits, the phone cools at stock clocks.
+  if ! ps -A | grep -q 'victory.exe'; then
+    if [ "$(cat $K/min_pwrlevel)" != "$ORIG" ]; then echo $ORIG > $K/min_pwrlevel; echo $ORIGCL > $CL; echo "$(date +%T) rest (no game)" >> $L; fi
+    sleep 5
     continue
   fi
   if [ "$(cat $K/thermal_pwrlevel)" != "0" ]; then echo 0 > $K/thermal_pwrlevel; fi
