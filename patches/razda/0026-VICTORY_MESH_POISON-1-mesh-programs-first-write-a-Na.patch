@@ -1,0 +1,84 @@
+From 6c47b482f3ccc92da55746cd2d53ddcc1293a520 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 06:57:33 +0100
+Subject: [PATCH] VICTORY_MESH_POISON=1: mesh programs first write a NaN
+ position to every vertex of the declared count; off by default
+
+A primitive naming a vertex the program never writes is then dropped instead of drawn
+from stale output memory. Turnip A8xx runs mesh shaders as compute writing records to a
+device-wide ring (tu_mesh.cc): an unwritten vertex is an earlier workgroup's or draw's,
+which draws long triangles with another mesh's attributes (phone, exploded geometry).
+Translator change: needs a store translated by this build.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-shader/src/emit/lower.rs | 32 +++++++++++++++++++++++++
+ crates/victory-shader/src/emit/mod.rs   |  9 +++++++
+ 2 files changed, 41 insertions(+)
+
+diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
+index 1dd1eff..d574440 100644
+--- a/crates/victory-shader/src/emit/lower.rs
++++ b/crates/victory-shader/src/emit/lower.rs
+@@ -5424,6 +5424,38 @@ impl<'a> Lower<'a> {
+             .op(e, "setMeshOutputCounts", Attr::NoUnwind, void, 168, &[v, p]);
+         let flat = self.mesh_thread();
+         let z = self.s.m.i32(0);
++        // victory-s25 (`VICTORY_MESH_POISON=1`; off by default): every vertex of the declared
++        // count starts with a NaN position, lane n vertices n, n + lanes, ..., before the
++        // program's own writes. A primitive that names a vertex the program never writes
++        // then has no position the host can draw (NaN: dropped), instead of what the output
++        // memory held. Turnip runs mesh shaders as compute writing records to one ring the
++        // whole device reuses (tu_mesh.cc), so an unwritten vertex there is a vertex of an
++        // earlier workgroup or draw: long triangles with another mesh's attributes.
++        if super::mesh_poison()
++            && let Some(id) = self.s.outputs.iter().position(|o| o.kind == 3 && o.comp == 9)
++        {
++            self.s.outputs[id].usage |= 0xF;
++            let nan = self.s.m.f32(0x7FC0_0000);
++            let passes = mesh.max_vertices.div_ceil(threads.max(1));
++            for pass in 0..passes {
++                let index = if pass == 0 {
++                    flat
++                } else {
++                    let past = self.s.m.i32(pass * threads);
++                    self.s.m.bin(self.cur, Bin::Add, flat, past)
++                };
++                let guard = ((pass + 1) * threads > mesh.max_vertices).then(|| {
++                    let v = self.s.m.i32(mesh.max_vertices);
++                    self.s.m.cmp(self.cur, pred::IULT, index, v)
++                });
++                let at = self.begin_guarded(guard);
++                for col in 0..4u8 {
++                    let args = [self.s.m.i32(id as u32), z, self.s.m.i8(col), nan, index];
++                    self.s.op(self.cur, "storeVertexOutput.f32", Attr::NoUnwind, void, 171, &args);
++                }
++                self.end_guarded(at, &[]);
++            }
++        }
+         // Every primitive of the declared count starts culled, also those
+         // past the lanes (a count of 256 with 128 lanes): lane n culls
+         // primitives n, n + lanes, ... The host draws all it was promised,
+diff --git a/crates/victory-shader/src/emit/mod.rs b/crates/victory-shader/src/emit/mod.rs
+index 9c568ce..1b10947 100644
+--- a/crates/victory-shader/src/emit/mod.rs
++++ b/crates/victory-shader/src/emit/mod.rs
+@@ -170,6 +170,15 @@ pub fn int_handles() -> bool {
+     *ON.get_or_init(|| std::env::var_os("VICTORY_INT_HANDLES").is_some_and(|v| v == "1"))
+ }
+ 
++/// victory-s25: `VICTORY_MESH_POISON=1`: a mesh program first writes a NaN position to
++/// every vertex of its declared count (`Lower::mesh_prologue`), so that a primitive naming
++/// a vertex it never writes is dropped instead of drawn from stale output memory. Off by
++/// default. Part of the translation: the shader cache keys on it.
++pub fn mesh_poison() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_MESH_POISON").is_some_and(|v| v == "1"))
++}
++
+ /// Which of a translated program's group barriers wait for the whole
+ /// group (`GroupMemoryBarrierWithGroupSync`); the others keep their memory
+ /// fence and lose the wait. A wait that some thread of the group never
+-- 
+2.56.1.windows.1
+
