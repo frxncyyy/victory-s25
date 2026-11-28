@@ -1,6 +1,6 @@
 # Run VIctory natively on this PC (reference images, memory profile). Bounded: kills the game after -Seconds.
 # Usage: pwsh scripts\pc_run.ps1 -Seconds 300 [-Phone] [-Extra @{VICTORY_X='1'}]
-param([int]$Seconds = 240, [switch]$Phone, [hashtable]$Extra = @{}, [string]$Label = "pc", [string]$Exe = 'C:\Users\Pluto\Documents\work\victory\target\diag\victory.exe')
+param([int]$Seconds = 240, [switch]$Phone, [hashtable]$Extra = @{}, [string]$Label = "pc", [string]$Exe = 'C:\Users\Pluto\Documents\work\victory\target\diag\victory.exe', [double]$CommitFloorGB = 8)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -39,7 +39,7 @@ while (-not $p.HasExited -and ((Get-Date) - $t0).TotalSeconds -lt $Seconds) {
   # or the device is lost: "Istanza del dispositivo GPU sospesa"/0x887A0005 in the log -> it then grows without bound).
   $os = Get-CimInstance Win32_OperatingSystem
   $lost = Select-String -Path "$out\victory.err" -Pattern '0x887A0005|0x887A0006|device removed|DEVICE_REMOVED' -Quiet -ErrorAction SilentlyContinue
-  if (($os.FreePhysicalMemory / 1MB) -lt 4 -or ($os.FreeVirtualMemory / 1MB) -lt 8 -or $priv -gt 18432 -or $lost) {
+  if (($os.FreePhysicalMemory / 1MB) -lt 4 -or ($os.FreeVirtualMemory / 1MB) -lt $CommitFloorGB -or $priv -gt 18432 -or $lost) {
     Stop-Process -Id $p.Id -Force
     "WATCHDOG: killed (RAM free {0:N1} GB, commit free {1:N1} GB, private {2} MB, device lost {3})" -f ($os.FreePhysicalMemory/1MB), ($os.FreeVirtualMemory/1MB), $priv, [bool]$lost | Tee-Object -Append "$out\guard.txt"
     break
