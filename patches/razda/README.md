@@ -15,3 +15,4 @@ RAZDA dev is upstream VIctory-Belobug-AMD 4eb6cfd (our old base) plus a squashed
 - 0020 a6004e0 VICTORY_PRESSURE_AVAIL_MB=<mb> (pressure level from free physical memory: Wine counts swap as commit headroom, so RAZDA's reclaim never fired on the phone) — off by default.
 - 0021 ffb8ea6 info log per host shader-visible heap.
 - 0022 f870a9a test for 0020.
+- 0023 e159985 (render agent d38a51e) VICTORY_TEXTURE_PARTIAL_FRAMES=<n> (frames between reads of a partly mapped texture; 30 default).

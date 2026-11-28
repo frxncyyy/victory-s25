@@ -1,0 +1,57 @@
+From e1599853b0ef1bb5c9856b13723f97bdcd2bd937 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 03:49:37 +0100
+Subject: [PATCH] VICTORY_TEXTURE_PARTIAL_FRAMES=<n>: frames between reads of a
+ partly mapped texture (30 as before; 1: once a frame, 0: every refresh)
+
+Diagnostic for the phone's character noise: counted in frames, the 30-frame wait is
+minutes at 4-5 s a frame. Off by default (unset keeps 30).
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/texture.rs | 21 +++++++++++++++++++--
+ 1 file changed, 19 insertions(+), 2 deletions(-)
+
+diff --git a/crates/victory-gpu/src/texture.rs b/crates/victory-gpu/src/texture.rs
+index 24acfc8..ce0a397 100644
+--- a/crates/victory-gpu/src/texture.rs
++++ b/crates/victory-gpu/src/texture.rs
+@@ -422,6 +422,22 @@ fn fill_unlocked() -> bool {
+     *ON.get_or_init(|| std::env::var_os("VICTORY_TEXTURE_FILL").is_none_or(|v| v != "0"))
+ }
+ 
++/// Frames a partly mapped texture (a streamed one with only some levels'
++/// pages there) waits between two reads (`VICTORY_TEXTURE_PARTIAL_FRAMES`;
++/// unset, 30 as before; 1: once a frame; 0: at every refresh). Counted in frames, the
++/// wait is about a second on a PC and minutes at the phone's 4-5 s a frame
++/// (victory-s25 r17: character noise that faded over ~25 frames). A
++/// diagnostic: a read around unmapped pages is slow.
++fn partial_frames() -> u64 {
++    static FRAMES: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    *FRAMES.get_or_init(|| {
++        std::env::var("VICTORY_TEXTURE_PARTIAL_FRAMES")
++            .ok()
++            .and_then(|v| v.trim().parse::<u64>().ok())
++            .unwrap_or(30)
++    })
++}
++
+ /// Since the last frame-rate line, with [`no_wait`]: refreshes that read
+ /// through the kernel because title memory was being remapped, and those
+ /// left for the next refresh because a page was not there; staging buffers
+@@ -1405,9 +1421,10 @@ impl Staging {
+             // is there; nothing at all mapped changes nothing.
+             // shortcut: read again at most every 30 frames (reading around
+             // unmapped pages is slow, and nothing tells us when pages
+-            // arrive): a mip that streams in shows up to 30 frames late.
++            // arrive): a mip that streams in shows up to 30 frames late
++            // (`VICTORY_TEXTURE_PARTIAL_FRAMES`, [`partial_frames`]).
+             let frame = crate::frame::current();
+-            if last.partial.is_some_and(|at| frame < at + 30) {
++            if last.partial.is_some_and(|at| frame < at + partial_frames()) {
+                 return 0;
+             }
+             last.partial = Some(frame);
+-- 
+2.56.1.windows.1
+
