@@ -1,0 +1,233 @@
+From bf47ee0d509a724f778fd4163e5b75b013e81c19 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 08:44:50 +0100
+Subject: [PATCH] VICTORY_INT_TEXTURES_TYPELESS=1 (with
+ VICTORY_INT_VIEWS_FLOAT=1): 32-bit-channel UINT/SINT textures made typeless
+ so their views are FLOAT; stand-in raise reads/writes the light image through
+ the float view. VICTORY_ROOT_MISS=1|2: log / drop draws whose root view found
+ no host copy. Both off by default
+
+The title's diffuse light is R9G9B9E5 in a typed R32_UINT image; on a typed copy
+INT_VIEWS_FLOAT's FLOAT view falls back to R32_UINT, so the title's float-typed
+accesses are converted on Turnip (ir3 takes the access type from the shader). Runtime
+only; the shader store is unchanged.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/ambient.rs  | 28 ++++++++++++++++++---
+ crates/victory-gpu/src/draw.rs     | 40 +++++++++++++++++++++++++++++-
+ crates/victory-gpu/src/resource.rs | 18 ++++++++++++++
+ 3 files changed, 81 insertions(+), 5 deletions(-)
+
+diff --git a/crates/victory-gpu/src/ambient.rs b/crates/victory-gpu/src/ambient.rs
+index 6cf78ad..c4cecac 100644
+--- a/crates/victory-gpu/src/ambient.rs
++++ b/crates/victory-gpu/src/ambient.rs
+@@ -393,7 +393,18 @@ void cap_reflect(uint3 at : SV_DispatchThreadID) {
+ #endif
+ 
+ #ifdef RAISE
++#ifdef LIGHT_FLOAT
++// victory-s25: the image's host copy is typeless and its view R32_FLOAT
++// (`VICTORY_INT_TEXTURES_TYPELESS=1` with `VICTORY_INT_VIEWS_FLOAT=1`): its bits, read
++// and written through a float view.
++RWTexture2D<float> light : register(u0);
++#define LIGHT_LOAD(p) asuint(light[p])
++#define LIGHT_STORE(p, v) light[p] = asfloat(v)
++#else
+ RWTexture2D<uint> light : register(u0);
++#define LIGHT_LOAD(p) light[p]
++#define LIGHT_STORE(p, v) light[p] = (v)
++#endif
+ float3 unpack(uint v) {
+     return float3(v & 511, (v >> 9) & 511, (v >> 18) & 511) * exp2(float(v >> 27) - 24.0);
+ }
+@@ -439,7 +450,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
+     float3 found;
+     if (constant > 0.0) {
+         found = float3(1.0, 0.98, 0.94) * constant * open;
+-        light[p] = pack(found);
++        LIGHT_STORE(p, pack(found));
+         return;
+     }
+     // Between the four points around, those at its own depth first; which
+@@ -464,7 +475,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
+     found = all + 1.2 * float3(dot(sr.xyz, n), dot(sg.xyz, n), dot(sb.xyz, n)) / sum;
+     found = clamp(found, 0.2 * all, 2.5 * all);
+     found = lerp(found, cells[CELLS].rgb, 0.2) * level * open;
+-    float3 was = unpack(light[p]);
++    float3 was = unpack(LIGHT_LOAD(p));
+     // Filter magenta/violet garbage probes left by uninitialized/corrupted memory.
+     if (was.g < 0.5 * min(was.r, was.b) && max(was.r, was.b) > 0.02) was = 0.0;
+     // Also drop bluer violet probe garbage (blue > 2.5x green and > red); keeps sky and sunsets intact.
+@@ -480,7 +491,7 @@ void raise(uint3 at : SV_DispatchThreadID) {
+     float has = dot(was, LUMA);
+     was *= min(1.0, top / max(has, 1e-6));
+     float3 written = max(was, found);
+-    light[p] = pack(written);
++    LIGHT_STORE(p, pack(written));
+     if (probe != 0 && (at.x & 15) == 0 && (at.y & 15) == 0) {
+         uint ignored;
+         stats.InterlockedAdd(0, 1, ignored);
+@@ -506,6 +517,8 @@ struct Pass {
+     place: ID3D12PipelineState,
+     gather: ID3D12PipelineState,
+     raise: ID3D12PipelineState,
++    /// [`Pass::raise`] for a light image viewed as R32_FLOAT (`LIGHT_FLOAT`).
++    raise_f: ID3D12PipelineState,
+     air: ID3D12PipelineState,
+     reflect: ID3D12PipelineState,
+     cells: ID3D12Resource,
+@@ -539,6 +552,8 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
+     let place = pipeline("PLACE", s!("place"))?;
+     let gather = pipeline("GATHER", s!("gather"))?;
+     let raise = pipeline("RAISE", s!("raise"))?;
++    let raise_f = pipeline("RAISE
++#define LIGHT_FLOAT", s!("raise"))?;
+     let air = pipeline("AIR", s!("clear_air"))?;
+     let reflect = pipeline("REFLECT", s!("cap_reflect"))?;
+     let made = |bytes| buffer(bytes).ok_or_else(windows::core::Error::empty);
+@@ -549,6 +564,7 @@ fn make(device: &ID3D12Device, buffer: impl Fn(u64) -> Option<ID3D12Resource>) -
+         place,
+         gather,
+         raise,
++        raise_f,
+         air,
+         reflect,
+         cells: made(CELL_BYTES)?,
+@@ -596,6 +612,9 @@ pub(crate) struct Views {
+     /// The size of the image, and how many slices it has.
+     pub(crate) size: [u32; 2],
+     pub(crate) slices: u32,
++    /// The light image is viewed as R32_FLOAT (its host copy typeless:
++    /// `crate::resource::int_textures_typeless`), not R32_UINT.
++    pub(crate) light_float: bool,
+ }
+ 
+ /// After the title's program of that role, in `list` with the program's view
+@@ -686,7 +705,8 @@ pub(crate) fn after(list: &HostList, role: Role, views: &Views) -> bool {
+                     run(&pass.place, 8, 9, 1);
+                     run(&pass.gather, 20, 45, 1);
+                 }
+-                run(&pass.raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
++                let raise = if views.light_float { &pass.raise_f } else { &pass.raise };
++                run(raise, views.size[0].div_ceil(8), views.size[1].div_ceil(8), 1);
+             }
+         }
+     }
+diff --git a/crates/victory-gpu/src/draw.rs b/crates/victory-gpu/src/draw.rs
+index 817f2e4..a164f49 100644
+--- a/crates/victory-gpu/src/draw.rs
++++ b/crates/victory-gpu/src/draw.rs
+@@ -2088,6 +2088,29 @@ impl State {
+                         continue;
+                     }
+                     let Some(mut gpu) = root_view(list, address, srv) else {
++                        // victory-s25 (`VICTORY_ROOT_MISS=1|2`): a root view with no host
++                        // copy leaves the parameter as the last draw set it (another
++                        // mesh's vertex stream, say). 1: counted and logged; 2: the draw
++                        // is dropped as well.
++                        let mode = root_miss();
++                        if mode > 0 {
++                            let n = ROOT_MISSES.fetch_add(1, Ordering::Relaxed) + 1;
++                            if n.is_power_of_two() {
++                                tracing::warn!(
++                                    misses = n,
++                                    slot,
++                                    address = format_args!("{address:#x}"),
++                                    srv,
++                                    mesh = p.mesh,
++                                    pipeline = %p.name,
++                                    dropped = mode == 2,
++                                    "VICTORY_ROOT_MISS: a root view found no host copy (the parameter keeps the last draw's)"
++                                );
++                            }
++                            if mode == 2 {
++                                return false;
++                            }
++                        }
+                         continue;
+                     };
+                     if biased {
+@@ -3287,12 +3310,16 @@ impl State {
+                 depth,
+                 size: [of.Width as u32, of.Height],
+                 slices: 1,
++                light_float: false,
+             });
+         }
+         // (R32_UINT holding R9G9B9E5; R11G11B10_FLOAT.)
+         let format = if role == Role::Resolve { 42 } else { 26 };
+         let volume = of.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE3D;
+-        if of.Format.0 != format || volume != (role == Role::Air) {
++        // victory-s25: R32_TYPELESS (39) when its host copy was made typeless
++        // (`VICTORY_INT_TEXTURES_TYPELESS=1`): viewed as R32_FLOAT then.
++        let light_float = role == Role::Resolve && of.Format.0 == 39 && crate::resource::int_textures_typeless();
++        if (of.Format.0 != format && !light_float) || volume != (role == Role::Air) {
+             once!(?role, format = of.Format.0, "no stand-in for the indirect light: another image");
+             return false;
+         }
+@@ -3301,6 +3328,7 @@ impl State {
+             depth,
+             size: [of.Width as u32, of.Height],
+             slices: u32::from(of.DepthOrArraySize),
++            light_float,
+         })
+     }
+ 
+@@ -4785,6 +4813,16 @@ pub(crate) fn view_kind(view: &View) -> Option<ResourceType> {
+     }
+ }
+ 
++/// victory-s25: root views that found no host copy, since the start ([`root_miss`]).
++static ROOT_MISSES: AtomicU64 = AtomicU64::new(0);
++
++/// victory-s25: `VICTORY_ROOT_MISS` (unset/0: off; 1: count and log root views a draw or
++/// dispatch binds that found no host copy; 2: also drop that draw or dispatch).
++fn root_miss() -> u8 {
++    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++    *MODE.get_or_init(|| std::env::var("VICTORY_ROOT_MISS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0))
++}
++
+ /// Effective dimensions of the plain 2D color views used by the main pass.
+ fn color_target_size(
+     texture: &ID3D12Resource,
+diff --git a/crates/victory-gpu/src/resource.rs b/crates/victory-gpu/src/resource.rs
+index 5d93946..a33216d 100644
+--- a/crates/victory-gpu/src/resource.rs
++++ b/crates/victory-gpu/src/resource.rs
+@@ -619,6 +619,19 @@ fn twin_texture(
+     }))
+ }
+ 
++/// victory-s25: `VICTORY_INT_TEXTURES_TYPELESS=1` (off by default): host copies of textures in
++/// an integer format of 32-bit channels (R32, R32G32, R32G32B32, R32G32B32A32 UINT/SINT) are
++/// made in the typeless format of their family, so that `VICTORY_INT_VIEWS_FLOAT=1` can view
++/// them in FLOAT too: on a typed copy a view in another format of the family takes the copy's
++/// own format (`descriptor/host.rs` `fits`), and the title's float-typed accesses of an integer
++/// view are converted on Turnip instead of passing the bits. The title's diffuse light
++/// (R9G9B9E5 in an R32_UINT image, `crate::ambient::LIGHT`) is such a texture; the stand-in
++/// for the indirect light then reads and writes it through the float view (`LIGHT_FLOAT`).
++pub(crate) fn int_textures_typeless() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_INT_TEXTURES_TYPELESS").is_some_and(|v| v == "1"))
++}
++
+ /// The typeless format of a format's family (itself if it has none).
+ pub(crate) fn family(format: u32) -> u32 {
+     const FAMILIES: [(u32, u32); 22] = [
+@@ -2603,6 +2616,11 @@ fn host_texture_as(
+     if d.flags & UNORDERED != 0 && SRGB.iter().any(|&(srgb, _)| srgb == d.format) {
+         d.format = family(d.format);
+     }
++    // victory-s25 (`VICTORY_INT_TEXTURES_TYPELESS=1`): 32-bit-channel integer textures
++    // typeless, so that `VICTORY_INT_VIEWS_FLOAT` can view them in FLOAT ([`int_textures_typeless`]).
++    if int_textures_typeless() && matches!(d.format, 3 | 4 | 7 | 8 | 17 | 18 | 42 | 43) {
++        d.format = family(d.format);
++    }
+     // The clear value names the format too: format, then color or depth
+     // and stencil (5 words).
+     let clear_value = (!clear.is_null()).then(|| {
+-- 
+2.56.1.windows.1
+
