@@ -1,0 +1,49 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10736,6 +10736,37 @@
+ /* Runs the mesh shader over one chunk of the mesh table and draws its
+  * primitives.
+  */
++/* victory-s25 (patch 0011): between the mesh shader's dispatch and the draw
++ * of what it wrote, the records go from shader stores to shader loads, both
++ * through UCHE: Turnip's own barrier for that (tu_flush_for_access, UCHE
++ * write to UCHE read) is a wait for idle and no cache clean or invalidate.
++ * The draw's indirect arguments were written by the setup shader, behind
++ * the full barrier after it. So only a wait for idle here, not a clean of
++ * all of UCHE, an invalidate, a second wait and a wait for the CP, at every
++ * mesh draw. TU_MESH_BARRIER=full keeps the full one.
++ */
++static bool
++tu_mesh_full_barrier(void)
++{
++   static int full = -1;
++   if (full < 0) {
++      const char *e = getenv("TU_MESH_BARRIER");
++      full = e && !strcmp(e, "full");
++   }
++   return full;
++}
++
++template <chip CHIP>
++static void
++tu_mesh_emit_record_barrier(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
++{
++   if (tu_mesh_full_barrier()) {
++      tu_mesh_emit_shader_barrier<CHIP>(cmd, cs);
++      return;
++   }
++   tu_cs_emit_wfi(cs);
++}
++
+ template <chip CHIP>
+ static void
+ tu_mesh_emit_chunk(struct tu_cmd_buffer *cmd, struct tu_cs *cs,
+@@ -10743,7 +10774,7 @@
+                    uint32_t groups, uint64_t args)
+ {
+    tu_mesh_emit_dispatch<CHIP>(cmd, cs, ms, base, groups, args);
+-   tu_mesh_emit_shader_barrier<CHIP>(cmd, cs);
++   tu_mesh_emit_record_barrier<CHIP>(cmd, cs);
+ 
+    /* The compute state overwrote part of the fragment shader state. */
+    tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
