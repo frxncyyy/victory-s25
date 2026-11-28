@@ -1,0 +1,158 @@
+From ddfcd89cc43eb95e5cd20e1a77f6865d2187e465 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 02:48:12 +0100
+Subject: [PATCH 17/17] VICTORY_WATCH_REST: keep Wine's one-call reset where
+ nothing rests
+
+Only an asking over a range in which a page rests now walks without the
+kernel's reset and resets the found pages that do not rest run by run; any
+other asking resets its range in the one call as before (with Wine, one
+mprotect of the range under its lock instead of one per run of found pages),
+and the pages it found that were written again within a rest of their last
+reset begin a rest then (their next write faults once more). The pages'
+rests are in a BTreeMap so a range can be looked up.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/watch.rs | 88 +++++++++++++++++++++++++--------
+ 1 file changed, 67 insertions(+), 21 deletions(-)
+
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+index a3fbd14..b23e236 100644
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -768,8 +768,11 @@ fn reset_found(found: &[usize]) {
+ /// [`rest`]), so the copies over it take its 4 KiB again: nothing is missed,
+ /// what it costs is those copies. After its rest it is reset once more; if
+ /// the title writes it again within the rest after that, it rests again.
+-/// Only pages found written are ever reset (as with `VICTORY_ASK_NORESET`),
+-/// so no write after the walk is lost.
++/// An asking over a range in which a page rests walks without the kernel's
++/// reset and resets only the found pages that do not rest, a run at a time
++/// (as with `VICTORY_ASK_NORESET`), so no write after the walk is lost; one
++/// over a range in which none rests resets as before, in one call
++/// ([`resting_in`]).
+ fn watch_rest() -> Option<std::time::Duration> {
+     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+     let ms = *MS.get_or_init(|| std::env::var("VICTORY_WATCH_REST").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0).min(10_000));
+@@ -789,7 +792,56 @@ struct PageRest {
+ }
+ 
+ /// The pages that rest or were reset lately, by 4 KiB page number.
+-static RESTING: Mutex<Option<std::collections::HashMap<usize, PageRest, std::hash::BuildHasherDefault<PageHash>>>> = Mutex::new(None);
++static RESTING: Mutex<BTreeMap<usize, PageRest>> = Mutex::new(BTreeMap::new());
++
++/// Whether a page of `[first, last)` (4 KiB page numbers) rests now: then the
++/// asking walks without the kernel's reset and resets what does not rest
++/// ([`reset_cold`]). Else it resets as it always did, in the one call (with
++/// Wine one `mprotect` of the range under its lock, where resets of the found
++/// pages one run at a time are as many calls as runs), and [`noted_reset`]
++/// looks at what it found.
++fn resting_in(first: usize, last: usize, rest: std::time::Duration) -> bool {
++    let now = rest_clock();
++    let ms = (rest.as_millis() as u32).max(1);
++    RESTING.lock().unwrap_or_else(|e| e.into_inner()).range(first..last).any(|(_, r)| r.since != 0 && now.wrapping_sub(r.since) < ms)
++}
++
++/// Pages not looked at for two rests are forgotten, when there are many.
++fn prune_rests(map: &mut BTreeMap<usize, PageRest>, now: u32, ms: u32) {
++    if map.len() >= 1 << 16 {
++        map.retain(|_, r| now.wrapping_sub(r.reset.max(r.since)) < ms.saturating_mul(2));
++        if map.len() >= 1 << 16 {
++            map.clear();
++        }
++    }
++}
++
++/// With [`watch_rest`]: the pages at `found` were found written and reset by
++/// an asking that reset its range whole. Those written again within a rest
++/// of their last reset begin a rest: the title's next write to such a page
++/// faults once more, and the askings after it leave it writable.
++fn noted_reset(found: &[usize], rest: std::time::Duration) {
++    use std::sync::atomic::Ordering::Relaxed;
++    if found.is_empty() {
++        return;
++    }
++    let now = rest_clock();
++    let ms = (rest.as_millis() as u32).max(1);
++    let mut began = 0u64;
++    let mut map = RESTING.lock().unwrap_or_else(|e| e.into_inner());
++    prune_rests(&mut map, now, ms);
++    for &at in found {
++        let r = map.entry(at / KERNEL_PAGE).or_default();
++        if r.since == 0 && r.reset != 0 && now.wrapping_sub(r.reset) < ms {
++            r.since = now;
++            began += 1;
++        }
++        r.reset = now;
++    }
++    drop(map);
++    RESTS[R_BEGAN].fetch_add(began, Relaxed);
++    RESTS[R_RESET].fetch_add(found.len() as u64, Relaxed);
++}
+ 
+ /// Since the last frame-rate line ([`watch_rest_line`]): pages found written
+ /// and left unreset, pages that began a rest, pages reset, reset calls.
+@@ -817,15 +869,8 @@ fn reset_cold(found: &[usize], rest: std::time::Duration) {
+     let mut cold: Vec<usize> = Vec::with_capacity(found.len());
+     let (mut kept, mut began) = (0u64, 0u64);
+     {
+-        let mut all = RESTING.lock().unwrap_or_else(|e| e.into_inner());
+-        let map = all.get_or_insert_with(Default::default);
+-        if map.len() >= 1 << 16 {
+-            // Pages not looked at for two rests: as if never seen.
+-            map.retain(|_, r| now.wrapping_sub(r.reset.max(r.since)) < ms.saturating_mul(2));
+-            if map.len() >= 1 << 16 {
+-                map.clear();
+-            }
+-        }
++        let mut map = RESTING.lock().unwrap_or_else(|e| e.into_inner());
++        prune_rests(&mut map, now, ms);
+         for &at in found {
+             let r = map.entry(at / KERNEL_PAGE).or_default();
+             let keep = if r.since != 0 {
+@@ -865,11 +910,11 @@ pub(crate) fn watch_rest_line(frames: f64) {
+     let Some(rest) = watch_rest() else {
+         return;
+     };
+-    let resting = RESTING.lock().unwrap_or_else(|e| e.into_inner()).as_ref().map_or(0, |m| {
++    let resting = {
+         let now = rest_clock();
+         let ms = (rest.as_millis() as u32).max(1);
+-        m.values().filter(|r| r.since != 0 && now.wrapping_sub(r.since) < ms).count()
+-    });
++        RESTING.lock().unwrap_or_else(|e| e.into_inner()).values().filter(|r| r.since != 0 && now.wrapping_sub(r.since) < ms).count()
++    };
+     tracing::info!(
+         "write-watched pages left unreset per frame (VICTORY_WATCH_REST={} ms): {:.0} found written and left writable ({:.0} began a rest), \
+          {:.0} reset in {:.0} calls; {} resting now",
+@@ -925,7 +970,8 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
+         #[cfg(feature = "diagnostics")]
+         let started = std::time::Instant::now();
+         let rest = watch_rest();
+-        let keep = no_reset() || rest.is_some();
++        let here = rest.is_some_and(|rest| resting_in(first * PARTS, last * PARTS, rest));
++        let keep = no_reset() || here;
+         // SAFETY: the answer buffer holds `count` entries.
+         let failed = unsafe {
+             GetWriteWatch(
+@@ -947,11 +993,11 @@ fn kernel_written(first: usize, last: usize) -> Option<Vec<(usize, u16)>> {
+             crate::timeline::span("asking refused").end();
+             return None;
+         }
+-        if keep {
+-            match rest {
+-                Some(rest) => reset_cold(&found[..count], rest),
+-                None => reset_found(&found[..count]),
+-            }
++        match (keep, rest) {
++            (true, Some(rest)) => reset_cold(&found[..count], rest),
++            (true, None) => reset_found(&found[..count]),
++            (false, Some(rest)) => noted_reset(&found[..count], rest),
++            (false, None) => {}
+         }
+         #[cfg(feature = "diagnostics")]
+         {
+-- 
+2.56.1.windows.1
+

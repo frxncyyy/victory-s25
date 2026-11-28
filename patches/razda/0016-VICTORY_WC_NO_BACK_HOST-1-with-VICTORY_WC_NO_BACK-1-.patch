@@ -1,0 +1,66 @@
+From 494393af02bba418e9bade4e5280db64472f5ecf Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 02:41:20 +0100
+Subject: [PATCH 16/17] VICTORY_WC_NO_BACK_HOST=1 (with VICTORY_WC_NO_BACK=1):
+ write-combined shader writes stay in host-memory copies too (off by default)
+
+VICTORY_WC_NO_BACK kept what shaders write into write-combined title memory
+on the card only for copies in the card's memory, so the phone
+(VICTORY_CARD_BUFFERS=0) never took it: it snapshots 560-640 MB a frame,
+compares 620 MB on the CPU and lands 25-30 MB back (280-470 ms copying back,
+r12). With this switch such ranges of host copies are not declared written
+either: no snapshot, no compare, no landing. Same risks as WC_NO_BACK (a
+refresh of a part the CPU wrote goes whole over shaders' bytes beside it;
+other host copies of that memory do not see the shaders' writes), counted
+as left to copies not in the card's memory on the wc stats line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/wc.rs | 24 +++++++++++++++++++++++-
+ 1 file changed, 23 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/wc.rs b/crates/victory-gpu/src/wc.rs
+index a8a87ae..83b8187 100644
+--- a/crates/victory-gpu/src/wc.rs
++++ b/crates/victory-gpu/src/wc.rs
+@@ -61,6 +61,28 @@ pub(crate) fn no_back() -> bool {
+     *ON.get_or_init(|| std::env::var_os("VICTORY_WC_NO_BACK").is_some_and(|v| v == "1"))
+ }
+ 
++/// With [`no_back`]: also where the copy is in host memory, not the card's
++/// (`VICTORY_WC_NO_BACK_HOST=1`; off by default). For the phone, which keeps
++/// every copy in host memory (`VICTORY_CARD_BUFFERS=0`, for memory) and so
++/// takes [`no_back`] nowhere: run r12 snapshot 560-640 MB a frame of title
++/// buffers' copies, compared 620 MB on the CPU and landed 25-30 MB back into
++/// title memory (280-470 ms a frame copying back), and what of it lies in
++/// write-combined memory is none of the title CPU's to read.
++///
++/// What more it risks than [`no_back`] (a copy in the card's memory): a
++/// refresh of a part the CPU wrote (4 KiB of write-watched memory, a 64 KiB
++/// block of view memory) copies title memory's older bytes over what shaders
++/// wrote beside the CPU's in that part, in the one buffer the card reads;
++/// a copy in the card's memory sends up the same part whole as well
++/// (`VICTORY_WC_KEEP_STORES` aside), so the risk is the same kind. As with
++/// [`no_back`], what shaders wrote reaches no other host copy of the same
++/// title memory (a window over it): only the copy they wrote through holds it.
++/// Counted on the stats line as left to a copy not in the card's memory.
++pub(crate) fn no_back_host() -> bool {
++    static ON: OnceLock<bool> = OnceLock::new();
++    *ON.get_or_init(|| no_back() && std::env::var_os("VICTORY_WC_NO_BACK_HOST").is_some_and(|v| v == "1"))
++}
++
+ fn no_back_min() -> usize {
+     static MIN: OnceLock<usize> = OnceLock::new();
+     *MIN.get_or_init(|| {
+@@ -123,7 +145,7 @@ pub(crate) fn skip_back(address: usize, len: usize, carded: bool, watched: bool)
+         SKIPPED[3].fetch_add(len as u64, Ordering::Relaxed);
+         return false;
+     }
+-    if !carded || !watched {
++    if !(carded || no_back_host()) || !watched {
+         SKIPPED[if carded { 7 } else { 8 }].fetch_add(len as u64, Ordering::Relaxed);
+         return false;
+     }
+-- 
+2.56.1.windows.1
+

@@ -1,0 +1,89 @@
+From 72fe4f07cc7ac55d23d5755687597c06044f94b9 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 02:41:19 +0100
+Subject: [PATCH 15/17] VICTORY_GUARD_HOT_SLACK_MS=<ms> (50 as before);
+ VICTORY_GUARD_HOT up to 5,000 ms
+
+With renderer port 6 a guarded block becomes hot when the title opens it
+again within its rest plus 50 ms of the last opening. On the phone the 28
+submissions of a 1.5 s frame come ~50 ms apart, so a block written at every
+submission came back just inside or just past the slack and hardly ever got
+hot: each cycle cost a VirtualProtect (~0.7 ms there) and a fault. The
+slack is now a switch (150-300 suggested on the phone), and the hot rest
+may be up to 5 s instead of 1 s.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/watch.rs | 28 +++++++++++++++++++++++-----
+ 1 file changed, 23 insertions(+), 5 deletions(-)
+
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+index 8106400..a3fbd14 100644
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -2634,8 +2634,8 @@ struct Opened {
+ 
+ /// How long a block the title writes again soon after each time it is taken
+ /// rests at most (renderer port #6, `VICTORY_GUARD_HOT=<ms>`; unset or 0:
+-/// off, [`rest`] for all). A block opened by a fault within its rest and
+-/// 50 ms more after it last was rests twice as long the next time, up to
++/// off, [`rest`] for all; 5,000 at most). A block opened by a fault within its rest and
++/// [`hot_slack`] more after it last was rests twice as long the next time, up to
+ /// this; one that stayed clean longer rests [`rest`] again. Such a block is
+ /// told as written at every asking while it rests (as a resting block always
+ /// was), so what is missed is nothing; what it costs is a look at its bytes
+@@ -2652,7 +2652,7 @@ fn hot_rest() -> std::time::Duration {
+     }
+     static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+     let ms = *MS.get_or_init(|| {
+-        std::env::var("VICTORY_GUARD_HOT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0).min(1000)
++        std::env::var("VICTORY_GUARD_HOT").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(0).min(5000)
+     });
+     if ms == 0 || !port_guard() {
+         return std::time::Duration::ZERO;
+@@ -2660,6 +2660,24 @@ fn hot_rest() -> std::time::Duration {
+     std::time::Duration::from_millis(ms)
+ }
+ 
++/// How much later than its rest a block may be written again after it was
++/// last opened and still count as hotter ([`hot_rest`];
++/// `VICTORY_GUARD_HOT_SLACK_MS=<ms>`, 50 unless given, as before).
++///
++/// A block that rests is taken again by the first refresh after its rest, and
++/// the title's next write opens it: the time between two openings is its
++/// rest, the wait for the next submission's refresh and the title's write.
++/// On a PC submissions come a few milliseconds apart; on the phone (run r12)
++/// 28 in a 1.5 s frame, some 50 ms apart: a block the title writes at every
++/// submission came back only just within 50 ms, or just past it, and hardly
++/// ever got hot. 150-300 there.
++fn hot_slack() -> std::time::Duration {
++    static MS: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    std::time::Duration::from_millis(*MS.get_or_init(|| {
++        std::env::var("VICTORY_GUARD_HOT_SLACK_MS").ok().and_then(|v| v.trim().parse().ok()).unwrap_or(50).min(5000)
++    }))
++}
++
+ impl Opened {
+     /// How long a block opened so rests.
+     fn rest(&self, rest: std::time::Duration) -> std::time::Duration {
+@@ -2701,7 +2719,7 @@ impl Guards {
+         let rest = rest();
+         let mut opened = self.opened.lock().unwrap_or_else(|e| e.into_inner());
+         if opened.len() >= MANY {
+-            let keep = std::time::Duration::from_millis(50).max(hot_rest() + std::time::Duration::from_millis(50));
++            let keep = hot_slack().max(hot_rest() + hot_slack());
+             opened.retain(|_, o| o.at.elapsed() < keep);
+             if opened.len() >= MANY {
+                 opened.clear();
+@@ -2711,7 +2729,7 @@ impl Guards {
+         let now = std::time::Instant::now();
+         let hot = match opened.get(&block) {
+             // Written again within its rest and a little more: hotter.
+-            Some(o) if !hot_rest().is_zero() && now.duration_since(o.at) < o.rest(rest) + std::time::Duration::from_millis(50) => {
++            Some(o) if !hot_rest().is_zero() && now.duration_since(o.at) < o.rest(rest) + hot_slack() => {
+                 port6_count(P6_HOT, 1);
+                 o.hot.saturating_add(1).min(16)
+             }
+-- 
+2.56.1.windows.1
+
