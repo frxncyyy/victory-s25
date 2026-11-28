@@ -1,0 +1,39 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10551,6 +10551,26 @@
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+ }
+ 
++/* victory-s25 (patch 0015): TU_MESH_OVERLAP=1, with TU_MESH_RING=2: the
++ * table and parameter writes a mesh draw begins with go to the ring the
++ * draw before it does not use, which nothing has read since the wait
++ * after the dispatch of the draw before that. So the wait for idle here,
++ * which made every mesh draw wait for the whole previous draw (its
++ * rasterization too) before its own compute could start, is left out:
++ * Turnip's own rule for CP writes read by shaders (tu_flush_for_access)
++ * is a wait for the CP's writes and an invalidate. Off by default.
++ */
++static bool
++tu_mesh_overlap(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("TU_MESH_OVERLAP");
++      on = e && e[0] == '1' && tu_mesh_rings() == 2;
++   }
++   return on;
++}
++
+ /* Makes CP memory writes visible to shaders. */
+ template <chip CHIP>
+ static void
+@@ -10558,7 +10578,8 @@
+ {
+    tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+-   tu_cs_emit_wfi(cs);
++   if (!tu_mesh_overlap())
++      tu_cs_emit_wfi(cs);
+ }
+ 
+ /* Loads one of the compute shaders of a mesh draw. Dispatches can't use draw
