@@ -1,0 +1,82 @@
+From 3762a4298847a673d6dc2976f870589e6e2d8edf Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 04:35:56 +0100
+Subject: [PATCH] VICTORY_INT_VIEWS_FLOAT=1|2: views in 32-bit-channel
+ UINT/SINT formats made in the FLOAT format of the same channels (1: all
+ views, 2: buffer views only); off by default
+
+The translator accesses typed views through f32 handles and relies on the driver
+passing bits to integer formats (AMD, NVIDIA). Turnip takes the image access type from
+the shader (ir3_get_type_for_image_intrinsic), so the hardware may convert. Runtime
+diagnostic for the phone's character noise; no shader store change.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/descriptor/host.rs | 41 +++++++++++++++++++++--
+ 1 file changed, 39 insertions(+), 2 deletions(-)
+
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 7701a55..794fc6c 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -3979,10 +3979,47 @@ macro_rules! once {
+     }};
+ }
+ 
++/// victory-s25: `VICTORY_INT_VIEWS_FLOAT=1` (every view) or `=2` (buffer views
++/// only): a view in an integer format of 32-bit channels (R32, R32G32,
++/// R32G32B32, R32G32B32A32 UINT/SINT) is made in the FLOAT format of the same
++/// channels. Off by default.
++///
++/// Why: the translator reads and writes typed views through float handles
++/// (`victory-shader` lower.rs: `textureLoad.f32`, `textureStore.f32`,
++/// `bufferLoad.f32`, `bufferStore.f32`, all with component type f32) and counts
++/// on the driver passing the bits to an integer format, as AMD and NVIDIA
++/// do. Turnip takes the type of an image load/store from the shader
++/// (ir3_image.c `ir3_get_type_for_image_intrinsic`: f32), so the hardware may
++/// convert between f32 and the view's integer format instead. In a float
++/// format of 32-bit channels nothing is converted and every bit passes.
++/// Exact for those formats only (16- and 8-bit integer channels have no float
++/// format that keeps their bits). A diagnostic: atomics on such a view (typed
++/// integer atomics) may change behaviour.
++fn int_view_format(format: u32, dimension: u32) -> u32 {
++    static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++    let mode = *MODE.get_or_init(|| match std::env::var("VICTORY_INT_VIEWS_FLOAT").as_deref().map(str::trim) {
++        Ok("1") => 1,
++        Ok("2") => 2,
++        _ => 0,
++    });
++    const BUFFER: u32 = 1;
++    if mode == 0 || mode == 2 && dimension != BUFFER {
++        return format;
++    }
++    match format {
++        // R32G32B32A32, R32G32B32, R32G32, R32: UINT and SINT -> FLOAT.
++        3 | 4 => 2,
++        7 | 8 => 6,
++        17 | 18 => 16,
++        42 | 43 => 41,
++        other => other,
++    }
++}
++
+ /// A view description from its words, with the format as the host has it.
+ fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+     let mut words = *words;
+-    words[0] = crate::resource::pc_format(words[0]);
++    words[0] = int_view_format(crate::resource::pc_format(words[0]), words[1]);
+     // SAFETY: 40 bytes in the host's layout.
+     unsafe {
+         std::ptr::from_ref(&words)
+@@ -3993,7 +4030,7 @@ fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+ 
+ fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+     let mut words = *words;
+-    words[0] = crate::resource::pc_format(words[0]);
++    words[0] = int_view_format(crate::resource::pc_format(words[0]), words[1]);
+     // SAFETY: 40 bytes in the host's layout.
+     unsafe {
+         std::ptr::from_ref(&words)
+-- 
+2.56.1.windows.1
+

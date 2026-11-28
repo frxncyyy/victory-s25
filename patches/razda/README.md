@@ -16,3 +16,4 @@ RAZDA dev is upstream VIctory-Belobug-AMD 4eb6cfd (our old base) plus a squashed
 - 0021 ffb8ea6 info log per host shader-visible heap.
 - 0022 f870a9a test for 0020.
 - 0023 e159985 (render agent d38a51e) VICTORY_TEXTURE_PARTIAL_FRAMES=<n> (frames between reads of a partly mapped texture; 30 default).
+- 0024 (render agent a4ac790) VICTORY_INT_VIEWS_FLOAT=1|2: 32-bit-channel UINT/SINT views recreated in the matching FLOAT format (float-typed translated accesses then pass bits unchanged on Turnip).
