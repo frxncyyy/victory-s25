@@ -28,7 +28,7 @@ while [ $(( $(date +%s) - start )) -lt $MAX_WAIT_S ]; do
     LAST=$(ls $WD/*.png 2>/dev/null | tail -1)
     if [ -n "$LAST" ] && python -I scripts/prompt_detect.py "$LAST"; then GP=$(date +%s); break; fi
   fi
-  bash scripts/key.sh Enter:20000 >/dev/null   # hold A (skip ring fills only over many frames)
+  bash scripts/key.sh Enter:150000 >/dev/null   # hold A 150 s (the skip ring fills only over many frames)
 done
 if [ -n "$GP" ]; then
   echo "gameplay at $(date -d @$GP +%T)"; sleep $MEASURE_S
