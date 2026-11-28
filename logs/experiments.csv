@@ -1,1 +1,2 @@
 time,label,exe_md5,driver,frames,mean_ms,median_ms,p95_ms,gpu_peak_mb,rss_peak_mb,avail_min_mb,temp_start,temp_end,batt_start,batt_end,gameplay_at,notes
+2026-11-28 05:37,B0-baseline-1,f177a135,TurnipVS25p11,0,0,0,0,0,0,0,39.5,42.1,57,56,none,"Phase A config"
