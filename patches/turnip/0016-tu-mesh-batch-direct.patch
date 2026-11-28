@@ -1,0 +1,306 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -123,6 +123,25 @@
+  * primitives are shaded once (post-transform cache), primitive order stays
+  * the mesh shader's. Others draw as before. Off by default.
+  */
++/* victory-s25 (patch 0016): TU_MESH_BATCH=1 batches consecutive direct mesh
++ * draws (no task shader) inside a render pass: their mesh computes go into one
++ * block reserved in the render pass's stream at the batch's first draw, each
++ * draw's records at its own place in the ring, one wait for idle at the
++ * block's end, and the draws follow in the stream as before. The batch is
++ * closed by anything else recorded in the pass (another draw, a barrier, a
++ * clear, a query) and at the pass's end. Off by default.
++ */
++static inline bool
++tu_mesh_batch(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("TU_MESH_BATCH");
++      on = e && e[0] == '1';
++   }
++   return on;
++}
++
+ static inline bool
+ tu_mesh_indexed(void)
+ {
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -629,6 +629,20 @@
+    bool mesh_first_chunk;
+ 
+    bool predication_active;
++
++   /* victory-s25 (patch 0016, TU_MESH_BATCH): the open batch of direct mesh
++    * draws: its block in the draw stream (start, next free dword, end, iova),
++    * its place in the ring and the bytes taken there. */
++   bool mesh_batch_open;
++   bool mesh_batch_in_draw;
++   bool mesh_after_batch;
++   uint32_t mesh_batch_parity;
++   uint32_t mesh_batch_alloc;
++   uint64_t mesh_batch_base;
++   uint64_t mesh_batch_iova;
++   uint32_t *mesh_batch_start;
++   uint32_t *mesh_batch_cur;
++   uint32_t *mesh_batch_end;
+    bool msaa_disable;
+    tu_lrz_blend_status lrz_blend_status;
+    bool disable_fs;
+@@ -1111,4 +1125,8 @@
+       (cmd->state.fdm_per_layer ? cmd->state.framebuffer->layers : 1);
+ }
+ 
++/* victory-s25 (patch 0016): closes the open batch of mesh draws, if any. */
++void
++tu_mesh_batch_flush(struct tu_cmd_buffer *cmd);
++
+ #endif /* TU_CMD_BUFFER_H */
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -5505,6 +5505,7 @@
+ tu_EndCommandBuffer(VkCommandBuffer commandBuffer)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
++   tu_mesh_batch_flush(cmd_buffer);
+ 
+    /* We currently flush CCU at the end of the command buffer, like
+     * what the blob does. There's implicit synchronization around every
+@@ -6527,6 +6528,7 @@
+                       const VkCommandBuffer *pCmdBuffers)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_mesh_batch_flush(cmd);
+    VkResult result;
+ 
+    assert(commandBufferCount > 0);
+@@ -7749,6 +7751,7 @@
+                    const VkSubpassEndInfo *pSubpassEndInfo)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_mesh_batch_flush(cmd);
+ 
+    if (TU_DEBUG(DYNAMIC)) {
+       vk_common_CmdNextSubpass2(commandBuffer, pSubpassBeginInfo,
+@@ -8718,6 +8721,9 @@
+    const struct tu_program_state *program = cmd->state.program;
+    struct tu_render_pass_state *rp = &cmd->state.rp;
+ 
++   if (!cmd->state.mesh_batch_in_draw)
++      tu_mesh_batch_flush(cmd);
++
+    trace_start_draw(
+       &cmd->rp_trace, &cmd->draw_cs, cmd, draw_count,
+       const_cast<char *>(program->stage_blake3[MESA_SHADER_VERTEX]),
+@@ -10720,6 +10726,128 @@
+    tu_mesh_emit_cp_barrier<CHIP>(cmd, cs);
+ }
+ 
++/* victory-s25 (patch 0016): batches of direct mesh draws (TU_MESH_BATCH). */
++#define TU_MESH_BATCH_DWORDS 16000
++
++static uint64_t
++tu_mesh_batch_cur_iova(const struct tu_cmd_buffer *cmd)
++{
++   return cmd->state.mesh_batch_iova +
++          (uint64_t) (cmd->state.mesh_batch_cur - cmd->state.mesh_batch_start) * 4;
++}
++
++void
++tu_mesh_batch_flush(struct tu_cmd_buffer *cmd)
++{
++   if (!cmd->state.mesh_batch_open)
++      return;
++   struct tu_cs ext;
++   tu_cs_init_external(&ext, cmd->device, cmd->state.mesh_batch_cur,
++                       cmd->state.mesh_batch_end, tu_mesh_batch_cur_iova(cmd), true);
++   /* The batch's records are written before the draws behind the block. */
++   tu_cs_emit_wfi(&ext);
++   uint32_t left = (uint32_t) (ext.end - ext.cur);
++   if (left)
++      *ext.cur++ = pm4_pkt7_hdr(CP_NOP, left - 1);
++   cmd->state.mesh_batch_open = false;
++   cmd->state.mesh_after_batch = true;
++   if (tu_mesh_rings() == 2)
++      cmd->state.mesh_batch_parity ^= 1;
++}
++
++/* Records direct mesh draw of count workgroups into the open batch (opening
++ * one if needed). Returns false if it can't be batched; nothing was emitted
++ * then. */
++template <chip CHIP>
++static bool
++tu_mesh_batch_draw(struct tu_cmd_buffer *cmd, const struct tu_shader *ms,
++                   const uint32_t groups[3], uint32_t count)
++{
++   struct tu_cs *cs = &cmd->draw_cs;
++   const uint32_t budget = TU_MESH_RECORD_OFFSET - 4096;
++   uint32_t bytes = align(count * ms->mesh.stride, 256);
++   uint32_t bound = ms->state.size + 2048;
++   if (bytes > budget || bound + 64 > TU_MESH_BATCH_DWORDS)
++      return false;
++
++   if (cmd->state.mesh_batch_open &&
++       (cmd->state.mesh_batch_alloc + bytes > budget ||
++        (uint32_t) (cmd->state.mesh_batch_end - cmd->state.mesh_batch_cur) < bound + 64))
++      tu_mesh_batch_flush(cmd);
++
++   if (!cmd->state.mesh_batch_open) {
++      tu_cs_reserve(cs, TU_MESH_BATCH_DWORDS);
++      if (cs->status != VK_SUCCESS)
++         return false;
++      uint32_t *start = cs->cur;
++      cmd->state.mesh_batch_iova = tu_cs_get_cur_iova(cs);
++      start[0] = pm4_pkt7_hdr(CP_NOP, TU_MESH_BATCH_DWORDS - 1);
++      cs->cur += TU_MESH_BATCH_DWORDS;
++      cmd->state.mesh_batch_start = start;
++      cmd->state.mesh_batch_cur = start;
++      cmd->state.mesh_batch_end = start + TU_MESH_BATCH_DWORDS;
++      cmd->state.mesh_batch_open = true;
++      cmd->state.mesh_batch_alloc = 0;
++      cmd->state.mesh_batch_base = tu_mesh_rings() == 2 ?
++         (uint64_t) (cmd->state.mesh_batch_parity & 1) * TU_MESH_RING_SIZE : 0;
++      /* First, whatever read this part of the ring before has finished. */
++      struct tu_cs ext;
++      tu_cs_init_external(&ext, cmd->device, cmd->state.mesh_batch_cur,
++                          cmd->state.mesh_batch_end, tu_mesh_batch_cur_iova(cmd), true);
++      tu_cs_emit_wfi(&ext);
++      cmd->state.mesh_batch_cur = ext.cur;
++   }
++
++   /* This draw's table and records: its own place in the ring, behind the
++    * batch's earlier draws' records; tables stay below every record. */
++   tu_mesh_region_offset = cmd->state.mesh_batch_base + cmd->state.mesh_batch_alloc;
++   cmd->state.mesh_batch_alloc += bytes;
++   cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
++
++   tu6_emit_vs_params(cmd, NULL, 0, 0, 0);
++   cmd->state.mesh_batch_in_draw = true;
++   tu6_draw_common<CHIP>(cmd, cs, false, 0);
++   cmd->state.mesh_batch_in_draw = false;
++
++   cmd->state.rp.has_mesh = true;
++   cmd->state.compute_program_stale = true;
++   cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
++
++   /* The mesh shader's compute, in the block in front of the batch's draws. */
++   struct tu_cs ext;
++   tu_cs_init_external(&ext, cmd->device, cmd->state.mesh_batch_cur,
++                       cmd->state.mesh_batch_end, tu_mesh_batch_cur_iova(cmd), true);
++   tu_cs_emit_pkt7(&ext, CP_MEM_WRITE, 3);
++   tu_cs_emit_qw(&ext, tu_mesh_ring(cmd, TU_MESH_MS_TABLE_OFFSET));
++   tu_cs_emit(&ext, 1);
++   tu_cs_emit_pkt7(&ext, CP_MEM_WRITE, 2 + TU_MESH_TABLE_ENTRY_SIZE / 4);
++   tu_cs_emit_qw(&ext, tu_mesh_ring(cmd, TU_MESH_MS_TABLE_OFFSET + TU_MESH_TABLE_ENTRIES));
++   tu_cs_emit(&ext, 0);
++   tu_cs_emit(&ext, groups[0]);
++   tu_cs_emit(&ext, groups[1]);
++   tu_cs_emit(&ext, groups[2]);
++   for (unsigned i = 4; i < TU_MESH_TABLE_ENTRY_SIZE / 4; i++)
++      tu_cs_emit(&ext, 0);
++   tu_cs_emit_pkt7(&ext, CP_WAIT_MEM_WRITES, 0);
++   tu_emit_event_write<CHIP>(cmd, &ext, FD_CACHE_INVALIDATE);
++   tu_mesh_emit_program<CHIP>(cmd, &ext, ms);
++   tu_mesh_emit_dispatch<CHIP>(cmd, &ext, ms, 0, count, 0);
++   assert(ext.cur <= ext.end);
++   cmd->state.mesh_batch_cur = ext.cur;
++
++   /* The draw, where it was recorded. */
++   tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
++   tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, cmd->state.program->fs_state);
++   tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 3);
++   tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
++   tu_cs_emit(cs, 1);
++   tu_cs_emit(cs, count * ms->mesh.max_primitives * ms->mesh.verts_per_prim);
++
++   trace_end_draw(&cmd->rp_trace, cs);
++   tu_mesh_region_offset = 0;
++   return true;
++}
++
+ /* Builds a workgroup table and its chunk arguments with the setup shader. */
+ template <chip CHIP>
+ static void
+@@ -10925,6 +11053,20 @@
+    const struct tu_shader *ts = cmd->state.shaders[MESA_SHADER_TASK];
+    const struct tu_shader *ms = cmd->state.shaders[MESA_SHADER_MESH];
+ 
++   if (tu_mesh_batch() && !draw->indirect && !ts && !ms->mesh.indexed &&
++       !cmd->state.predication_active) {
++      uint32_t count = draw->groups[0] * draw->groups[1] * draw->groups[2];
++      if (count && count <= ms->mesh.chunk_workgroups &&
++          tu_mesh_batch_draw<CHIP>(cmd, ms, draw->groups, count))
++         return;
++   }
++   tu_mesh_batch_flush(cmd);
++   if (cmd->state.mesh_after_batch) {
++      /* A batch's draws may still read the ring this draw writes. */
++      tu_cs_emit_wfi(cs);
++      cmd->state.mesh_after_batch = false;
++   }
++
+    if (tu_mesh_rings() == 2) {
+       /* Another command buffer's last mesh draw may have used either ring. */
+       if (cmd->state.mesh_draws == 0)
+@@ -11077,6 +11219,7 @@
+                      const VkSubpassEndInfo *pSubpassEndInfo)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
++   tu_mesh_batch_flush(cmd_buffer);
+ 
+    if (TU_DEBUG(DYNAMIC)) {
+       vk_common_CmdEndRenderPass2(commandBuffer, pSubpassEndInfo);
+@@ -11120,6 +11263,7 @@
+                        const VkRenderingEndInfoEXT *pRenderingEndInfo)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
++   tu_mesh_batch_flush(cmd_buffer);
+ 
+    if (cmd_buffer->state.suspending) {
+       cmd_buffer->state.suspended_pass.lrz = cmd_buffer->state.lrz;
+@@ -11411,6 +11555,7 @@
+                        const VkDependencyInfo *pDependencyInfo)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd_buffer, commandBuffer);
++   tu_mesh_batch_flush(cmd_buffer);
+ 
+    tu_barrier(cmd_buffer, 1, pDependencyInfo, false);
+ }
+--- a/src/freedreno/vulkan/tu_clear_blit.cc
++++ b/src/freedreno/vulkan/tu_clear_blit.cc
+@@ -5306,6 +5306,7 @@
+                        const VkClearRect *pRects)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_mesh_batch_flush(cmd);
+ 
+    for (uint32_t j = 0; j < attachmentCount; j++) {
+       if ((pAttachments[j].aspectMask & VK_IMAGE_ASPECT_DEPTH_BIT) == 0)
+--- a/src/freedreno/vulkan/tu_query_pool.cc
++++ b/src/freedreno/vulkan/tu_query_pool.cc
+@@ -1462,6 +1462,7 @@
+                            uint32_t index)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmdbuf, commandBuffer);
++   tu_mesh_batch_flush(cmdbuf);
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+    assert(query < pool->size);
+ 
+@@ -2075,6 +2076,7 @@
+                          uint32_t index)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmdbuf, commandBuffer);
++   tu_mesh_batch_flush(cmdbuf);
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+    assert(query < pool->size);
+ 
+@@ -2117,6 +2119,7 @@
+                       uint32_t query)
+ {
+    VK_FROM_HANDLE(tu_cmd_buffer, cmd, commandBuffer);
++   tu_mesh_batch_flush(cmd);
+    VK_FROM_HANDLE(tu_query_pool, pool, queryPool);
+ 
+    /* Inside a render pass, just write the timestamp multiple times so that
