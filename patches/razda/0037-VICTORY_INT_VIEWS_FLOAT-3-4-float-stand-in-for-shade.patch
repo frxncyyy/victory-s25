@@ -1,0 +1,78 @@
+From 31885ee51e2850a77ec32ecd23332ba40da748dd Mon Sep 17 00:00:00 2001
+From: frxncyyy <frxncyyy@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 13:15:42 +0100
+Subject: [PATCH] VICTORY_INT_VIEWS_FLOAT=3|4: float stand-in for shader
+ resource views only (3) / every view but texture UAVs (4): typed integer
+ image atomics of the light passes keep integer views
+
+---
+ crates/victory-gpu/src/descriptor/host.rs | 23 +++++++++++++++--------
+ 1 file changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 53218b9..8ffaec0 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -1443,12 +1443,13 @@ fn view_kind(view: &View) -> u32 {
+         // and stores pick an integer handle for them. A view without a description (the
+         // resource's own format) is not marked.
+         None if victory_shader::emit::int_handles_level() >= 2 => {
+-            let words: Option<[u32; 10]> = match view {
+-                View::Shader(_, Some(d)) | View::Unordered(_, _, Some(d)) => Some(*d),
+-                View::Placed(_, resource, d) if resource[0] != 1 => d[..10].try_into().ok(),
++            let words: Option<([u32; 10], bool)> = match view {
++                View::Shader(_, Some(d)) => Some((*d, false)),
++                View::Unordered(_, _, Some(d)) => Some((*d, true)),
++                View::Placed(unordered, resource, d) if resource[0] != 1 => d[..10].try_into().ok().map(|w| (w, *unordered)),
+                 _ => None,
+             };
+-            words.map_or(0, |w| of(int_view_format(crate::resource::pc_format(w[0]), w[1])))
++            words.map_or(0, |(w, unordered)| of(int_view_format(crate::resource::pc_format(w[0]), w[1], unordered)))
+         }
+         None => 0,
+     }
+@@ -4012,15 +4013,21 @@ macro_rules! once {
+ /// Exact for those formats only (16- and 8-bit integer channels have no float
+ /// format that keeps their bits). A diagnostic: atomics on such a view (typed
+ /// integer atomics) may change behaviour.
+-fn int_view_format(format: u32, dimension: u32) -> u32 {
++/// `=4`: every view but texture UAVs (the image atomics' targets keep their integer format).
++/// `=3`: shader resource views only (never unordered access views: typed integer atomics,
++/// e.g. the light passes' packed accumulation, need an integer UAV; with `=1` they failed and
++/// the scene went dark, 2026-11-28 bisection).
++fn int_view_format(format: u32, dimension: u32, unordered: bool) -> u32 {
+     static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
+     let mode = *MODE.get_or_init(|| match std::env::var("VICTORY_INT_VIEWS_FLOAT").as_deref().map(str::trim) {
+         Ok("1") => 1,
+         Ok("2") => 2,
++        Ok("3") => 3,
++        Ok("4") => 4,
+         _ => 0,
+     });
+     const BUFFER: u32 = 1;
+-    if mode == 0 || mode == 2 && dimension != BUFFER {
++    if mode == 0 || mode == 2 && dimension != BUFFER || mode == 3 && unordered || mode == 4 && unordered && dimension != BUFFER {
+         return format;
+     }
+     // Diagnostic: the first view of each integer format of 8- or 16-bit (or 10-bit) channels,
+@@ -4052,7 +4059,7 @@ fn int_view_format(format: u32, dimension: u32) -> u32 {
+ /// A view description from its words, with the format as the host has it.
+ fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+     let mut words = *words;
+-    words[0] = int_view_format(crate::resource::pc_format(words[0]), words[1]);
++    words[0] = int_view_format(crate::resource::pc_format(words[0]), words[1], false);
+     // SAFETY: 40 bytes in the host's layout.
+     unsafe {
+         std::ptr::from_ref(&words)
+@@ -4063,7 +4070,7 @@ fn srv_desc(words: &[u32; 10]) -> D3D12_SHADER_RESOURCE_VIEW_DESC {
+ 
+ fn uav_desc(words: &[u32; 10]) -> D3D12_UNORDERED_ACCESS_VIEW_DESC {
+     let mut words = *words;
+-    words[0] = int_view_format(crate::resource::pc_format(words[0]), words[1]);
++    words[0] = int_view_format(crate::resource::pc_format(words[0]), words[1], true);
+     // SAFETY: 40 bytes in the host's layout.
+     unsafe {
+         std::ptr::from_ref(&words)
+-- 
+2.56.1.windows.1
+

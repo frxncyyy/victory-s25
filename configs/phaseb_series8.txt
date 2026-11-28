@@ -1,0 +1,2 @@
+# M17 (13:20): exe victory-ivf4.exe (cb3bef7e): INT_VIEWS_FLOAT=4 = float stand-in for every view except texture UAVs; tex 1536/256; FULL_MAX 64.
+M17-ivf4|env+=VICTORY_INT_VIEWS_FLOAT=4 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env+=VICTORY_TEXTURE_FULL_MAX=64|base

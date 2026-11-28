@@ -1,0 +1,343 @@
+From 886853d1d7f764f71aeed6c86711c808db651ea6 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 12:28:02 +0100
+Subject: [PATCH] VICTORY_TEXTURE_FULL_MAX=<pixels>: with no room for host
+ copies of textures picked by index, make small ones (no side past the cap,
+ largest levels left out) instead of waiting black; default 64, 0 = wait as
+ before
+
+While resource::room() is false, heap_textures still makes a due placed
+texture's host copy if it can be made small (already <= cap, or base_level
+under the tight cap skips levels), via a thread-local tight flag that
+over_cap() consults; tiled (levels-on-demand) copies are not made then.
+Small copies count in KINDS[1] as before and are bounded: made only while
+KINDS[1]+tiles::given_total() < 1.5 x VICTORY_TEXTURE_BUDGET_MB (without a
+budget: while small copies alive < 256 MiB); past that they wait. want_level
+keeps a small copy while room_lately() is false and replaces it whole once
+there is room. Counts on the fps line ("made small for want of room").
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/draw.rs     |  41 ++++++--
+ crates/victory-gpu/src/host.rs     |  11 ++-
+ crates/victory-gpu/src/resource.rs | 144 ++++++++++++++++++++++++++---
+ 3 files changed, 175 insertions(+), 21 deletions(-)
+
+diff --git a/crates/victory-gpu/src/draw.rs b/crates/victory-gpu/src/draw.rs
+index 38054ab..91e51c1 100644
+--- a/crates/victory-gpu/src/draw.rs
++++ b/crates/victory-gpu/src/draw.rs
+@@ -2913,10 +2913,31 @@ impl State {
+             // had its colour only in the launches that entered the world
+             // under the line. `VICTORY_REUPLOAD_WHEN_FULL=0`: refused, as
+             // before.
++            // (`VICTORY_TEXTURE_FULL_MAX`, `crate::resource::full_max`: a
++            // placed texture that can be made small is made so instead, while
++            // the small copies stay within their bound; host copies made
++            // until the end of this slot's turn are small ones.)
++            struct Tight;
++            impl Drop for Tight {
++                fn drop(&mut self) {
++                    crate::resource::set_tight(false);
++                }
++            }
++            let mut _tight = None;
+             if !room {
+                 let has_its_texture = reupload_when_full()
+                     && heap.handle(index).is_some_and(|handle| host.texture_slot_made_from(index, handle));
+-                if !has_its_texture {
++                let small = !has_its_texture
++                    && crate::resource::small_room()
++                    && matches!(
++                        heap.handle(index).and_then(crate::descriptor::view),
++                        Some(View::Placed(false, resource, _)) if resource[0] != 1 && crate::resource::small_fits(&resource)
++                    );
++                if small {
++                    crate::resource::set_tight(true);
++                    _tight = Some(Tight);
++                }
++                if !has_its_texture && !small {
+                     refused += 1;
+                     if full_card_pass() {
+                         // Held back for the frames of about four seconds
+@@ -2931,13 +2952,17 @@ impl State {
+                     }
+                     continue;
+                 }
+-                let n = HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1;
+-                if n == 1 || n.is_multiple_of(500) {
+-                    tracing::info!(
+-                        so_far = n,
+-                        slot = index,
+-                        "a texture already on the card is brought up to date although the card has no room for new ones"
+-                    );
++                if has_its_texture {
++                    let n = HEAP_TEXTURES_REUPLOADED_FULL.fetch_add(1, Ordering::Relaxed) + 1;
++                    if n == 1 || n.is_multiple_of(500) {
++                        tracing::info!(
++                            so_far = n,
++                            slot = index,
++                            "a texture already on the card is brought up to date although the card has no room for new ones"
++                        );
++                    }
++                } else {
++                    once!("textures picked by index: the card has no room for more; made small (VICTORY_TEXTURE_FULL_MAX) instead");
+                 }
+             }
+             // (`VICTORY_RESIDENCY=1`: no new host texture or staging while
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 5a977fd..ec675d5 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -11019,11 +11019,20 @@ impl Meter {
+                      dropped {dropped:.0} without a host pipeline ({making} being made) and \
+                      {indirect:.0} indirect; heap buffers {picked:.1} passes {picked_ms:.1} ms;                  texture slots written so far: {placed} placed, {objects} of objects; \
+                      textures picked by index: {picked_textures} uploaded so far ({picked_mb} MB), \
+-                     {picked_waiting} waiting, {picked_away} passed over unmapped; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}",
++                     {picked_waiting} waiting, {picked_away} passed over unmapped, {picked_small}; depth textures with                  unordered access: {du0} made, bound as depth {du1}x, cleared as depth {du2}x,                  unordered views refused {du3}x; buffer views left null as the host would refuse them: {refused}",
+                     picked_textures = crate::draw::HEAP_TEXTURES.load(Ordering::Relaxed),
+                     picked_mb = crate::draw::HEAP_TEXTURE_BYTES.load(Ordering::Relaxed) >> 20,
+                     picked_waiting = crate::draw::HEAP_TEXTURES_WAITING.load(Ordering::Relaxed),
+                     picked_away = crate::draw::HEAP_TEXTURES_AWAY.load(Ordering::Relaxed),
++                    picked_small = {
++                        let [made, alive, bytes, waited] =
++                            [0, 1, 2, 3].map(|i| crate::resource::SMALL[i].load(Ordering::Relaxed));
++                        format!(
++                            "made small for want of room (VICTORY_TEXTURE_FULL_MAX={}): {made} so far, {alive} alive {} MB,                              {waited} looks found one that could not be made so small (it waits)",
++                            crate::resource::full_max(),
++                            bytes >> 20
++                        )
++                    },
+                     du0 = crate::resource::DEPTH_UNORDERED[0].load(Ordering::Relaxed),
+                     du1 = crate::resource::DEPTH_UNORDERED[1].load(Ordering::Relaxed),
+                     du2 = crate::resource::DEPTH_UNORDERED[2].load(Ordering::Relaxed),
+diff --git a/crates/victory-gpu/src/resource.rs b/crates/victory-gpu/src/resource.rs
+index a33216d..909b57e 100644
+--- a/crates/victory-gpu/src/resource.rs
++++ b/crates/victory-gpu/src/resource.rs
+@@ -1231,6 +1231,9 @@ pub(crate) struct HostTexture {
+     /// The texture's flags (asked once: the runtime takes 100 ns to say, and
+     /// every texture of every draw is asked about).
+     flags: u32,
++    /// A small copy made for want of room ([`full_max`]): counted in
++    /// [`SMALL`] while it lives.
++    small: bool,
+ }
+ 
+ /// What a host copy was filled with last: the first level of it and the
+@@ -1346,14 +1349,21 @@ fn over_cap(desc: &ResourceDesc) -> u32 {
+             .ok()
+             .and_then(|v| v.trim().parse::<u64>().ok())
+     });
+-    if set == Some(0) {
++    // In a pass that makes small copies for want of room ([`set_tight`]):
++    // no side past `VICTORY_TEXTURE_FULL_MAX` either.
++    let tight = TIGHT.with(std::cell::Cell::get).then(full_max).filter(|&m| m > 0);
++    if set == Some(0) && tight.is_none() {
+         return 0;
+     }
+-    let max = set.unwrap_or_else(|| match video_memory_percent() {
+-        0..95 => 1024,
+-        95..98 => 512,
+-        _ => 256,
+-    });
++    let max = match set {
++        Some(0) => u64::MAX,
++        _ => set.unwrap_or_else(|| match video_memory_percent() {
++            0..95 => 1024,
++            95..98 => 512,
++            _ => 256,
++        }),
++    };
++    let max = tight.map_or(max, |t| t.min(max));
+     let mut skip = 0u32;
+     while (desc.width >> skip) > max || (u64::from(desc.height) >> skip) > max {
+         if skip + 1 >= u32::from(desc.mip_levels) {
+@@ -1364,6 +1374,90 @@ fn over_cap(desc: &ResourceDesc) -> u32 {
+     skip
+ }
+ 
++/// `VICTORY_TEXTURE_FULL_MAX=<pixels>` (unset: 64; 0: off, as before): while
++/// the card has no room for more host copies of textures picked by index
++/// ([`room`]), due ones are still made, with no side past this many pixels
++/// (their largest levels left out, [`over_cap`]), instead of waiting black
++/// until room frees up (phone, `VICTORY_TEXTURE_BUDGET_MB=512`: dark
++/// materials). Textures that cannot be made that small still wait.
++#[cfg(windows)]
++pub(crate) fn full_max() -> u64 {
++    static MAX: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
++    *MAX.get_or_init(|| {
++        std::env::var("VICTORY_TEXTURE_FULL_MAX").ok().and_then(|v| v.trim().parse::<u64>().ok()).unwrap_or(64)
++    })
++}
++
++#[cfg(windows)]
++thread_local! {
++    /// Host copies made on this thread now are small ones ([`full_max`]).
++    static TIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
++}
++
++/// Host copies made on this thread from now on are small ones
++/// ([`full_max`]) or, with `false`, made as before.
++#[cfg(windows)]
++pub(crate) fn set_tight(on: bool) {
++    TIGHT.with(|t| t.set(on));
++}
++
++/// Small host copies ([`full_max`]): made since the start; alive and their
++/// bytes; textures that were due while there was no room and could not be
++/// made that small (they waited, as before).
++#[cfg(windows)]
++pub(crate) static SMALL: [std::sync::atomic::AtomicU64; 4] = [const { std::sync::atomic::AtomicU64::new(0) }; 4];
++
++/// Whether a texture described by `desc` is small as it is: no side past
++/// `max` and a few of its texels in all (not a deep array or volume).
++#[cfg(windows)]
++fn whole_small(desc: &ResourceDesc, max: u64) -> bool {
++    desc.dimension != BUFFER
++        && desc.width <= max
++        && u64::from(desc.height) <= max
++        && footprint(desc).is_some_and(|f| f.size <= max * max * 32)
++}
++
++/// Whether a placed texture with the resource description `resource` (the
++/// view heap's words) can have a small host copy ([`full_max`]): it is
++/// small already, or [`base_level`] leaves out some of its largest levels
++/// under the tight cap. Counted in [`SMALL`] when not.
++#[cfg(windows)]
++pub(crate) fn small_fits(resource: &[u32; 14]) -> bool {
++    let max = full_max();
++    if max == 0 {
++        return false;
++    }
++    // SAFETY: 56 bytes in the description's layout.
++    let d = unsafe { resource.as_ptr().cast::<ResourceDesc>().read_unaligned() };
++    let fits = whole_small(&d, max) || {
++        let shape = fills(&d) && held_only() && d.dimension == 3 && d.depth_or_array_size == 1 && d.sample_count <= 1;
++        let was = TIGHT.with(|t| t.replace(true));
++        let base = if shape { base_level(&d, 0) } else { 0 };
++        TIGHT.with(|t| t.set(was));
++        base > 0
++    };
++    if !fits {
++        SMALL[3].fetch_add(1, std::sync::atomic::Ordering::Relaxed);
++    }
++    fits
++}
++
++/// Whether more small host copies may be made ([`full_max`]): while the
++/// host copies the title fills take less than one and a half times
++/// `VICTORY_TEXTURE_BUDGET_MB` (without it: while the small ones alive take
++/// less than 256 MiB). Past that they wait, as before.
++#[cfg(windows)]
++pub(crate) fn small_room() -> bool {
++    use std::sync::atomic::Ordering::Relaxed;
++    if full_max() == 0 {
++        return false;
++    }
++    match budget_limit() {
++        Some(limit) => KINDS[1].load(Relaxed) + crate::tiles::given_total() < limit + limit / 2,
++        None => SMALL[2].load(Relaxed) < 256 << 20,
++    }
++}
++
+ /// The level a host copy begins at for views that start at `first`: one the
+ /// host can have as a texture's level 0 ([`read_from`], [`over_cap`];
+ /// block-compressed formats in whole blocks).
+@@ -1494,6 +1588,11 @@ pub(crate) fn want_level(this: This, first: u32) {
+     if host.base == 0 || host.base <= base_level(&r.desc, first) {
+         return;
+     }
++    // A small copy made for want of room ([`full_max`]) stays as it is
++    // while there is still none: made whole once there is.
++    if host.small && !room_lately() {
++        return;
++    }
+     r.host.wanted.store(first, Relaxed);
+     // Under the lock, as in `let_go_idle`.
+     crate::texture::unstage(this);
+@@ -1689,7 +1788,10 @@ fn hosted(this: This, make: bool) -> Option<Made> {
+             && r.desc.depth_or_array_size == 1
+             && r.desc.mip_levels > 1
+             && r.desc.sample_count <= 1;
+-        if shape_fits && r.host.placed.load(Relaxed) && crate::tiles::wanted() {
++        // (A small copy for want of room, [`full_max`]: never one of those,
++        // whose levels take the card's memory as they are given.)
++        let tight = TIGHT.with(std::cell::Cell::get) && full_max() > 0;
++        if !tight && shape_fits && r.host.placed.load(Relaxed) && crate::tiles::wanted() {
+             let bytes = footprint(&r.desc).map_or(0, |f| f.size);
+             let start = r.data() as u64;
+             // What the upload can read: a console layout, no XOR mode
+@@ -1769,6 +1871,12 @@ fn hosted(this: This, make: bool) -> Option<Made> {
+             KINDS[0].fetch_add(1, Relaxed);
+             KINDS[1].fetch_add(host.bytes, Relaxed);
+         }
++        host.small = tight && host.filled && (base > 0 || whole_small(&r.desc, full_max()));
++        if host.small {
++            SMALL[0].fetch_add(1, Relaxed);
++            SMALL[1].fetch_add(1, Relaxed);
++            SMALL[2].fetch_add(host.bytes, Relaxed);
++        }
+         if r.host.gone.load(Relaxed) {
+             KINDS[4].fetch_add(1, Relaxed);
+             KINDS[5].fetch_add(host.bytes, Relaxed);
+@@ -1823,11 +1931,7 @@ fn texture_floor_bytes(vram_budget: Option<u64>) -> u64 {
+ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
+     use std::sync::atomic::Ordering::Relaxed;
+     const WITHOUT_BUDGET: u64 = 4 << 30;
+-    static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+-    let limit = *LIMIT.get_or_init(|| {
+-        let mb = std::env::var("VICTORY_TEXTURE_BUDGET_MB").ok()?;
+-        mb.trim().parse::<u64>().ok().map(|mb| mb << 20)
+-    });
++    let limit = budget_limit();
+     // (With the tiles of the copies made level by level, whose own bytes
+     // count as none: `crate::tiles`.)
+     let filled = KINDS[1].load(Relaxed) + crate::tiles::given_total();
+@@ -1851,6 +1955,16 @@ pub(crate) fn room(memory: Option<[u64; 4]>) -> bool {
+     }
+ }
+ 
++/// `VICTORY_TEXTURE_BUDGET_MB` in bytes, if set ([`room`]).
++#[cfg(windows)]
++fn budget_limit() -> Option<u64> {
++    static LIMIT: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
++    *LIMIT.get_or_init(|| {
++        let mb = std::env::var("VICTORY_TEXTURE_BUDGET_MB").ok()?;
++        mb.trim().parse::<u64>().ok().map(|mb| mb << 20)
++    })
++}
++
+ /// The bytes of the card's memory the texture queue leaves free for
+ /// render targets and other host copies the host itself writes that are
+ /// not made yet: `VICTORY_CARD_ROOM_FOR_TARGETS_MB` (3,072; 0: none, as
+@@ -2450,6 +2564,7 @@ impl HostTexture {
+             prefill: Default::default(),
+             prefilled: Default::default(),
+             flags,
++            small: false,
+         }
+     }
+ 
+@@ -2477,6 +2592,7 @@ impl HostTexture {
+             prefill: Default::default(),
+             prefilled: Default::default(),
+             flags,
++            small: false,
+         }
+     }
+ }
+@@ -2491,6 +2607,10 @@ impl Drop for HostTexture {
+             KINDS[0].fetch_sub(1, Relaxed);
+             KINDS[1].fetch_sub(self.bytes, Relaxed);
+         }
++        if self.small {
++            SMALL[1].fetch_sub(1, Relaxed);
++            SMALL[2].fetch_sub(self.bytes, Relaxed);
++        }
+     }
+ }
+ 
+-- 
+2.56.1.windows.1
+

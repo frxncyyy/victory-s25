@@ -1,0 +1,798 @@
+From 3eb8f3a68ec51b667e3eb42e60fbc99fc651ace2 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 12:50:08 +0100
+Subject: [PATCH] ARM64EC build: our code native on ARM64 Windows/Wine, the
+ title's x64 code on the emulator
+
+`cargo build --target arm64ec-pc-windows-msvc` now builds; nothing changes in the
+x86_64 build (every new path is cfg'd to target_arch = "arm64ec").
+
+- victory-core::arch: cycles() (rdtsc / CNTVCT_EL0) and x64_code(pc) (always
+  true on x86_64; on ARM64EC false for our image and what RtlIsEcCode calls
+  native), so fault handlers only decode x64 bytes at Rip of x64 code.
+- safecopy: on ARM64EC two AArch64 primitives (copy, aligned dword store) with
+  failing exits, reached through a table of label addresses; put/merge/changed
+  rebuilt on them with the x64 versions' semantics; portable differ. The
+  handler's Rip fixup is unchanged (ARM64EC contexts put Pc at Rip).
+- watch: titlewrite::store only for faults in x64 code.
+- crash: console-instruction and AMD-only emulation only for x64 code; rdpru
+  cycles from arch::cycles; x64-asm tests cfg'd to x86_64.
+- console_insn: 16-byte CAS through ldaxp/stlxp on ARM64EC.
+- threads: TEB TLS pointer from x18 on ARM64EC.
+- write_sites: no AVX2 host check on ARM64EC (the emulator runs the stores).
+- replay: the recorder's x64 vtable shim is x86_64-only; start() refuses elsewhere.
+- indirect (ignored test): portable 32-byte store; tls tests x86_64-only.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-core/src/arch.rs           | 108 ++++++++++
+ crates/victory-core/src/lib.rs            |   2 +
+ crates/victory-gpu/src/indirect.rs        |  16 ++
+ crates/victory-gpu/src/replay/hook.rs     |   9 +
+ crates/victory-gpu/src/replay/record.rs   |   4 +
+ crates/victory-gpu/src/safecopy.rs        | 245 ++++++++++++++++++++++
+ crates/victory-gpu/src/timeline/report.rs |   2 +-
+ crates/victory-gpu/src/watch.rs           |   4 +
+ crates/victory-loader/src/console_insn.rs |  63 +++++-
+ crates/victory-loader/src/crash.rs        |  15 +-
+ crates/victory-loader/src/threads.rs      |   4 +
+ crates/victory-loader/src/tls.rs          |   3 +-
+ crates/victory-loader/src/write_sites.rs  |   3 +
+ 13 files changed, 469 insertions(+), 9 deletions(-)
+ create mode 100644 crates/victory-core/src/arch.rs
+
+diff --git a/crates/victory-core/src/arch.rs b/crates/victory-core/src/arch.rs
+new file mode 100644
+index 0000000..3e45bda
+--- /dev/null
++++ b/crates/victory-core/src/arch.rs
+@@ -0,0 +1,108 @@
++//! What differs between the x86_64 build and the ARM64EC one.
++//!
++//! In an ARM64EC build our own code is native ARM64 while the title's stays
++//! x64 (run by the system's emulator), in one process: the title's faults
++//! come to our handlers with the x64 context they always had, but so do
++//! faults of native code (ours, the system's), whose bytes at `Rip` are no
++//! x64 instructions. On x86_64 everything here is what it always was.
++
++/// A free-running cycle counter: the time-stamp counter on x86_64, the
++/// virtual counter (`CNTVCT_EL0`) on ARM64EC, which is also what the
++/// emulator gives the title's `rdtsc`.
++#[inline]
++pub fn cycles() -> u64 {
++    #[cfg(target_arch = "x86_64")]
++    {
++        // SAFETY: reads the time-stamp counter.
++        unsafe { std::arch::x86_64::_rdtsc() }
++    }
++    #[cfg(target_arch = "arm64ec")]
++    {
++        let t: u64;
++        // SAFETY: reads the virtual counter, open to user mode.
++        unsafe { std::arch::asm!("mrs {}, cntvct_el0", out(reg) t, options(nomem, nostack, preserves_flags)) };
++        t
++    }
++}
++
++/// Whether the code at `pc` is x64 code (the title's), whose bytes the
++/// handlers may decode as x64 instructions. Always on x86_64; on ARM64EC,
++/// whether the system says it is not native (ARM64EC) code.
++#[inline]
++pub fn x64_code(pc: usize) -> bool {
++    #[cfg(target_arch = "x86_64")]
++    {
++        let _ = pc;
++        true
++    }
++    #[cfg(target_arch = "arm64ec")]
++    {
++        ec::x64_code(pc)
++    }
++}
++
++/// Looks up what [`x64_code`] needs; call once outside any exception
++/// handler (it is done on first use otherwise).
++pub fn init() {
++    #[cfg(target_arch = "arm64ec")]
++    ec::resolve();
++}
++
++#[cfg(target_arch = "arm64ec")]
++mod ec {
++    use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
++
++    #[link(name = "kernel32")]
++    unsafe extern "system" {
++        fn GetModuleHandleA(name: *const u8) -> usize;
++        fn GetProcAddress(module: usize, name: *const u8) -> usize;
++    }
++
++    unsafe extern "C" {
++        static __ImageBase: u8;
++    }
++
++    /// `RtlIsEcCode`, 1 if the system has none, 0 before it is looked up.
++    static IS_EC: AtomicUsize = AtomicUsize::new(0);
++
++    pub(super) fn resolve() -> usize {
++        let f = IS_EC.load(Relaxed);
++        if f != 0 {
++            return f;
++        }
++        // SAFETY: plain lookups of a loaded module's export.
++        let f = unsafe {
++            let ntdll = GetModuleHandleA(c"ntdll.dll".as_ptr().cast());
++            if ntdll == 0 { 0 } else { GetProcAddress(ntdll, c"RtlIsEcCode".as_ptr().cast()) }
++        };
++        let f = if f == 0 { 1 } else { f };
++        IS_EC.store(f, Relaxed);
++        f
++    }
++
++    /// Our own image (base, size): native code whatever the system says.
++    fn own_image() -> (usize, usize) {
++        // SAFETY: the image's own headers, mapped for its life.
++        unsafe {
++            let base = &raw const __ImageBase;
++            let nt = base.add(base.add(0x3c).cast::<u32>().read_unaligned() as usize);
++            (base as usize, nt.add(0x50).cast::<u32>().read_unaligned() as usize)
++        }
++    }
++
++    pub(super) fn x64_code(pc: usize) -> bool {
++        let (base, size) = own_image();
++        if pc.wrapping_sub(base) < size {
++            return false;
++        }
++        match resolve() {
++            1 => true,
++            f => {
++                // SAFETY: `RtlIsEcCode(DWORD64) -> BOOLEAN`, from ntdll.
++                let is_ec: unsafe extern "system" fn(u64) -> u8 = unsafe { std::mem::transmute(f) };
++                // SAFETY: as above; any address may be asked about.
++                unsafe { is_ec(pc as u64) == 0 }
++            }
++        }
++    }
++}
+diff --git a/crates/victory-core/src/lib.rs b/crates/victory-core/src/lib.rs
+index 011df7e..77a6959 100644
+--- a/crates/victory-core/src/lib.rs
++++ b/crates/victory-core/src/lib.rs
+@@ -4,7 +4,9 @@
+ //! * [`policy`]: the runtime half of rule #1, refusing to write
+ //!   game-derived data into the source tree.
+ //! * [`logging`]: one tracing setup for all binaries.
++//! * [`arch`]: what differs between the x86_64 and the ARM64EC build.
+ 
++pub mod arch;
+ pub mod config;
+ pub mod logging;
+ pub mod policy;
+diff --git a/crates/victory-gpu/src/indirect.rs b/crates/victory-gpu/src/indirect.rs
+index c1c9baf..2883fbb 100644
+--- a/crates/victory-gpu/src/indirect.rs
++++ b/crates/victory-gpu/src/indirect.rs
+@@ -1413,6 +1413,22 @@ void main(uint3 g : SV_GroupID, uint i : SV_GroupIndex) {
+     ///
+     /// # Safety
+     /// `to` is 32 bytes of memory that may be written.
++    #[cfg(not(target_arch = "x86_64"))]
++    unsafe fn store32(to: usize, bytes: &[u8]) {
++        assert!(bytes.len() == 32 && to.is_multiple_of(32));
++        // SAFETY: the caller's memory, aligned.
++        unsafe {
++            let words = bytes.as_ptr().cast::<[u64; 4]>().read_unaligned();
++            (to as *mut [u64; 4]).write_volatile(words);
++        }
++        std::sync::atomic::fence(std::sync::atomic::Ordering::SeqCst);
++    }
++
++    /// 32 bytes to `to` (32 byte aligned) in one store, then a fence.
++    ///
++    /// # Safety
++    /// `to` is 32 bytes of memory that may be written.
++    #[cfg(target_arch = "x86_64")]
+     unsafe fn store32(to: usize, bytes: &[u8]) {
+         #[target_feature(enable = "avx")]
+         unsafe fn store(to: usize, bytes: *const u8) {
+diff --git a/crates/victory-gpu/src/replay/hook.rs b/crates/victory-gpu/src/replay/hook.rs
+index e18c3c3..850854a 100644
+--- a/crates/victory-gpu/src/replay/hook.rs
++++ b/crates/victory-gpu/src/replay/hook.rs
+@@ -23,6 +23,7 @@ struct Shim {
+     table: [usize; SLOTS],
+ }
+ 
++#[cfg_attr(not(target_arch = "x86_64"), allow(dead_code))]
+ const TO_ORIG: usize = std::mem::offset_of!(Shim, table) - std::mem::offset_of!(Shim, orig);
+ 
+ /// The shims made, by the address objects point at.
+@@ -213,6 +214,7 @@ pub(super) fn count(class: usize, slot: usize) -> u64 {
+ /// A method the recorder does not know how to record: counts the call in
+ /// [`COUNTS`] and goes on to the object's own. Any arguments pass as they
+ /// are: only the scratch register `rax` is used.
++#[cfg(target_arch = "x86_64")]
+ #[unsafe(naked)]
+ unsafe extern "system" fn noted<const AT: usize>() {
+     core::arch::naked_asm!(
+@@ -227,6 +229,13 @@ unsafe extern "system" fn noted<const AT: usize>() {
+     )
+ }
+ 
++/// The ARM64EC build has no [`noted`] (the recorder does not start there):
++/// were one called, the process ends.
++#[cfg(not(target_arch = "x86_64"))]
++unsafe extern "system" fn noted<const AT: usize>() {
++    std::process::abort()
++}
++
+ /// [`noted`] for method `SLOT` of a class, `AT` being `class * SLOTS + slot`.
+ pub(super) fn noted_entry<const AT: usize>() -> usize {
+     noted::<AT> as *const () as usize
+diff --git a/crates/victory-gpu/src/replay/record.rs b/crates/victory-gpu/src/replay/record.rs
+index 70a1fa4..bc3a297 100644
+--- a/crates/victory-gpu/src/replay/record.rs
++++ b/crates/victory-gpu/src/replay/record.rs
+@@ -841,6 +841,10 @@ pub(crate) fn from_env(device: &ID3D12Device) {
+ /// Starts the recorder (once a process) and hooks `device`, which must have
+ /// made nothing the frame will use. Where the capture will be.
+ pub fn start(settings: Settings, device: &ID3D12Device) -> std::io::Result<PathBuf> {
++    // (Its hooks pass calls on in x64 code: an x86_64 build's only.)
++    if cfg!(not(target_arch = "x86_64")) {
++        return Err(std::io::Error::other("the frame recorder needs the x86_64 build"));
++    }
+     let r = Recorder::new(settings)?;
+     let folder = r.folder.clone();
+     if RECORDER.set(r).is_err() {
+diff --git a/crates/victory-gpu/src/safecopy.rs b/crates/victory-gpu/src/safecopy.rs
+index 05e1182..020fe9b 100644
+--- a/crates/victory-gpu/src/safecopy.rs
++++ b/crates/victory-gpu/src/safecopy.rs
+@@ -10,9 +10,18 @@
+ //! [`crate::watch`] (`on_write`, the first in the process), which opens a
+ //! block we guard ourselves and lets the copy go on, and otherwise sends it
+ //! to its failing exit. `VICTORY_SAFE_COPY=0`: through the kernel, as before.
++//!
++//! An ARM64EC build has the same, made of two AArch64 primitives ([`ec`]: a
++//! copy and a dword store, each with its failing exit) under the same
++//! names; the system gives the handler a fault in them with `Rip` at the
++//! faulting instruction, as for x64 code.
+ 
+ use std::sync::OnceLock;
+ 
++#[cfg(target_arch = "arm64ec")]
++use ec::{victory_safe_changed, victory_safe_copy, victory_safe_merge, victory_safe_put};
++
++#[cfg(target_arch = "x86_64")]
+ std::arch::global_asm!(
+     ".globl victory_safe_copy",
+     ".globl victory_safe_copy_at",
+@@ -173,6 +182,7 @@ std::arch::global_asm!(
+     "ret",
+ );
+ 
++#[cfg(target_arch = "x86_64")]
+ unsafe extern "system" {
+     fn victory_safe_copy(dst: *mut u8, src: *const u8, len: usize) -> u32;
+     fn victory_safe_copy_at();
+@@ -306,6 +316,7 @@ pub(crate) unsafe fn merge(title: *mut u8, now: *const u8, held: *mut u8, len: u
+ ///
+ /// # Safety
+ /// Both are `len` bytes that can be read; the card may be writing them.
++#[cfg(target_arch = "x86_64")]
+ pub(crate) unsafe fn differ(a: *const u8, b: *const u8, len: usize) -> bool {
+     use std::arch::x86_64::{__m256i, _mm256_loadu_si256, _mm256_or_si256, _mm256_setzero_si256, _mm256_testz_si256, _mm256_xor_si256};
+     /// # Safety
+@@ -337,6 +348,25 @@ pub(crate) unsafe fn differ(a: *const u8, b: *const u8, len: usize) -> bool {
+     (len / 32 * 32..len).any(|i| unsafe { a.add(i).read_volatile() != b.add(i).read_volatile() })
+ }
+ 
++/// Whether the `len` bytes at `a` and `b` differ.
++///
++/// # Safety
++/// Both are `len` bytes that can be read; the card may be writing them.
++#[cfg(not(target_arch = "x86_64"))]
++pub(crate) unsafe fn differ(a: *const u8, b: *const u8, len: usize) -> bool {
++    let mut at = 0;
++    while at + 32 <= len {
++        // SAFETY: a block of 32 bytes inside both, each read once.
++        let (x, y) = unsafe { (a.add(at).cast::<[u64; 4]>().read_unaligned(), b.add(at).cast::<[u64; 4]>().read_unaligned()) };
++        if x != y {
++            return true;
++        }
++        at += 32;
++    }
++    // SAFETY: the bytes behind the blocks.
++    (at..len).any(|i| unsafe { a.add(i).read_volatile() != b.add(i).read_volatile() })
++}
++
+ /// Puts `now` at `dst` where it differs from `was`, whole dwords (as `dst`
+ /// is aligned) and not a byte beside them: other threads may be writing
+ /// those. At the ends, single bytes of a dword only partly in the stretch.
+@@ -403,6 +433,14 @@ pub(crate) unsafe fn copy(dst: *mut u8, src: *const u8, len: usize) -> bool {
+ 
+ /// For the fault handler: where a fault at instruction `at` is to go on, if
+ /// it is [`copy`]'s.
++#[cfg(target_arch = "arm64ec")]
++pub(crate) fn failing_exit(at: usize) -> Option<usize> {
++    ec::failing_exit(at)
++}
++
++/// For the fault handler: where a fault at instruction `at` is to go on, if
++/// it is [`copy`]'s.
++#[cfg(target_arch = "x86_64")]
+ pub(crate) fn failing_exit(at: usize) -> Option<usize> {
+     let (from, to) = (victory_safe_copy_at as *const () as usize, victory_safe_copy_after as *const () as usize);
+     if (from..to).contains(&at) {
+@@ -420,6 +458,213 @@ pub(crate) fn failing_exit(at: usize) -> Option<usize> {
+     (from..to).contains(&at).then_some(victory_safe_merge_failed as *const () as usize)
+ }
+ 
++/// The ARM64EC build's copies: two AArch64 primitives that fail instead of
++/// faulting, a copy and a dword store, and the x64 build's other three
++/// (put, merge, changed) made of them, doing what those do.
++///
++/// The primitives are reached through a table of their addresses (their
++/// entries, the ends of the stretches that may fault, the failing exits):
++/// a function defined in `global_asm!` is not one the compiler's ARM64EC
++/// symbols can name (its own anti-dependency aliases take the names).
++/// Registers x13, x14, x23, x24, x28 and v16-v31 (not ARM64EC's) are left
++/// alone.
++#[cfg(target_arch = "arm64ec")]
++mod ec {
++    std::arch::global_asm!(
++        ".section .rdata,\"dr\"",
++        ".p2align 3",
++        ".globl victory_safe_ec",
++        "victory_safe_ec:",
++        ".xword .Lvictory_safe_copy_at, .Lvictory_safe_copy_after, .Lvictory_safe_copy_failed",
++        ".xword .Lvictory_safe_store_at, .Lvictory_safe_store_after, .Lvictory_safe_store_failed",
++        ".text",
++        ".p2align 4",
++        // x0 destination, x1 source, x2 bytes; w0: whether all were copied.
++        // A leaf that leaves the stack alone.
++        ".Lvictory_safe_copy_at:",
++        "cmp x2, #32",
++        "b.lo 2f",
++        "ldp x9, x10, [x1]",
++        "ldp x11, x12, [x1, #16]",
++        "stp x9, x10, [x0]",
++        "stp x11, x12, [x0, #16]",
++        "add x0, x0, #32",
++        "add x1, x1, #32",
++        "sub x2, x2, #32",
++        "b .Lvictory_safe_copy_at",
++        "2:",
++        "cmp x2, #8",
++        "b.lo 3f",
++        "ldr x9, [x1], #8",
++        "str x9, [x0], #8",
++        "sub x2, x2, #8",
++        "b 2b",
++        "3:",
++        "cbz x2, 4f",
++        "ldrb w9, [x1], #1",
++        "strb w9, [x0], #1",
++        "sub x2, x2, #1",
++        "b 3b",
++        "4:",
++        ".Lvictory_safe_copy_after:",
++        "mov w0, #1",
++        "ret",
++        ".Lvictory_safe_copy_failed:",
++        "mov w0, #0",
++        "ret",
++        // x0 an aligned dword, w1 what goes there; w0: whether it could be stored.
++        ".p2align 4",
++        ".Lvictory_safe_store_at:",
++        "str w1, [x0]",
++        ".Lvictory_safe_store_after:",
++        "mov w0, #1",
++        "ret",
++        ".Lvictory_safe_store_failed:",
++        "mov w0, #0",
++        "ret",
++    );
++
++    unsafe extern "C" {
++        /// Copy: entry, end, failing exit; store: the same.
++        static victory_safe_ec: [usize; 6];
++    }
++
++    type Copy = unsafe extern "C" fn(*mut u8, *const u8, usize) -> u32;
++    type Store = unsafe extern "C" fn(*mut u32, u32) -> u32;
++
++    fn table() -> [usize; 6] {
++        // SAFETY: a table of constants in our image.
++        unsafe { victory_safe_ec }
++    }
++
++    /// As the x64 build's: whether all `len` bytes were copied.
++    ///
++    /// # Safety
++    /// As [`super::copy`]'s.
++    pub(super) unsafe fn victory_safe_copy(dst: *mut u8, src: *const u8, len: usize) -> u32 {
++        // SAFETY: the primitive above, with its signature.
++        unsafe { std::mem::transmute::<usize, Copy>(table()[0])(dst, src, len) }
++    }
++
++    /// One aligned dword stored; whether it could be.
++    ///
++    /// # Safety
++    /// As [`super::copy`]'s destination; `dst` is aligned.
++    unsafe fn store(dst: *mut u8, value: u32) -> bool {
++        // SAFETY: the primitive above, with its signature.
++        unsafe { std::mem::transmute::<usize, Store>(table()[3])(dst.cast(), value) != 0 }
++    }
++
++    /// The dword `i` of a block of 32 bytes.
++    fn dword(block: &[u8; 32], i: usize) -> u32 {
++        u32::from_le_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]])
++    }
++
++    /// As the x64 build's: stores the dwords of `blocks` blocks of 32 bytes
++    /// in which `was` and `now` differ, and no other byte; whether all could
++    /// be stored.
++    ///
++    /// # Safety
++    /// As [`super::put_changed`]'s, `dst` aligned to 4.
++    pub(super) unsafe fn victory_safe_put(dst: *mut u8, was: *const u8, now: *const u8, blocks: usize) -> u32 {
++        for at in (0..blocks * 32).step_by(4) {
++            // SAFETY: inside the blocks of ours.
++            let (w, n) = unsafe { (was.add(at).cast::<u32>().read_unaligned(), now.add(at).cast::<u32>().read_unaligned()) };
++            // SAFETY: the caller's destination.
++            if w != n && !unsafe { store(dst.add(at), n) } {
++                return 0;
++            }
++        }
++        1
++    }
++
++    /// As the x64 build's: per block of 32 bytes in which `now` differs from
++    /// `held`, the block of title memory is read, the bytes that differ go
++    /// over it, its dwords that then differ are stored and `held` takes
++    /// `now`. The blocks left when title memory could not be read or written
++    /// (0: all done); in `counts`, the blocks in which the two differed and
++    /// the dwords stored.
++    ///
++    /// # Safety
++    /// As [`super::merge`]'s, `title` aligned to 32.
++    pub(super) unsafe fn victory_safe_merge(title: *mut u8, now: *const u8, held: *mut u8, blocks: usize, counts: *mut [u64; 2]) -> usize {
++        let (mut new, mut dwords) = (0u64, 0u64);
++        let mut left = blocks;
++        let mut at = 0;
++        'blocks: while left > 0 {
++            // SAFETY: inside ours; `now` (the card's) is read once.
++            let (n, h) = unsafe { (now.add(at).cast::<[u8; 32]>().read_volatile(), held.add(at).cast::<[u8; 32]>().read()) };
++            if n != h {
++                let mut there = [0u8; 32];
++                // SAFETY: the caller's title memory, into ours.
++                if unsafe { victory_safe_copy(there.as_mut_ptr(), title.add(at), 32) } == 0 {
++                    break;
++                }
++                let mut blend = there;
++                for i in 0..32 {
++                    if n[i] != h[i] {
++                        blend[i] = n[i];
++                    }
++                }
++                let mut stored = 0;
++                for i in 0..8 {
++                    let d = dword(&blend, i);
++                    if d != dword(&there, i) {
++                        // SAFETY: an aligned dword of the caller's title memory.
++                        if !unsafe { store(title.add(at + i * 4), d) } {
++                            break 'blocks;
++                        }
++                        stored += 1;
++                    }
++                }
++                new += 1;
++                dwords += stored;
++                // SAFETY: inside ours.
++                unsafe { held.add(at).cast::<[u8; 32]>().write(n) };
++            }
++            at += 32;
++            left -= 1;
++        }
++        // SAFETY: the caller's counts.
++        unsafe { counts.write([new, dwords]) };
++        left
++    }
++
++    /// As the x64 build's: each record of 32 bytes of title memory is read
++    /// once; where it differs from the one in `seen` it goes over that one
++    /// and its bit is set. Whether all could be read.
++    ///
++    /// # Safety
++    /// As [`super::changed`]'s.
++    pub(super) unsafe fn victory_safe_changed(title: *const u8, seen: *mut u8, records: usize, bits: *mut u64) -> u32 {
++        for r in 0..records {
++            let mut there = [0u8; 32];
++            // SAFETY: the caller's title memory, into ours.
++            if unsafe { victory_safe_copy(there.as_mut_ptr(), title.add(r * 32), 32) } == 0 {
++                return 0;
++            }
++            // SAFETY: inside the caller's `seen` and `bits`.
++            unsafe {
++                let s = seen.add(r * 32).cast::<[u8; 32]>();
++                if s.read() != there {
++                    s.write(there);
++                    *bits.add(r / 64) |= 1 << (r % 64);
++                }
++            }
++        }
++        1
++    }
++
++    /// Where a fault at instruction `at` is to go on, if it is a primitive's.
++    pub(super) fn failing_exit(at: usize) -> Option<usize> {
++        let t = table();
++        [(t[0], t[1], t[2]), (t[3], t[4], t[5])]
++            .into_iter()
++            .find(|&(from, to, _)| (from..to).contains(&at))
++            .map(|(_, _, exit)| exit)
++    }
++}
++
+ #[cfg(test)]
+ mod tests {
+     use super::*;
+diff --git a/crates/victory-gpu/src/timeline/report.rs b/crates/victory-gpu/src/timeline/report.rs
+index d07a5e8..312a87c 100644
+--- a/crates/victory-gpu/src/timeline/report.rs
++++ b/crates/victory-gpu/src/timeline/report.rs
+@@ -77,7 +77,7 @@ impl Threads {
+                 more = Thread32Next(snapshot, &mut entry) != 0;
+             }
+             CloseHandle(snapshot);
+-            threads.cycles = std::arch::x86_64::_rdtsc();
++            threads.cycles = victory_core::arch::cycles();
+         }
+         threads.ticks = super::record::ticks();
+         threads
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+index 2d296ad..43c56b7 100644
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -4236,6 +4236,9 @@ pub(crate) fn install() {
+         let block = at / BLOCK;
+         if ours.is_none()
+             && PROTECTED.any(block, block + 1)
++            // (Only the title's x64 code is decoded: in an ARM64EC build the
++            // native code's bytes are no x64 instructions.)
++            && victory_core::arch::x64_code(r.ExceptionAddress as usize)
+             // SAFETY: the context the system passes, to go on from.
+             && crate::titlewrite::store(unsafe { &mut *context }, at)
+         {
+@@ -4282,6 +4285,7 @@ pub(crate) fn install() {
+         }
+     }
+     static ONCE: std::sync::Once = std::sync::Once::new();
++    victory_core::arch::init();
+     // SAFETY: the handler only touches our guard state and protections.
+     ONCE.call_once(|| unsafe {
+         AddVectoredExceptionHandler(1, Some(on_write));
+diff --git a/crates/victory-loader/src/console_insn.rs b/crates/victory-loader/src/console_insn.rs
+index 1be130b..cb95ddf 100644
+--- a/crates/victory-loader/src/console_insn.rs
++++ b/crates/victory-loader/src/console_insn.rs
+@@ -181,11 +181,10 @@ static PATCHING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+ /// # Safety
+ /// `at` is in code that stays mapped, and `patch` does for it what `was` does.
+ unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool {
+-    use std::sync::atomic::Ordering::SeqCst;
+     use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
+     use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
+     use windows_sys::Win32::System::Threading::GetCurrentProcess;
+-    if (at & 15) + N > 16 || !std::is_x86_feature_detected!("cmpxchg16b") {
++    if (at & 15) + N > 16 || !has_cas16() {
+         return false;
+     }
+     let _one = PATCHING.lock().unwrap_or_else(|e| e.into_inner());
+@@ -199,7 +198,7 @@ unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool
+             return false;
+         }
+         // What is there (zeros are replaced by zeros).
+-        let mut now = std::arch::x86_64::cmpxchg16b(word, 0, 0, SeqCst, SeqCst);
++        let mut now = cas16(word, 0, 0);
+         let done = loop {
+             let bytes = &now.to_le_bytes()[here.clone()];
+             if bytes == patch {
+@@ -209,7 +208,7 @@ unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool
+             let Some(new) = (bytes == was).then(|| with_patch(now, at, &patch)).flatten() else {
+                 break false;
+             };
+-            let there = std::arch::x86_64::cmpxchg16b(word, now, new, SeqCst, SeqCst);
++            let there = cas16(word, now, new);
+             if there == now {
+                 break true;
+             }
+@@ -221,6 +220,62 @@ unsafe fn patch<const N: usize>(at: usize, was: [u8; N], patch: [u8; N]) -> bool
+     }
+ }
+ 
++/// Whether the processor has a 16-byte compare-and-swap ([`cas16`]): every
++/// ARM64 does (exclusive pairs).
++fn has_cas16() -> bool {
++    #[cfg(target_arch = "x86_64")]
++    return std::is_x86_feature_detected!("cmpxchg16b");
++    #[cfg(not(target_arch = "x86_64"))]
++    return true;
++}
++
++/// A sequentially consistent 16-byte compare-and-swap: what was at `word`
++/// (`new` is there now if that is `old`).
++///
++/// # Safety
++/// `word` is 16 aligned bytes that may be written; [`has_cas16`].
++unsafe fn cas16(word: *mut u128, old: u128, new: u128) -> u128 {
++    #[cfg(target_arch = "x86_64")]
++    {
++        use std::sync::atomic::Ordering::SeqCst;
++        // SAFETY: the caller's.
++        unsafe { std::arch::x86_64::cmpxchg16b(word, old, new, SeqCst, SeqCst) }
++    }
++    #[cfg(target_arch = "arm64ec")]
++    {
++        let (low, high): (u64, u64);
++        // SAFETY: the caller's word; an acquire-release exclusive pair, which
++        // stores back what it read when that is not `old` (so the read is
++        // one atomic 16 bytes too).
++        unsafe {
++            std::arch::asm!(
++                "2:",
++                "ldaxp {low}, {high}, [{word}]",
++                "cmp {low}, {old_low}",
++                "ccmp {high}, {old_high}, #0, eq",
++                "b.ne 3f",
++                "stlxp {fail:w}, {new_low}, {new_high}, [{word}]",
++                "cbnz {fail:w}, 2b",
++                "b 4f",
++                "3:",
++                "stlxp {fail:w}, {low}, {high}, [{word}]",
++                "cbnz {fail:w}, 2b",
++                "4:",
++                word = in(reg) word,
++                old_low = in(reg) old as u64,
++                old_high = in(reg) (old >> 64) as u64,
++                new_low = in(reg) new as u64,
++                new_high = in(reg) (new >> 64) as u64,
++                low = out(reg) low,
++                high = out(reg) high,
++                fail = out(reg) _,
++                options(nostack),
++            );
++        }
++        u128::from(high) << 64 | u128::from(low)
++    }
++}
++
+ /// Diagnostics: how often each place in the title's code raises one of these exceptions, the
+ /// busiest logged every five seconds.
+ #[cfg(feature = "diagnostics")]
+diff --git a/crates/victory-loader/src/crash.rs b/crates/victory-loader/src/crash.rs
+index c6de9b7..3b83d57 100644
+--- a/crates/victory-loader/src/crash.rs
++++ b/crates/victory-loader/src/crash.rs
+@@ -123,6 +123,7 @@ pub fn report_crashes() {
+     }
+     // Read the switch now, not first inside a handler.
+     unwind_checks_enabled();
++    victory_core::arch::init();
+     // SAFETY: registers handlers that only read the exception they are
+     // given; the title's own filter, once it sets one, takes the place of
+     // ours and calls `report_unhandled` first.
+@@ -168,7 +169,7 @@ unsafe fn emulate_amd_only(info: *mut EXCEPTION_POINTERS) -> bool {
+                 // Flags are left as they are: a Zen 3 changes none, for
+                 // known counters or not (measured in user mode).
+                 let known = context.Rcx as u32 <= 1;
+-                let cycles = if known { std::arch::x86_64::_rdtsc() } else { 0 };
++                let cycles = if known { victory_core::arch::cycles() } else { 0 };
+                 context.Rax = cycles & 0xffff_ffff;
+                 context.Rdx = cycles >> 32;
+             }
+@@ -475,9 +476,13 @@ unsafe fn sse4a(code: *const u8, xmm: &mut [M128A; 16]) -> Option<usize> {
+ }
+ 
+ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
++    // Only x64 code (the title's) has its bytes decoded below: in an ARM64EC
++    // build our own code is native.
++    // SAFETY: the system passes valid exception pointers.
++    let x64 = victory_core::arch::x64_code(unsafe { (*(*info).ExceptionRecord).ExceptionAddress } as usize);
+     // an instruction of the console's CPU this one lacks: emulated, the title goes on
+     // SAFETY: the system passes valid exception pointers.
+-    if unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
++    if x64 && unsafe { (*(*info).ExceptionRecord).ExceptionCode } == EXCEPTION_ILLEGAL_INSTRUCTION {
+         // SAFETY: the faulting thread's context, for the exception being dispatched.
+         let r = unsafe { crate::console_insn::emulate(&mut *(*info).ContextRecord) };
+         if r != 0 {
+@@ -485,7 +490,7 @@ unsafe extern "system" fn handler(info: *mut EXCEPTION_POINTERS) -> i32 {
+         }
+     }
+     // SAFETY: the system passes valid exception pointers.
+-    if unsafe { emulate_amd_only(info) } {
++    if x64 && unsafe { emulate_amd_only(info) } {
+         return -1; // EXCEPTION_CONTINUE_EXECUTION
+     }
+     // SAFETY: as above.
+@@ -1522,6 +1527,7 @@ mod tests {
+         }
+     }
+ 
++    #[cfg(target_arch = "x86_64")]
+     #[test]
+     fn clzero_zeroes_its_line_on_any_cpu() {
+         report_crashes();
+@@ -1564,6 +1570,7 @@ mod tests {
+     }
+ 
+     /// The flags a native `cmp a, b` leaves.
++    #[cfg(target_arch = "x86_64")]
+     fn native_compare(a: u64, b: u64) -> u32 {
+         let flags: u64;
+         // SAFETY: compares two registers and reads the flags.
+@@ -1574,6 +1581,7 @@ mod tests {
+         flags as u32 & CMP_FLAGS
+     }
+ 
++    #[cfg(target_arch = "x86_64")]
+     #[test]
+     fn compare_sets_flags_like_the_cpu() {
+         let values = [0, 1, 0x40, 0x7f, 0x80, 0xff, 1 << 63, (1 << 63) - 1, !0, !0 - 0x40];
+@@ -1584,6 +1592,7 @@ mod tests {
+         }
+     }
+ 
++    #[cfg(target_arch = "x86_64")]
+     #[test]
+     fn clzero_loops_end_like_their_last_pass() {
+         report_crashes();
+diff --git a/crates/victory-loader/src/threads.rs b/crates/victory-loader/src/threads.rs
+index 4e6f343..eacd86d 100644
+--- a/crates/victory-loader/src/threads.rs
++++ b/crates/victory-loader/src/threads.rs
+@@ -314,7 +314,11 @@ impl OwnTls {
+         // image's, and Windows set up its block on this thread before
+         // calling TLS callbacks.
+         let (block, len) = unsafe {
++            #[cfg(target_arch = "x86_64")]
+             std::arch::asm!("mov {}, gs:[0x58]", out(reg) array, options(nostack, readonly));
++            // (Native ARM64EC code has the same TEB in x18.)
++            #[cfg(target_arch = "arm64ec")]
++            std::arch::asm!("ldr {}, [x18, #0x58]", out(reg) array, options(nostack, readonly, preserves_flags));
+             let dir = &raw const _tls_used;
+             let block = *array.add((*dir).index.read() as usize);
+             (block, (*dir).end - (*dir).start + (*dir).zero_fill as usize)
+diff --git a/crates/victory-loader/src/tls.rs b/crates/victory-loader/src/tls.rs
+index 3f65dd2..217ed46 100644
+--- a/crates/victory-loader/src/tls.rs
++++ b/crates/victory-loader/src/tls.rs
+@@ -170,7 +170,8 @@ fn near(base: usize, size: usize) -> Result<*mut u8> {
+     bail!("no free page near the image for TLS thunks")
+ }
+ 
+-#[cfg(test)]
++// (The tests run x64 thunks and read the TEB as x64 code does.)
++#[cfg(all(test, target_arch = "x86_64"))]
+ mod tests {
+     use super::*;
+ 
+diff --git a/crates/victory-loader/src/write_sites.rs b/crates/victory-loader/src/write_sites.rs
+index 7420a36..18db57b 100644
+--- a/crates/victory-loader/src/write_sites.rs
++++ b/crates/victory-loader/src/write_sites.rs
+@@ -113,6 +113,9 @@ fn vector_stub(code: &[u8], at: usize, stub: usize) -> Option<(usize, Vec<u8>)>
+         return None;
+     }
+     let long = third & 4;
++    // (In an ARM64EC build the title's code runs on the emulator, which
++    // has the AVX2 the title's own stores use.)
++    #[cfg(target_arch = "x86_64")]
+     if !std::is_x86_feature_detected!("avx2") {
+         return None;
+     }
+-- 
+2.56.1.windows.1
+
