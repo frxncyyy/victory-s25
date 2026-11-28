@@ -4,10 +4,10 @@
 - **Milestone:** Phase A gameplay reached before the 15:22 reboot (M22 noubwc clean picture = PC reference). Post-reboot world-entry crashes fixed (D23: max_map_count). Now: control run back to gameplay, then all-in performance to 5 fps.
 - **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 patched · Turnip TurnipVS25p12 (patches 0001-0008) · exe victory-ih3.exe (x64, 7bc1253d; ARM64EC ec5 072b1862 ready) · store /sdcard/victory/cache-razda-ih3 (2363 pipelines warmed).
 - **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
-- **Running:** 20:51 C1 cumulative; then chain_c2: Turnip p22 + re-warm + opt12c -> C2 + T1 trace.
+- **Running:** 21:07 chain_c2: Turnip p22 re-warm, then C2 (opt12c) + T1 trace. Best correct: D0 468 ms; best speed: C1 443 ms (streaks).
 - **Next:** deploy + measure the two subagents builds (zero-copy GPU memory; CPU memory/frame time) one change at a time; target 5 fps.
 - **Blockers:** memory still the limit (card ~5.0 GB, title data ~5 GB mostly in swap) though M29 (tex budget 512) cut the thrash: 1.0 s/frame in the cell. PC safety D13 (pc_guard).
-- **Last Telegram report:** 20:40 (G1 GMEM 554 ms best; p21 mesh A/B running). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 21:10 (D0 468 ms correct + C1 443 ms / 2.99 GB with streaks; screenshot D0). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D22 (16:35) Prefix rebuild: base_prefix registry + applied_config.json removed (GameNative re-applies its container settings: audio ALSA winealsa keys) + D3D DllOverrides via env WINEDLLOVERRIDES=d3dcompiler_47=n,b;d3d12=n;d3d12core=n;dxgi=n;d3d11=n;d3d10core=n;d3d9=n (GameNative does not write them; container 1001's registry had them). Old prefix pieces kept: .wine.gn-fresh-1633, *.reg.corrupt-1522/.from1001/.base, applied_config.json.bak-1633. LAND_THREADS=6 leaked into control runs (not in RESETS) -> added env+=VICTORY_LAND_THREADS=4 to RESETS.
