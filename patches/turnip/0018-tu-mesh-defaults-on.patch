@@ -1,0 +1,44 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -36,7 +36,8 @@
+    static int rings = 0;
+    if (!rings) {
+       const char *e = getenv("TU_MESH_RING");
+-      rings = (e && e[0] == '2') ? 2 : 1;
++      /* victory-s25 (patch 0018): two rings unless TU_MESH_RING=1 (D0, 28.11). */
++      rings = (e && e[0] == '1') ? 1 : 2;
+    }
+    return rings;
+ }
+@@ -80,7 +81,8 @@
+    if (!n) {
+       const char *e = getenv("TU_MESH_CHUNKS");
+       int v = e ? atoi(e) : 0;
+-      n = (v >= 1 && v <= TU_MESH_MAX_CHUNKS) ? v : TU_MESH_MAX_CHUNKS;
++      /* Patch 0018: 4 unless set (TU_MESH_CHUNKS=32: as upstream). */
++      n = (v >= 1 && v <= TU_MESH_MAX_CHUNKS) ? v : 4;
+    }
+    return n;
+ }
+@@ -160,7 +162,8 @@
+    static int on = -1;
+    if (on < 0) {
+       const char *e = getenv("TU_MESH_INDEXED");
+-      on = e && e[0] == '1';
++      /* Patch 0018: on unless TU_MESH_INDEXED=0. */
++      on = !(e && e[0] == '0');
+    }
+    return on;
+ }
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10587,7 +10587,8 @@
+    static int on = -1;
+    if (on < 0) {
+       const char *e = getenv("TU_MESH_OVERLAP");
+-      on = e && e[0] == '1' && tu_mesh_rings() == 2;
++      /* Patch 0018: on unless TU_MESH_OVERLAP=0. */
++      on = !(e && e[0] == '0') && tu_mesh_rings() == 2;
+    }
+    return on;
+ }
