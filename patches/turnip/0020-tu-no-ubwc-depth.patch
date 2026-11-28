@@ -1,0 +1,27 @@
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -525,6 +525,8 @@
+ DEBUG_GET_ONCE_BOOL_OPTION(tu_mutable_ubwc, "TU_MUTABLE_UBWC", false)
+ /* victory-s25 (patch 0010): TU_UBWC_ALL=1 keeps UBWC on every image that can have it. */
+ DEBUG_GET_ONCE_BOOL_OPTION(tu_ubwc_all, "TU_UBWC_ALL", false)
++/* victory-s25 (patch 0020): TU_UBWC_DEPTH=1 lets depth/stencil images have UBWC too. */
++DEBUG_GET_ONCE_BOOL_OPTION(tu_ubwc_depth, "TU_UBWC_DEPTH", false)
+ 
+ /* 0 = unknown class (never mixed with anything else). */
+ static int
+@@ -773,7 +775,14 @@
+       const VkImageUsageFlags all_usage = image->vk.usage | image->vk.stencil_usage;
+       const bool attachment = all_usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
+                                            VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
+-      if (!attachment || (all_usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
++      /* victory-s25 (patch 0020): not depth/stencil either: run C4 (UBWC on
++       * for the first time) lost whole objects, and depth images are the
++       * ones VIctory and vkd3d-proton copy to and from other formats (colour
++       * twins, title-memory copy-back) and read through typeless views.
++       */
++      const bool depth = vk_format_is_depth_or_stencil(image->vk.format) &&
++                         !debug_get_option_tu_ubwc_depth();
++      if (!attachment || depth || (all_usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
+          perf_debug(device, "Disabling UBWC on %dx%d %s (usage 0x%x, patch 0010)",
+                     image->vk.extent.width, image->vk.extent.height,
+                     util_format_name(vk_format_to_pipe_format(image->vk.format)),
