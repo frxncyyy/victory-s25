@@ -1,0 +1,616 @@
+From 4bb67289926857acef493055d908c7baf9532b8a Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 07:28:01 +0100
+Subject: [PATCH] VICTORY_BACK_WATCH=1|2 (diagnostics): log copy-back stores
+ that replace one half of a pointer-like qword; =2 leaves them out
+
+Runs B0-1 and B0-ih-3 crashed in the title's transient page allocator
+(title+0x4e9b4b2 / +0x4e9b54a) on 64-bit pointers with exactly one aligned
+dword replaced; the title writes them whole, our copy-back stores dwords.
+backwatch.rs flags a store that replaces one half of an aligned qword when the
+qword looked like a pointer into title memory ("ptr", anywhere) or lies in the
+last 0x18 bytes of a 4 KiB page of the transient pool ("slot",
+VICTORY_BACK_WATCH_POOL / _PAGE). Paths: land (land::piece, before
+safecopy::merge), put (shadow::put_changed), bottom-of-pipe (logged only).
+Lines start with BACKWATCH and name the copy, own view or title address,
+caller and the flights of the landing that declared the address. Off and
+compiled out without the diagnostics feature.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/backwatch.rs  | 340 +++++++++++++++++++++++++++
+ crates/victory-gpu/src/host.rs       |  17 ++
+ crates/victory-gpu/src/inplace.rs    |   2 +
+ crates/victory-gpu/src/land.rs       |  17 +-
+ crates/victory-gpu/src/land/tests.rs |   2 +-
+ crates/victory-gpu/src/lib.rs        |   2 +
+ crates/victory-gpu/src/queue.rs      |   4 +
+ crates/victory-gpu/src/shadow.rs     |  38 ++-
+ crates/victory-gpu/src/watch.rs      |   1 +
+ 9 files changed, 417 insertions(+), 6 deletions(-)
+ create mode 100644 crates/victory-gpu/src/backwatch.rs
+
+diff --git a/crates/victory-gpu/src/backwatch.rs b/crates/victory-gpu/src/backwatch.rs
+new file mode 100644
+index 0000000..ee870c6
+--- /dev/null
++++ b/crates/victory-gpu/src/backwatch.rs
+@@ -0,0 +1,340 @@
++//! `VICTORY_BACK_WATCH` (diagnostics builds only): stores of ours into title
++//! memory that replace exactly one aligned dword of an aligned qword.
++//!
++//! Why: the title's transient page allocator (title+0x4e9b480, pages of 4 KiB
++//! in its 174 MB GPU heap) keeps its records inside that heap: a node of 0x18
++//! bytes at the end of each page (next, object, counter), and the address of
++//! that node in a page record of the general heap. Runs B0-1 and B0-ih-3
++//! crashed on such pointers with exactly one half replaced
++//! (0x8fed3560_00000000 for 0, 0x2c85f0e4_09cbffe8 for 0x09cbffe8,
++//! 0x9_00000000 for 0x9_4578d938). The title writes them with whole 8-byte
++//! stores; the copy-back stores dwords. This names the store, if it is ours.
++//!
++//! - `1`: each such store is logged (rate-limited) with what put it there.
++//! - `2`: as `1`, and the store is left out (the title's half stays; the
++//!   snapshot is given the card's dword, as if it had been put), to see
++//!   whether leaving them out removes the crash.
++//!
++//! A store is flagged if it replaces one half of a qword and
++//! - "ptr": the qword before looked like a pointer into title memory
++//!   (8-aligned, inside what the runtime gave the title), anywhere; or
++//! - "slot": it lies in the last 0x18 bytes of a page of
++//!   `VICTORY_BACK_WATCH_PAGE` (hex, default 0x1000) inside
++//!   `VICTORY_BACK_WATCH_POOL` (`<start>+<len>` hex, default
++//!   0x8880000+0xb910000: the transient pool of both runs), whatever it held.
++//!
++//! The paths: `land` (a piece merged by `crate::land::piece`: copies in the
++//! PC's memory and in the card's, which is where card steps' copies land
++//! too), `put` (`crate::shadow::put_changed`: the merges outside `land`), and
++//! `bottom-of-pipe` (a 4-byte value the title asked to be written behind a
++//! list; logged, never left out). The late-wait merges write copies and
++//! snapshots, not title memory, and are not a path here.
++//!
++//! Log line (grep `BACKWATCH`):
++//! `BACKWATCH <class> <action> n=<n> at=<addr> old=<qword> new=<qword>
++//! half=<lo|hi> path=<path> caller=<file:line> via=<own-view|title-address>
++//! copy=<id>:<start>+<len>:<window|buffer>:<card|pc> piece=<addr>+<len>
++//! frame=<n> flights=[<number>/fence <f>/<lists> lists/<card-steps|->...]`
++//! where `action` is `stored` or `skipped`, and `flights` the flights of the
++//! landing under way that declared a range of that copy holding the address
++//! (empty outside a relay landing).
++
++use std::sync::Mutex;
++use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
++
++/// 0 (off), 1 (log), 2 (log and leave out). Always 0 without diagnostics.
++pub(crate) fn mode() -> u8 {
++    #[cfg(feature = "diagnostics")]
++    {
++        static MODE: std::sync::OnceLock<u8> = std::sync::OnceLock::new();
++        *MODE.get_or_init(|| {
++            let m = match std::env::var("VICTORY_BACK_WATCH").as_deref() {
++                Ok("1") => 1,
++                Ok("2") => 2,
++                _ => 0,
++            };
++            if m != 0 {
++                let (pool, len) = pool();
++                tracing::info!(
++                    "BACKWATCH on: mode {m} ({}), pool {pool:#x}+{len:#x}, page {:#x}",
++                    if m == 2 { "flagged stores left out" } else { "logged only" },
++                    page()
++                );
++            }
++            m
++        })
++    }
++    #[cfg(not(feature = "diagnostics"))]
++    0
++}
++
++pub(crate) fn on() -> bool {
++    mode() != 0
++}
++
++fn hex(v: &str) -> Option<usize> {
++    let v = v.trim();
++    usize::from_str_radix(v.strip_prefix("0x").unwrap_or(v), 16).ok()
++}
++
++fn pool() -> (usize, usize) {
++    static POOL: std::sync::OnceLock<(usize, usize)> = std::sync::OnceLock::new();
++    *POOL.get_or_init(|| {
++        std::env::var("VICTORY_BACK_WATCH_POOL")
++            .ok()
++            .and_then(|v| {
++                let (a, l) = v.split_once('+')?;
++                Some((hex(a)?, hex(l)?))
++            })
++            .unwrap_or((0x888_0000, 0xb91_0000))
++    })
++}
++
++fn page() -> usize {
++    static PAGE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
++    *PAGE.get_or_init(|| {
++        std::env::var("VICTORY_BACK_WATCH_PAGE").ok().and_then(|v| hex(&v)).filter(|p| p.is_power_of_two() && *p >= 0x40).unwrap_or(0x1000)
++    })
++}
++
++/// The lowest and highest end of what the runtime gave the title.
++static LO: AtomicUsize = AtomicUsize::new(usize::MAX);
++static HI: AtomicUsize = AtomicUsize::new(0);
++
++/// The runtime gave the title `[at, at + len)` (allocated, committed or a
++/// view mapped).
++pub(crate) fn title_memory(at: usize, len: usize) {
++    if len == 0 {
++        return;
++    }
++    LO.fetch_min(at, Ordering::Relaxed);
++    HI.fetch_max(at.saturating_add(len), Ordering::Relaxed);
++}
++
++fn pointer(v: u64) -> bool {
++    let v = v as usize;
++    let (lo, hi) = (LO.load(Ordering::Relaxed), HI.load(Ordering::Relaxed));
++    let (lo, hi) = if hi == 0 { (0x1_0000, 0x20_0000_0000) } else { (lo, hi) };
++    v != 0 && v.is_multiple_of(8) && (lo..hi).contains(&v)
++}
++
++/// Whether a store at qword `at` (8-aligned) that makes `old` into `new`
++/// is flagged: its class, and which half it replaces.
++fn flagged(at: usize, old: u64, new: u64) -> Option<(&'static str, &'static str)> {
++    let diff = old ^ new;
++    let half = match (diff as u32 != 0, (diff >> 32) as u32 != 0) {
++        (true, false) => "lo",
++        (false, true) => "hi",
++        _ => return None,
++    };
++    if pointer(old) {
++        return Some(("ptr", half));
++    }
++    let (pool, len) = pool();
++    let p = page();
++    if (pool..pool + len).contains(&at) && at % p >= p - 0x18 {
++        return Some(("slot", half));
++    }
++    None
++}
++
++/// One flight of the landing under way: number, fence, lists, whether a
++/// card-steps list ran ahead of it, and its declared ranges by copy.
++pub(crate) struct Flight {
++    pub(crate) number: u64,
++    pub(crate) fence: u64,
++    pub(crate) lists: usize,
++    pub(crate) own: bool,
++    pub(crate) back: Vec<(u64, Vec<(usize, usize)>)>,
++}
++
++static LANDING: Mutex<Vec<Flight>> = Mutex::new(Vec::new());
++
++/// The relay begins landing `flights` (none: it is done).
++pub(crate) fn landing(flights: Vec<Flight>) {
++    *LANDING.lock().unwrap_or_else(|e| e.into_inner()) = flights;
++}
++
++fn flights_at(copy: u64, at: usize) -> String {
++    let landing = LANDING.lock().unwrap_or_else(|e| e.into_inner());
++    let mut out = String::new();
++    for f in landing.iter() {
++        let holds = f.back.iter().any(|(id, ranges)| *id == copy && ranges.iter().any(|&(a, e)| (a..e).contains(&at)));
++        if holds {
++            if !out.is_empty() {
++                out.push(' ');
++            }
++            out.push_str(&format!("{}/fence {}/{} lists/{}", f.number, f.fence, f.lists, if f.own { "card-steps" } else { "-" }));
++        }
++    }
++    out
++}
++
++/// What the store went through.
++pub(crate) struct Via<'a> {
++    pub(crate) path: &'static str,
++    pub(crate) caller: &'static std::panic::Location<'static>,
++    pub(crate) beside: bool,
++    pub(crate) copy: Option<&'a crate::shadow::Shadow>,
++    pub(crate) piece: (usize, usize),
++}
++
++static HITS: AtomicU64 = AtomicU64::new(0);
++
++/// Logs a flagged store (rate-limited: the first 256, then every power of
++/// two); returns whether it is to be left out.
++fn report(class: &str, half: &str, at: usize, old: u64, new: u64, via: &Via<'_>, skippable: bool) -> bool {
++    let n = HITS.fetch_add(1, Ordering::Relaxed) + 1;
++    let skip = skippable && mode() == 2;
++    if n <= 256 || n.is_power_of_two() {
++        let copy = via.copy.map_or_else(
++            || "-".to_owned(),
++            |c| {
++                let (start, len) = c.span();
++                format!(
++                    "{}:{start:#x}+{len:#x}:{}:{}",
++                    c.id(),
++                    if c.is_window() { "window" } else { "buffer" },
++                    if c.carded() { "card" } else { "pc" }
++                )
++            },
++        );
++        let flights = via.copy.map_or_else(String::new, |c| flights_at(c.id(), at));
++        tracing::warn!(
++            "BACKWATCH {class} {} n={n} at={at:#x} old={old:#018x} new={new:#018x} half={half} path={} caller={}:{} via={} copy={copy} piece={:#x}+{:#x} frame={} flights=[{flights}]",
++            if skip { "skipped" } else { "stored" },
++            via.path,
++            via.caller.file().rsplit(['/', '\\']).next().unwrap_or(""),
++            via.caller.line(),
++            if via.beside { "own-view" } else { "title-address" },
++            via.piece.0,
++            via.piece.1,
++            crate::frame::current(),
++        );
++    }
++    skip
++}
++
++fn read_u64(p: *const u8) -> Option<u64> {
++    let mut v = 0u64;
++    // SAFETY: into a local; a fault on title memory fails the copy.
++    unsafe { crate::safecopy::copy((&raw mut v).cast::<u8>(), p, 8) }.then_some(v)
++}
++
++/// Before [`crate::safecopy::merge`] of `n` bytes at `into` (the title's
++/// address `title`, or our view of it): the qwords where it would replace
++/// one half, looked at; with mode 2 those halves are given to `held` so the
++/// merge leaves them alone.
++///
++/// # Safety
++/// `now` and `held` are the merge's, `n` bytes; nothing else writes `held`.
++pub(crate) unsafe fn before_merge(into: usize, title: usize, now: *const u8, held: *mut u8, n: usize, via: &Via<'_>) {
++    thread_local! {
++        static TITLE: std::cell::RefCell<Vec<u8>> = const { std::cell::RefCell::new(Vec::new()) };
++    }
++    let end = title + n;
++    let first = title.next_multiple_of(8);
++    if first + 8 > end {
++        return;
++    }
++    TITLE.with_borrow_mut(|bytes| {
++        // Title memory of the whole stretch at once (a stretch lies in one
++        // page); qword by qword where that fails.
++        bytes.clear();
++        bytes.resize(n, 0);
++        // SAFETY: into ours; a fault on title memory fails the copy.
++        let whole = unsafe { crate::safecopy::copy(bytes.as_mut_ptr(), into as *const u8, n) };
++        let mut at = first;
++        while at + 8 <= end {
++            let off = at - title;
++            // SAFETY: inside the stretch.
++            let (c, h) = unsafe { (now.add(off).cast::<u64>().read_unaligned(), held.add(off).cast::<u64>().read_unaligned()) };
++            let d = c ^ h;
++            if d != 0 {
++                let old = if whole {
++                    Some(u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap_or_default()))
++                } else {
++                    read_u64((into + off) as *const u8)
++                };
++                if let Some(old) = old {
++                    // The merge stores the card's dwords where they differ
++                    // from the snapshot's (and from title memory's).
++                    let mask = (if d as u32 != 0 { 0xffff_ffffu64 } else { 0 }) | (if (d >> 32) as u32 != 0 { 0xffff_ffff << 32 } else { 0 });
++                    let new = (old & !mask) | (c & mask);
++                    if new != old
++                        && let Some((class, half)) = flagged(at, old, new)
++                        && report(class, half, at, old, new, via, true)
++                    {
++                        // The snapshot takes the card's dword of that half:
++                        // the merge finds nothing new there.
++                        let half_mask: u64 = if half == "lo" { 0xffff_ffff } else { 0xffff_ffff << 32 };
++                        // SAFETY: inside the stretch; ours.
++                        unsafe { held.add(off).cast::<u64>().write_unaligned((h & !half_mask) | (c & half_mask)) };
++                    }
++                }
++            }
++            at += 8;
++        }
++    });
++}
++
++/// Before `merged` is put over `was` at `at` (`crate::shadow::put_changed`):
++/// the flagged qwords; with mode 2 a copy of `merged` with the title's
++/// halves back in them, if any.
++pub(crate) fn before_put(at: usize, was: &[u8], merged: &[u8], via: &Via<'_>) -> Option<Vec<u8>> {
++    let mut out: Option<Vec<u8>> = None;
++    let end = at + merged.len().min(was.len());
++    let mut a = at.next_multiple_of(8);
++    while a + 8 <= end {
++        let off = a - at;
++        let old = u64::from_le_bytes(was[off..off + 8].try_into().unwrap_or_default());
++        let new = u64::from_le_bytes(merged[off..off + 8].try_into().unwrap_or_default());
++        if old != new
++            && let Some((class, half)) = flagged(a, old, new)
++            && report(class, half, a, old, new, via, true)
++        {
++            out.get_or_insert_with(|| merged.to_vec())[off..off + 8].copy_from_slice(&was[off..off + 8]);
++        }
++        a += 8;
++    }
++    out
++}
++
++/// Before a bottom-of-pipe write of 4 bytes `value` at `at`: logged if
++/// flagged, never left out (the title asked for it).
++pub(crate) fn before_value(at: usize, value: u32) {
++    if !at.is_multiple_of(4) {
++        return;
++    }
++    let q = at & !7;
++    let Some(old) = read_u64(q as *const u8) else {
++        return;
++    };
++    let new = if at == q { (old & !0xffff_ffff) | u64::from(value) } else { (old & 0xffff_ffff) | (u64::from(value) << 32) };
++    if new == old {
++        return;
++    }
++    if let Some((class, half)) = flagged(q, old, new) {
++        let via = Via { path: "bottom-of-pipe", caller: std::panic::Location::caller(), beside: false, copy: None, piece: (at, 4) };
++        report(class, half, q, old, new, &via, false);
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn the_three_crash_values_are_flagged() {
++        title_memory(0x888_0000, 0x100_0000_0000);
++        // B0-ih-3: an object pointer whose low half went to 0.
++        assert_eq!(flagged(0x939_cff0, 0x9_4578_d938, 0x9_0000_0000), Some(("ptr", "lo")));
++        // B0-1 thread B: a node address whose high half went to garbage.
++        assert_eq!(flagged(0x9_4578_97c0, 0x09cb_ffe8, 0x2c85_f0e4_09cb_ffe8), Some(("ptr", "hi")));
++        // B0-1 thread A: a null next in a page's last 0x18 bytes.
++        assert_eq!(flagged(0x9cc_0fe8, 0, 0x8fed_3560_0000_0000), Some(("slot", "hi")));
++        // Both halves, or plain data outside a slot: not flagged.
++        assert_eq!(flagged(0x939_cff0, 0x9_4578_d938, 0x1_0000_0000), None);
++        assert_eq!(flagged(0x939_c000, 0, 0x3f80_0000), None);
++    }
++}
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index cd74897..5a977fd 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -6054,6 +6054,20 @@ impl Host {
+                         }
+                     }
+                 }
++                if crate::backwatch::on() {
++                    crate::backwatch::landing(
++                        flights
++                            .iter()
++                            .map(|f| crate::backwatch::Flight {
++                                number: f.number,
++                                fence: f.fence,
++                                lists: f.order.len(),
++                                own: f.own.is_some(),
++                                back: f.back.iter().map(|(s, r)| (s.id(), r.clone())).collect(),
++                            })
++                            .collect(),
++                    );
++                }
+                 let mut hand_back = relay_hand_back(&back);
+                 stage.next("landing: copies in the card's memory");
+                 self.relay_card_back(&plans, fetch, &mut || {
+@@ -6064,6 +6078,9 @@ impl Host {
+                 });
+                 stage.next("landing: copies in the PC's memory");
+                 hand_back.merge();
++                if crate::backwatch::on() {
++                    crate::backwatch::landing(Vec::new());
++                }
+                 stage.next("landing: ranges done with");
+                 let finishing = std::time::Instant::now();
+                 // Only now, and flight by flight: a range another flight
+diff --git a/crates/victory-gpu/src/inplace.rs b/crates/victory-gpu/src/inplace.rs
+index 79fd143..2cfbe31 100644
+--- a/crates/victory-gpu/src/inplace.rs
++++ b/crates/victory-gpu/src/inplace.rs
+@@ -400,6 +400,8 @@ pub fn title_memory_section_gone(section: usize) {
+ /// The runtime mapped `[at, at + len)` as a view of `section` from
+ /// `offset` on. Call after [`crate::title_memory_remapped`] of the range.
+ pub fn title_memory_view(at: usize, len: usize, section: usize, offset: u64) {
++    #[cfg(windows)]
++    crate::backwatch::title_memory(at, len);
+     {
+         let mut v = views_mut();
+         v.views.insert(at, (len, section, offset));
+diff --git a/crates/victory-gpu/src/land.rs b/crates/victory-gpu/src/land.rs
+index 34b9813..e927fa9 100644
+--- a/crates/victory-gpu/src/land.rs
++++ b/crates/victory-gpu/src/land.rs
+@@ -661,6 +661,7 @@ impl Notes {
+ /// # Safety
+ /// `now` and `held` are ours from 0 to the last part's end, and nothing but
+ /// the card writes `now` there, nothing but this call `held`.
++#[track_caller]
+ pub(crate) unsafe fn piece(
+     title: usize,
+     now: *const u8,
+@@ -671,7 +672,8 @@ pub(crate) unsafe fn piece(
+     copy: *const crate::shadow::Shadow,
+ ) -> u64 {
+     // SAFETY: the caller's.
+-    unsafe { piece_at(title, now, held, parts, take, notes, beside_on(), copy) }
++    let caller = std::panic::Location::caller();
++    unsafe { piece_at(title, now, held, parts, take, notes, beside_on(), copy, caller) }
+ }
+ 
+ /// [`piece`], and whether a view of ours is looked for.
+@@ -688,6 +690,7 @@ unsafe fn piece_at(
+     notes: &mut Notes,
+     beside: bool,
+     copy: *const crate::shadow::Shadow,
++    caller: &'static std::panic::Location<'static>,
+ ) -> u64 {
+     let Some(end) = parts.last().map(|p| p.1) else {
+         return 0;
+@@ -738,6 +741,18 @@ unsafe fn piece_at(
+         }
+         // SAFETY: the caller's; title memory, by an address that shows it
+         // (`beside`) or the title's own.
++        if crate::backwatch::on() {
++            let via = crate::backwatch::Via {
++                path: "land",
++                caller,
++                beside: beside.is_some(),
++                // SAFETY: the caller holds the copy for the piece.
++                copy: unsafe { copy.as_ref() },
++                piece: (title, end),
++            };
++            // SAFETY: the merge's own stretch, below.
++            unsafe { crate::backwatch::before_merge(into.wrapping_add(from), title + from, now.add(from), held.add(from), n, &via) };
++        }
+         let merge = |take| unsafe { crate::safecopy::merge(into.wrapping_add(from) as *mut u8, now.add(from), held.add(from), n, take) };
+         let mut done = merge(take && beside.is_some());
+         if !done.there && beside.is_none() {
+diff --git a/crates/victory-gpu/src/land/tests.rs b/crates/victory-gpu/src/land/tests.rs
+index dc93e36..52c066e 100644
+--- a/crates/victory-gpu/src/land/tests.rs
++++ b/crates/victory-gpu/src/land/tests.rs
+@@ -457,7 +457,7 @@ fn what_landing_costs() {
+                             let mut notes = Notes::default();
+                             for &(at, now, held) in &landing[jobs[j].clone()] {
+                                 // SAFETY: each its own bytes.
+-                                unsafe { piece_at(at, now as *const u8, held as *mut u8, &[(0, BLOCK)], true, &mut notes, beside, std::ptr::null()) };
++                                unsafe { piece_at(at, now as *const u8, held as *mut u8, &[(0, BLOCK)], true, &mut notes, beside, std::ptr::null(), std::panic::Location::caller()) };
+                             }
+                             notes.flush();
+                         });
+diff --git a/crates/victory-gpu/src/lib.rs b/crates/victory-gpu/src/lib.rs
+index 40b29ee..b796de3 100644
+--- a/crates/victory-gpu/src/lib.rs
++++ b/crates/victory-gpu/src/lib.rs
+@@ -67,6 +67,8 @@ pub mod port_descriptors;
+ #[cfg(windows)]
+ mod port_journal;
+ #[cfg(windows)]
++mod backwatch;
++#[cfg(windows)]
+ mod land;
+ pub mod list;
+ pub mod object;
+diff --git a/crates/victory-gpu/src/queue.rs b/crates/victory-gpu/src/queue.rs
+index 317da64..6438e9f 100644
+--- a/crates/victory-gpu/src/queue.rs
++++ b/crates/victory-gpu/src/queue.rs
+@@ -850,6 +850,10 @@ impl Written {
+         };
+         #[cfg(all(windows, feature = "diagnostics"))]
+         crate::timeline::told("written when its list had run", at as usize, value);
++        #[cfg(windows)]
++        if bytes == 4 && crate::backwatch::on() {
++            crate::backwatch::before_value(at as usize, value as u32);
++        }
+         // SAFETY: the title names writable GPU memory (unified with ours).
+         unsafe {
+             if bytes == 4 {
+diff --git a/crates/victory-gpu/src/shadow.rs b/crates/victory-gpu/src/shadow.rs
+index 899c569..9a5745d 100644
+--- a/crates/victory-gpu/src/shadow.rs
++++ b/crates/victory-gpu/src/shadow.rs
+@@ -2638,7 +2638,32 @@ fn under_wide() -> bool {
+ ///
+ /// shortcut: a piece with very many runs has them joined over small gaps,
+ /// where the old race is left.
++#[track_caller]
++#[cfg_attr(not(test), allow(dead_code))]
+ fn put_changed(at: usize, title: &[u8], merged: &[u8]) -> usize {
++    put_changed_of(None, at, title, merged)
++}
++
++/// [`put_changed`] of what shaders wrote to `copy` (for `VICTORY_BACK_WATCH`'s
++/// log).
++#[track_caller]
++fn put_changed_of(copy: Option<&Shadow>, at: usize, title: &[u8], merged: &[u8]) -> usize {
++    // `VICTORY_BACK_WATCH`: stores replacing one half of a pointer-like
++    // qword, logged (and with `=2` left out).
++    let kept;
++    let merged = if crate::backwatch::on() {
++        let via = crate::backwatch::Via {
++            path: "put",
++            caller: std::panic::Location::caller(),
++            beside: false,
++            copy,
++            piece: (at, merged.len()),
++        };
++        kept = crate::backwatch::before_put(at, title, merged, &via);
++        kept.as_deref().unwrap_or(merged)
++    } else {
++        merged
++    };
+     crate::watch::landing(at, title.len());
+     if !exact_back() {
+         crate::host::write_mapped(at as *mut u8, merged.as_ptr(), merged.len());
+@@ -3540,6 +3565,11 @@ impl Shadow {
+         self.id
+     }
+ 
++    /// Whether this is a window outside buffers (`VICTORY_BACK_WATCH`'s log).
++    pub(crate) fn is_window(&self) -> bool {
++        self.window
++    }
++
+     /// Whether it is no copy but title memory in place (`crate::inplace`).
+     pub(crate) fn in_place(&self) -> bool {
+         self.place.is_some()
+@@ -3817,7 +3847,7 @@ impl Shadow {
+                 // in: only the dwords that differ are written.
+                 let was: Vec<u8> = title.iter().zip(&mask).map(|(now, changed)| now ^ changed).collect();
+                 if !runs.is_empty() {
+-                    written += put_changed(start + at + first, &was[..n], &title[..n]);
++                    written += put_changed_of(Some(self), start + at + first, &was[..n], &title[..n]);
+                 }
+             }
+             // Our write shows as a title write at the copy's next refresh,
+@@ -3905,7 +3935,7 @@ impl Shadow {
+         if !merge_piece(now, held, title) {
+             return 0;
+         }
+-        put_changed(start + at, &was, title)
++        put_changed_of(Some(self), start + at, &was, title)
+     }
+ 
+     /// The 64 KiB pieces (cut at multiples of 64 KiB of title memory) of
+@@ -5074,7 +5104,7 @@ impl Shadow {
+                 *o = merged;
+             }
+             if differs != 0 {
+-                written = put_changed(start + at, &was, title);
++                written = put_changed_of(Some(self), start + at, &was, title);
+             }
+         } else {
+             // Title memory is not mapped there: the copy keeps what the
+@@ -5145,7 +5175,7 @@ impl Shadow {
+         if !mapped || !changed {
+             return 0;
+         }
+-        put_changed(start + at, &was, title)
++        put_changed_of(Some(self), start + at, &was, title)
+     }
+ }
+ 
+diff --git a/crates/victory-gpu/src/watch.rs b/crates/victory-gpu/src/watch.rs
+index b23e236..2d296ad 100644
+--- a/crates/victory-gpu/src/watch.rs
++++ b/crates/victory-gpu/src/watch.rs
+@@ -2402,6 +2402,7 @@ fn placeholder(block: usize) -> bool {
+ /// The runtime gave the title memory at `[at, at + len)`, allocated or
+ /// committed: what was known of holes there is asked again.
+ pub fn title_memory_allocated(at: usize, len: usize) {
++    crate::backwatch::title_memory(at, len);
+     forget_holes(at, len);
+     if len == 0 || !known_holes() {
+         return;
+-- 
+2.56.1.windows.1
+
