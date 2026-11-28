@@ -1,0 +1,40 @@
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -523,6 +523,8 @@
+ 
+ /* victory-s25 (patch 0008): TU_MUTABLE_UBWC=1 restores upstream behaviour. */
+ DEBUG_GET_ONCE_BOOL_OPTION(tu_mutable_ubwc, "TU_MUTABLE_UBWC", false)
++/* victory-s25 (patch 0010): TU_UBWC_ALL=1 keeps UBWC on every image that can have it. */
++DEBUG_GET_ONCE_BOOL_OPTION(tu_ubwc_all, "TU_UBWC_ALL", false)
+ 
+ /* 0 = unknown class (never mixed with anything else). */
+ static int
+@@ -757,6 +759,28 @@
+          ubwc_enabled = false;
+       }
+    }
++
++   /* victory-s25 (patch 0010): UBWC only where it pays and is safe: images
++    * the GPU renders to (colour/depth attachments) that shaders never write
++    * as storage images. Images written only by copies (uploads) or by
++    * storage stores keep a plain layout: their memory is suballocated and
++    * reused by vkd3d-proton, uploads may write part of an image (levels the
++    * title has not streamed in), and storage writes of packed formats read
++    * back in another format kept swirling on A830 with 0008 (D17, M23).
++    * TU_UBWC_ALL=1 restores the old choice.
++    */
++   if (ubwc_enabled && !debug_get_option_tu_ubwc_all()) {
++      const VkImageUsageFlags all_usage = image->vk.usage | image->vk.stencil_usage;
++      const bool attachment = all_usage & (VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT |
++                                           VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
++      if (!attachment || (all_usage & VK_IMAGE_USAGE_STORAGE_BIT)) {
++         perf_debug(device, "Disabling UBWC on %dx%d %s (usage 0x%x, patch 0010)",
++                    image->vk.extent.width, image->vk.extent.height,
++                    util_format_name(vk_format_to_pipe_format(image->vk.format)),
++                    all_usage);
++         ubwc_enabled = false;
++      }
++   }
+ 
+    /* VK_EXT_image_compression_control: honor the application's request to
+     * disable compression for this image.
