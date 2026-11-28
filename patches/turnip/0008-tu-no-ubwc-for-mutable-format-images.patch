@@ -1,0 +1,102 @@
+diff --git a/src/freedreno/vulkan/tu_image.cc b/src/freedreno/vulkan/tu_image.cc
+index 5babdee..4dabc6e 100644
+--- a/src/freedreno/vulkan/tu_image.cc
++++ b/src/freedreno/vulkan/tu_image.cc
+@@ -21,6 +21,7 @@
+ #include "vulkan/vulkan_core.h"
+ 
+ #include "common/freedreno_lrz.h"
++#include "common/freedreno_ubwc.h"
+ #include "fdl/fd6_format_table.h"
+ #include "fdl/freedreno_layout.h"
+ #include "tu_buffer.h"
+@@ -520,6 +521,60 @@ format_list_ubwc_possible(struct tu_device *dev,
+    return true;
+ }
+ 
++/* victory-s25 (patch 0008): TU_MUTABLE_UBWC=1 restores upstream behaviour. */
++DEBUG_GET_ONCE_BOOL_OPTION(tu_mutable_ubwc, "TU_MUTABLE_UBWC", false)
++
++/* 0 = unknown class (never mixed with anything else). */
++static int
++tu_ubwc_type_class(enum pipe_format format)
++{
++   if (util_format_is_pure_integer(format))
++      return 1; /* UINT / SINT */
++   if (util_format_is_snorm(format))
++      return 2;
++   if (util_format_is_unorm(format))
++      return 3; /* UNORM / SRGB */
++   if (util_format_is_float(format))
++      return 4;
++   return 0;
++}
++
++/* Conservative: true only if every view format (and the image format) is the
++ * same format, or has the same known UBWC compat mode AND the same component
++ * type class (so e.g. RGBA8 UNORM<->SRGB or R32 UINT<->SINT stay compressed,
++ * while UINT<->FLOAT/UNORM/SNORM, E5B9G9R9, B10G11R11, A2B10G10R10 or R32_FLOAT
++ * mixed with anything else lose UBWC). No/empty format list -> false.
++ *
++ * ubwc_all_formats_compatible (a7xx gen3 / a8xx) lets upstream keep UBWC on
++ * mutable images whose view formats are each UBWC-able, which corrupts
++ * vkd3d-proton typeless resources that are written through one format and
++ * read through another (e.g. R32_UINT UAV writes of packed R9G9B9E5).
++ */
++static bool
++tu_mutable_ubwc_layout_identical(const struct fd_dev_info *info,
++                                 VkFormat image_format,
++                                 const VkImageFormatListCreateInfo *fmt_list)
++{
++   if (!fmt_list || !fmt_list->viewFormatCount)
++      return false;
++
++   enum pipe_format base = vk_format_to_pipe_format(image_format);
++   enum fd6_ubwc_compat_type base_type = fd6_ubwc_compat_mode(info, base);
++   int base_class = tu_ubwc_type_class(base);
++
++   for (uint32_t i = 0; i < fmt_list->viewFormatCount; i++) {
++      enum pipe_format f = vk_format_to_pipe_format(fmt_list->pViewFormats[i]);
++      if (f == base)
++         continue;
++      if (base_type == FD6_UBWC_UNKNOWN_COMPAT || base_class == 0 ||
++          fd6_ubwc_compat_mode(info, f) != base_type ||
++          tu_ubwc_type_class(f) != base_class)
++         return false;
++   }
++
++   return true;
++}
++
+ template <chip CHIP>
+ VkResult
+ tu_image_init(struct tu_device *device, struct tu_image *image,
+@@ -681,6 +736,28 @@ tu_image_init(struct tu_device *device, struct tu_image *image,
+       }
+    }
+ 
++   /* victory-s25 (patch 0008): no UBWC on mutable-format colour images unless
++    * all their view formats share one compressed layout.
++    */
++   if (ubwc_enabled &&
++       (pCreateInfo->flags & VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT) &&
++       !vk_format_is_depth_or_stencil(image->vk.format) &&
++       !debug_get_option_tu_mutable_ubwc()) {
++      const VkImageFormatListCreateInfo *fmt_list =
++         vk_find_struct_const(pCreateInfo->pNext, IMAGE_FORMAT_LIST_CREATE_INFO);
++      if (!tu_mutable_ubwc_layout_identical(device->physical_device->info,
++                                            image->vk.format, fmt_list)) {
++         perf_debug(device,
++                    "Disabling UBWC on %dx%d %s mutable resource (fmt list %s, "
++                    "%u formats, patch 0008)",
++                    image->vk.extent.width, image->vk.extent.height,
++                    util_format_name(vk_format_to_pipe_format(image->vk.format)),
++                    fmt_list ? "present" : "missing",
++                    fmt_list ? fmt_list->viewFormatCount : 0);
++         ubwc_enabled = false;
++      }
++   }
++
+    /* VK_EXT_image_compression_control: honor the application's request to
+     * disable compression for this image.
+     */
