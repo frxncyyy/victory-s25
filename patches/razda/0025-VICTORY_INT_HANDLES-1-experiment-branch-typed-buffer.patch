@@ -1,0 +1,167 @@
+From 50311143b122755874b2f3838b14461514e2bd5c Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 04:41:55 +0100
+Subject: [PATCH] VICTORY_INT_HANDLES=1 (experiment branch): typed buffer
+ loads/stores through heap-picked integer-format views use U32/I32 handles;
+ off by default
+
+The translator reads and writes typed views through f32 handles and relies on the
+driver passing the bits to integer formats (VIctory 4243a96a's UINT halves of the face
+network). Turnip takes the access type from the shader (ir3_get_type_for_image_intrinsic)
+and may convert. Changes the translator source hash: needs a store translated by this build.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-shader/src/emit/lower.rs | 70 ++++++++++++++++++++++++-
+ crates/victory-shader/src/emit/mod.rs   | 12 +++++
+ 2 files changed, 80 insertions(+), 2 deletions(-)
+
+diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
+index 07ebb24..1dd1eff 100644
+--- a/crates/victory-shader/src/emit/lower.rs
++++ b/crates/victory-shader/src/emit/lower.rs
+@@ -12864,6 +12864,9 @@ impl<'a> Lower<'a> {
+             let regs = if d16 { count.div_ceil(2) } else { count };
+             let mut vals =
+                 self.vgprs(inst, data.as_ref().ok_or("buffer store data")?, regs as u8)?;
++            // victory-s25 (`VICTORY_INT_HANDLES=1`): whether the view is of an integer
++            // format, for an integer handle below (non-d16 stores; d16 ones ask below).
++            let mut int_known = if typed && !d16 && super::int_handles() { self.integer_view(src)? } else { None };
+             if d16 {
+                 // d16 data is taken as f16, widened for the 32-bit float
+                 // store; through a view of an integer format it is a 16-bit
+@@ -12873,6 +12876,9 @@ impl<'a> Lower<'a> {
+                 // picks from the heap, not of those in its tables; and the
+                 // handle stays a float one, whose bits the drivers pass.
+                 let integer = if typed { self.integer_view(src)? } else { None };
++                if super::int_handles() {
++                    int_known = integer;
++                }
+                 let mut wide = Vec::new();
+                 for k in 0..count {
+                     let mut x = vals[(k / 2) as usize];
+@@ -12904,6 +12910,39 @@ impl<'a> Lower<'a> {
+                 if count != 4 || *offen || *offset != 0 {
+                     return Err("a typed buffer store of some channels or at an offset");
+                 }
++                if let Some((int, signed)) = int_known {
++                    // Three stores, one taken: through the float handle for a view of
++                    // another format, an unsigned or signed integer handle for an integer
++                    // format, with the bits `vals` holds for each (`VICTORY_INT_HANDLES`).
++                    let element = index.unwrap_or(self.s.m.i32(0));
++                    let t = self.s.m.bool(true);
++                    let not_int = self.s.m.bin(c, Bin::Xor, int, t);
++                    let not_signed = self.s.m.bin(c, Bin::Xor, signed, t);
++                    let as_u = self.s.m.bin(c, Bin::And, int, not_signed);
++                    let as_s = self.s.m.bin(c, Bin::And, int, signed);
++                    for (when, props, name) in [
++                        (not_int, 0x409, "bufferStore.f32"),
++                        (as_u, 0x405, "bufferStore.i32"),
++                        (as_s, 0x404, "bufferStore.i32"),
++                    ] {
++                        let c = self.cur;
++                        let when = match guard {
++                            Some(g) => self.s.m.bin(c, Bin::And, g, when),
++                            None => when,
++                        };
++                        let h = self.handle(site, src, false, (10 | u, props))?;
++                        let mut a = vec![h, element, iu];
++                        for &x in &vals {
++                            a.push(if props == 0x409 { self.as_float(x) } else { x });
++                        }
++                        a.push(self.s.m.i8(0xF));
++                        let at = self.begin_guarded(Some(when));
++                        let void = self.s.t.void;
++                        self.s.op(self.cur, name, Attr::NoUnwind, void, 69, &a);
++                        self.end_guarded(at, &[]);
++                    }
++                    return Ok(());
++                }
+                 args.push(self.handle(site, src, false, (10 | u, 0x409))?);
+                 args.extend([index.unwrap_or(self.s.m.i32(0)), iu]);
+                 for x in vals {
+@@ -12962,6 +13001,9 @@ impl<'a> Lower<'a> {
+             }
+             return Ok(());
+         }
++        // victory-s25 (`VICTORY_INT_HANDLES=1`): an integer-format view's channels read through
++        // integer handles (unsigned, signed), and whether the view is one.
++        let mut ints: Option<(V, Vec<V>)> = None;
+         let r = if typed {
+             if *offen || matches!(off, V::Inst(_)) || *offset != 0 {
+                 return Err("a typed buffer load at an offset");
+@@ -12971,6 +13013,24 @@ impl<'a> Lower<'a> {
+             }
+             let h = self.handle(site, src, false, (10 | u, 0x409))?;
+             let index = index.unwrap_or(self.s.m.i32(0));
++            if super::int_handles()
++                && let Some((int, signed)) = self.integer_view(src)?
++            {
++                let c = self.cur;
++                let i32t = self.s.t.i32;
++                let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
++                let hu = self.handle(site, src, false, (10 | u, 0x405))?;
++                let hs = self.handle(site, src, false, (10 | u, 0x404))?;
++                let ru = self.s.op(c, "bufferLoad.i32", Attr::ReadOnly, ret, 68, &[hu, index, iu]);
++                let rs = self.s.op(c, "bufferLoad.i32", Attr::ReadOnly, ret, 68, &[hs, index, iu]);
++                let chans = (0..4)
++                    .map(|k| {
++                        let (a, b) = (self.s.m.extract(c, rs, k), self.s.m.extract(c, ru, k));
++                        self.s.m.select(c, signed, a, b)
++                    })
++                    .collect();
++                ints = Some((int, chans));
++            }
+             self.s.op(
+                 c,
+                 "bufferLoad.f32",
+@@ -13041,7 +13101,10 @@ impl<'a> Lower<'a> {
+                         .s
+                         .op(c, "legacyF32ToF16", Attr::ReadNone, i32t, 130, &[f]);
+                     if let Some((int, _)) = integer {
+-                        let bits = self.as_int(f);
++                        let bits = match &ints {
++                            Some((_, chans)) => chans[ch as usize],
++                            None => self.as_int(f),
++                        };
+                         let low = self.s.m.i32(0xFFFF);
+                         let low = self.s.m.bin(c, Bin::And, bits, low);
+                         h = self.s.m.select(c, int, low, h);
+@@ -13060,7 +13123,10 @@ impl<'a> Lower<'a> {
+         }
+         for k in 0..count {
+             let x = self.s.m.extract(c, r, k);
+-            let x = self.as_int(x);
++            let mut x = self.as_int(x);
++            if let Some((int, chans)) = &ints {
++                x = self.s.m.select(c, *int, chans[k as usize], x);
++            }
+             self.write(inst, Reg::V(reg + k as u8), x, guard);
+         }
+         Ok(())
+diff --git a/crates/victory-shader/src/emit/mod.rs b/crates/victory-shader/src/emit/mod.rs
+index 1e17226..9c568ce 100644
+--- a/crates/victory-shader/src/emit/mod.rs
++++ b/crates/victory-shader/src/emit/mod.rs
+@@ -158,6 +158,18 @@ pub fn helper_own() -> bool {
+     *ON.get_or_init(|| std::env::var_os("VICTORY_HELPER_OWN").is_none_or(|v| v != "0"))
+ }
+ 
++/// victory-s25: `VICTORY_INT_HANDLES=1`: a typed buffer access through a view the program
++/// picks from the heap reads and writes an integer-format view (`VIEW_INTEGER`, known at run
++/// time from the host's table) through a handle of integer component type (U32, or I32 for
++/// SINT), and other views through the float handle as before. Without it every typed access
++/// goes through a float handle and counts on the driver passing the bits to an integer
++/// format (AMD, NVIDIA); Turnip takes the access type from the shader and may convert.
++/// Off by default. Part of the translation: the shader cache keys on it.
++pub fn int_handles() -> bool {
++    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
++    *ON.get_or_init(|| std::env::var_os("VICTORY_INT_HANDLES").is_some_and(|v| v == "1"))
++}
++
+ /// Which of a translated program's group barriers wait for the whole
+ /// group (`GroupMemoryBarrierWithGroupSync`); the others keep their memory
+ /// fence and lose the wait. A wait that some thread of the group never
+-- 
+2.56.1.windows.1
+
