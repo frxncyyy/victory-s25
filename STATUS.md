@@ -1,14 +1,12 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** M6 (prologue loads). Phase A not reached: the 3D prologue renders black on the phone.
-- **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 + patches (99d1a13, upstream dxil-spirv 4096eb8) · Turnip TurnipVS25p9 (Banners A8xx combined + patches 0001-0005) · RAZDA4A-XEN port `work/razda-dev` f890e2a (+patches razda/0000-0011) · store `/sdcard/victory/cache-razda-nd` (VICTORY_NO_DOUBLES=1).
-- **Best run so far:** r7 (00:12) alive 16 min, no lmkd kill, reaches the post-loading 3D scene, but black image, 3-9 s/frame (swap thrash).
-- **01:53 BREAKTHROUGH (verified, r10, `evidence/20261128_015305_r10_first_3D_render.png`):** with VICTORY_INPLACE=0 the 3D prologue renders (van, canopy, cutscene SKIP prompt) — washed out/overexposed and blurred so far. Root cause of the black: in-place title memory imported GPU-read-only by Turnip (113/173 KGSL imports), GPU writes there lost.
-- **Old hypothesis (partly right, fixed anyway):** the refused fp64 compute pass 6871d6e4b3ac9a10 (exposure-like wave sum) → fixed by VICTORY_NO_DOUBLES=1 (razda/0011). Next step: r8 to verify (needs battery ≥ 25%).
-- **Ready, not deployed (waiting for the SSD):** razda-dev 7947e50 = f890e2a + VICTORY_TAIL_COMMITTED (razda/0012). Plan: r8 = deployed f890e2a with VICTORY_NO_DOUBLES=1 only (image test); r9 = + exe 7947e50 + VICTORY_TAIL_COMMITTED=1 (memory test).
-- **Then:** memory (GPU 5-6.9 GB: windows 2.6 GB over 1.4 GB of title memory, unsized asks 1.1 GB, textures 1.2 GB) → swap thrash → 10-min survival + speed.
-- **Blockers:** none. Speed target 5-10 fps (user). Subagent on RAZDA CPU costs. PC safety rules D13 (pc_guard.ps1).
+- **Milestone:** M6/9 (prologue 3D renders since r10). Phase A not reached: the gameplay-area load is swap-bound and the app gets killed (r16); neon/rainbow noise on characters still open.
+- **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 + patches (99d1a13) · Turnip TurnipVS25p10 (Banners A8xx + patches 0001-0006) · RAZDA4A-XEN port `work/razda-dev` 2b34f7a (patches razda/0000-0018) · store `/sdcard/victory/cache-razda-nd`.
+- **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
+- **Running:** r17 (03:20) = memory cuts TEXTURE_POOL=0, TEXTURE_KEEP_PERCENT=40, LATE_WAIT_LISTS=32. Memory subagent (opus) works on KGSL 7.3 GB vs vkd3d 4.9 GB gap in razda-dev.
+- **Next:** r18 = memory cuts + speed switches PORT_GUARD=1, GUARD_HOT=1500, GUARD_HOT_SLACK_MS=200, WATCH_REST=100, LAND_THREADS=4; then PORT_DESCRIPTORS / ASYNC_SUBMIT. Target 5-10 fps (user); best so far r12 median 1.42 s/frame.
+- **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
 - **Last Telegram report:** 03:25. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
