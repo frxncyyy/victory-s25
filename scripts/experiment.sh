@@ -19,17 +19,23 @@ $A shell "rm -f /sdcard/victory/logs/mesa.log /sdcard/victory/frametimes.csv"
 bash scripts/run_prologue.sh $MAX_WAIT_S > $OUT/run.txt 2>&1 &
 RUN=$!
 sleep 200
-WD=""; GP=""; start=$(date +%s)
+WD=""; GP=""; start=$(date +%s); SEEN=0
+# Hold A in the background (the skip ring fills only over many frames) while every new screenshot is checked.
+( while true; do bash scripts/key.sh Enter:20000 >/dev/null 2>&1; done ) & AH=$!
 while [ $(( $(date +%s) - start )) -lt $MAX_WAIT_S ]; do
   grep -q "victory gone" $OUT/run.txt && { echo "victory gone before gameplay"; break; }
   T=$(bt temperature); if [ "${T:-0}" -gt 450 ]; then echo "temp $T > 45 C: stop"; break; fi
   [ -z "$WD" ] && WD=$(grep -o 'logs/watch_[0-9_]*' $OUT/run.txt | head -1)
   if [ -n "$WD" ]; then
-    LAST=$(ls $WD/*.png 2>/dev/null | tail -1)
-    if [ -n "$LAST" ] && python -I scripts/prompt_detect.py "$LAST"; then GP=$(date +%s); break; fi
+    FILES=($(ls $WD/*.png 2>/dev/null)); N=${#FILES[@]}
+    for ((i=SEEN; i<N-1; i++)); do   # the newest file may still be being written
+      if python -I scripts/prompt_detect.py "${FILES[$i]}" 2>/dev/null; then GP=$(date +%s); echo "prompt in ${FILES[$i]}"; break; fi
+    done
+    [ $N -gt 1 ] && SEEN=$((N-1)); [ -n "$GP" ] && break
   fi
-  bash scripts/key.sh Enter:150000 >/dev/null   # hold A 150 s (the skip ring fills only over many frames)
+  sleep 10
 done
+kill $AH 2>/dev/null; pkill -P $AH 2>/dev/null
 if [ -n "$GP" ]; then
   echo "gameplay at $(date -d @$GP +%T)"; sleep $MEASURE_S
   PULLT=$(date +%s); $A pull /sdcard/victory/frametimes.csv $OUT/frametimes.csv >/dev/null
