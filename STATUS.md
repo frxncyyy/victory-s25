@@ -7,7 +7,7 @@
 - **Running:** phone warm-up of /sdcard/victory/cache-razda-ih3 (13:55, exe victory-ih3.exe 7bc1253d = INT_HANDLES=2 coverage fix, patch 0038; PC diag: 0 integer views without an integer kind word). Then M19 = ih3 x64 (configs/phaseb_series10.txt, NO INT_VIEWS_FLOAT) = the neon-free + lit candidate; then M20 = ARM64EC victory-ec5.exe (building) same config = native-vs-FEX A/B. M17 (IVF=4): darker + poster noise; M14 (IVF=3): lit + noise.
 - **Next:** lock lighting → `scripts/phaseb_series.sh configs/phaseb_series1.txt` (F0 base, F1 low settings, F2 RENDER_SCALE 0.5, then ranked speed levers). Target 5-10 fps.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 14:07 (M17 result, ih3 fix verified on PC, store warmed, M19 running, ec5 ready). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 14:30 (BREAKTHROUGH: UBWC root cause of neon/swirls, clean phone screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D17 (14:26) NEON/SWIRL ROOT CAUSE = Turnip UBWC compression of images aliased in two formats (title writes R32_UINT, reads R9G9B9E5 etc.): TU_DEBUG=sysmem,noubwc -> clean picture (M22, evidence/20261128_1426_M22_noubwc_CLEAN_nine_months_ago.png). INT_VIEWS_FLOAT not needed. Exe victory-ih3.exe (INT_HANDLES=2 coverage) + store cache-razda-ih3.
