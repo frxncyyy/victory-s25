@@ -1,0 +1,23 @@
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -622,6 +622,20 @@
+                    host_ptr, size, strerror(errno));
+          return -1;
+       }
++      /* victory-s25: TU_KGSL_ADDR_RO=0 (default 1 = the read-only retry
++       * below): fail the import instead. A GPU-read-only pin silently loses
++       * every GPU write into that memory (render targets/UAVs the title
++       * keeps in its own memory): the 3D prologue rendered black on the
++       * phone with 113 of 173 imports pinned read-only (runs r7-r9). Failing
++       * makes vkd3d refuse the host-memory heap, and VIctory makes a copy.
++       */
++      if (!debug_get_bool_option("TU_KGSL_ADDR_RO", true)) {
++         mesa_logw("tu: KGSL ADDR import of %p size 0x%" PRIx64
++                   " refused: pages not writable (TU_KGSL_ADDR_RO=0)",
++                   host_ptr, size);
++         errno = EFAULT;
++         return -1;
++      }
+       /* victory-s25: Wine keeps write-watched pages (MEM_WRITE_WATCH)
+        * read-only until written, and kgsl pins user pages for writing.
+        * Pin them GPU read-only instead: vertex/index/constant windows are
