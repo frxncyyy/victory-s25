@@ -5,7 +5,7 @@
 - **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 patched · Turnip TurnipVS25p12 (patches 0001-0008) · exe victory-ih3.exe (x64, 7bc1253d; ARM64EC ec5 072b1862 ready) · store /sdcard/victory/cache-razda-ih3 (2363 pipelines warmed).
 - **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
 - **Running:** 22:32 T2 trace (C4 config) -> bisect Bp (TU_MESH_PRUNE=0), Bu (INPLACE_UNGUARD=0). Kept: C2 408 ms.
-- **Next:** deploy + measure the two subagents builds (zero-copy GPU memory; CPU memory/frame time) one change at a time; target 5 fps.
+- **Next:** goal 5-10 fps (user 00:45: full autonomy, hourly Telegram). C5 (c2s translation opt) + Phase A 10-min proof; mesh-as-compute stage B/C (biggest lever, ~-100-150 ms); translator quality (subagent 2); then GPU clock unthrottle at the end.
 - **Blockers:** memory still the limit (card ~5.0 GB, title data ~5 GB mostly in swap) though M29 (tex budget 512) cut the thrash: 1.0 s/frame in the cell. PC safety D13 (pc_guard).
 - **Last Telegram report:** 22:42. USER 23:13: next Telegram update ONLY when the new mesh-shader work (mesh-as-compute) is tested with a good GPU-time result - 30-min cadence suspended until then. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
