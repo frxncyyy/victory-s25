@@ -4,10 +4,10 @@
 - **Milestone:** Phase A reached gameplay (r23, 05:11) but NOT fully met: exploded skinned-mesh triangles seen intermittently (B0-1b 06:07). Fix first (VICTORY_INT_HANDLES test), then redo the 10-min gameplay proof; Phase B harness ready.
 - **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 + patches (99d1a13) · Turnip TurnipVS25p11 (Banners A8xx + patches 0001-0007) · RAZDA4A-XEN port `work/razda-dev` e159985 (patches razda/0000-0023) · store `/sdcard/victory/cache-razda-nd`.
 - **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
-- **Running:** phone M9b (09:57) = int2 exe/store + CARD_BUFFERS=1 + CARD_BUFFERS_MIN_MB=1000000 + BVH_BUILDER=1 + AMBIENT_RT=4 (darkness root-cause fix). Then fps series on the final lighting config.
+- **Running:** phone M9d (10:20) = int2 exe/store + CARD_BUFFERS=1 + CARD_BUFFERS_MIN_MB=1000000 (GI tracing by address restored) − PRESSURE_AVAIL_MB − LIST_SHED_CALLS + WINDOW_KB=64; builder off (device loss with it). Speed agent: lower-graphics options + victory-speed3.exe.
 - **Next:** r18 = memory cuts + speed switches PORT_GUARD=1, GUARD_HOT=1500, GUARD_HOT_SLACK_MS=200, WATCH_REST=100, LAND_THREADS=4; then PORT_DESCRIPTORS / ASYNC_SUBMIT. Target 5-10 fps (user); best so far r12 median 1.42 s/frame.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 09:59. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 10:27. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D14 (02:12) VICTORY_INPLACE=0: in-place title memory breaks the 3D image on Turnip/KGSL (r7-r9 read-only pins, r11 writable pins: black); without it the prologue renders (r10).
