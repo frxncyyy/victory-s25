@@ -25,3 +25,4 @@ RAZDA dev is upstream VIctory-Belobug-AMD 4eb6cfd (our old base) plus a squashed
 - 0030 (render agent 99f973a) lighting diagnostics log lines (stand-in raise via R32_FLOAT view; narrow-channel integer views still converted).
 - 0031 (render agent 297a2bc) VICTORY_INT_HANDLES=2: integer-typed handles chosen per slot for typed buffer views in tables and for textureLoad/textureStore of integer-format texture views (all widths); store key; store cache-razda-nd-int2.
 - 0032 (= 0028 content, re-exported in range) / 0033 (speed agent 20b8151) VICTORY_OUTPUT_ANY=1: VICTORY_OUTPUT takes any even size 640x360..3840x2160.
+- 0034 (render agent 162be9c) INT_HANDLES=2: RAZDA-built table slots marked with their format kind too.
