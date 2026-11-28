@@ -29,7 +29,11 @@ while [ $(( $(date +%s) - start )) -lt $MAX_WAIT_S ]; do
   if [ -n "$WD" ]; then
     FILES=($(ls $WD/*.png 2>/dev/null)); N=${#FILES[@]}
     for ((i=SEEN; i<N-1; i++)); do   # the newest file may still be being written
-      if python -I scripts/prompt_detect.py "${FILES[$i]}" 2>/dev/null; then GP=$(date +%s); echo "prompt in ${FILES[$i]}"; break; fi
+      # Two consecutive screenshots with the prompt (one alone gave false positives on the title scene, M19 14:09).
+      if python -I scripts/prompt_detect.py "${FILES[$i]}" 2>/dev/null; then
+        if [ "$PREV_HIT" = "$((i-1))" ]; then GP=$(date +%s); echo "prompt in ${FILES[$i]}"; break; fi
+        PREV_HIT=$i
+      fi
     done
     [ $N -gt 1 ] && SEEN=$((N-1)); [ -n "$GP" ] && break
   fi

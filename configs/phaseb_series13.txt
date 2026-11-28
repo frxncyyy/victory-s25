@@ -1,0 +1,2 @@
+# M22: victory-ih3.exe (7bc1253d) + TU_DEBUG=sysmem,noubwc: are the swirls/speckle Turnip UBWC compression of images aliased in two formats (R32_UINT writes vs R9G9B9E5 reads)?
+M22-ih3-noubwc|env+=TU_DEBUG=sysmem,noubwc env-=VICTORY_INT_VIEWS_FLOAT env+=VICTORY_INT_HANDLES=2 env+=VICTORY_CACHE_DIR=H:\cache-razda-ih3 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env+=VICTORY_TEXTURE_FULL_MAX=64|base

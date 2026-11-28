@@ -1,0 +1,2 @@
+# Speed A/B (14:52), UBWC on (warmed store; picture noisy, irrelevant for timing): M20 = ARM64EC ec5 vs M19b = x64 ih3, same env.
+M20-ec5|env-=VICTORY_INT_VIEWS_FLOAT env+=VICTORY_INT_HANDLES=2 env+=VICTORY_CACHE_DIR=H:\cache-razda-ih3 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env+=VICTORY_TEXTURE_FULL_MAX=64|base

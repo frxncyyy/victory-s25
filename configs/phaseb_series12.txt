@@ -1,0 +1,2 @@
+# M21: victory-ih4.exe (b19c67ce = ih3 + VICTORY_IH3_SKIP switches) with s,o,f off -> are the swirls (M19) from the host-side parts?
+M21-ih4-skip-sof|env+=VICTORY_IH3_SKIP=sof env-=VICTORY_INT_VIEWS_FLOAT env+=VICTORY_INT_HANDLES=2 env+=VICTORY_CACHE_DIR=H:\cache-razda-ih3 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env+=VICTORY_TEXTURE_FULL_MAX=64|base
