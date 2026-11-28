@@ -10,6 +10,11 @@
 param([int]$Seconds = 600, [string]$Label = 'phone', [switch]$Native, [switch]$NoEmulate, [switch]$NoKeys,
       [hashtable]$Extra = @{}, [string]$Vkd3dConfig = '', [string]$Set = '', [string]$Bin = '', [string]$Frames = '2500,3500,4500,5500,6500,7500,9000')
 $ErrorActionPreference = 'Stop'
+# DISABLED 2026-11-28: every vkd3d run here lost the GPU device 2-4 min into 3D and leaked ~40 GB of driver memory
+# that only a reboot frees; the PC then hung (hard reset 00:44). Do not run it again unless the device loss is fixed
+# and scripts\pc_guard.ps1 plus a watchdog guard the run. Set $env:PHONESTACK_I_KNOW=1 to override.
+if ($env:PHONESTACK_I_KNOW -ne '1') { 'pc_phonestack.ps1 is disabled (PC hang 2026-11-28, driver memory leak on device loss)'; exit 1 }
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\pc_guard.ps1"; if ($LASTEXITCODE -ne 0) { exit 1 }
 if ($Seconds -gt 600) { $Seconds = 600 }
 $work = 'C:\Users\Pluto\Documents\work'; $stack = "$work\phonestack"
 $bin = if ($Bin) { "$stack\$Bin" } elseif ($Native) { "$stack\bin-native" } else { "$stack\bin" }

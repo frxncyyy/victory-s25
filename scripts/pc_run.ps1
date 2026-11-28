@@ -20,6 +20,10 @@ foreach ($k in $Extra.GetEnumerator()) { $base[$k.Key] = $k.Value }
 foreach ($k in $base.GetEnumerator()) { Set-Item "Env:$($k.Key)" $k.Value }
 $base.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content "$out\env.txt"
 $exe = $Exe
+# Memory guard (scripts\pc_guard.ps1): refuse to start on a starved PC (the PC hung on 2026-11-28 after GPU-device-lost
+# runs leaked driver memory). During the run a watchdog kills the game when memory gets low (below).
+& powershell -NoProfile -ExecutionPolicy Bypass -File "$PSScriptRoot\pc_guard.ps1" | Tee-Object -FilePath "$out\guard.txt"
+if ($LASTEXITCODE -ne 0) { "not started (pc_guard)"; exit 1 }
 $p = Start-Process -FilePath $exe -ArgumentList @('run', "$root\game_scarlett_master.exe", '--execute', '--console', 'series-s') `
   -WorkingDirectory 'C:\Users\Pluto\Documents\work' -RedirectStandardOutput "$out\victory.log" -RedirectStandardError "$out\victory.err" -PassThru
 "pid $($p.Id)"
@@ -31,6 +35,15 @@ while (-not $p.HasExited -and ((Get-Date) - $t0).TotalSeconds -lt $Seconds) {
   $ded = 0; $sh = 0; if ($gpu) { foreach ($s in $gpu.CounterSamples) { if ($s.Path -like '*dedicated*') { $ded += $s.CookedValue } else { $sh += $s.CookedValue } } }
   $priv = [math]::Round($p.PrivateMemorySize64/1MB); $peak = [math]::Max($peak, $priv)
   "{0},{1},{2},{3},{4}" -f [int]((Get-Date) - $t0).TotalSeconds, $priv, [math]::Round($p.WorkingSet64/1MB), [math]::Round($ded/1MB), [math]::Round($sh/1MB) | Add-Content $csv
+  # Watchdog: kill the game before the PC runs out of memory (RAM free < 4 GB, commit free < 8 GB, game private > 18 GB,
+  # or the device is lost: "Istanza del dispositivo GPU sospesa"/0x887A0005 in the log -> it then grows without bound).
+  $os = Get-CimInstance Win32_OperatingSystem
+  $lost = Select-String -Path "$out\victory.err" -Pattern '0x887A0005|0x887A0006|device removed|DEVICE_REMOVED' -Quiet -ErrorAction SilentlyContinue
+  if (($os.FreePhysicalMemory / 1MB) -lt 4 -or ($os.FreeVirtualMemory / 1MB) -lt 8 -or $priv -gt 18432 -or $lost) {
+    Stop-Process -Id $p.Id -Force
+    "WATCHDOG: killed (RAM free {0:N1} GB, commit free {1:N1} GB, private {2} MB, device lost {3})" -f ($os.FreePhysicalMemory/1MB), ($os.FreeVirtualMemory/1MB), $priv, [bool]$lost | Tee-Object -Append "$out\guard.txt"
+    break
+  }
 }
 if (-not $p.HasExited) { Stop-Process -Id $p.Id -Force; "killed after $Seconds s" } else { "exited $($p.ExitCode)" }
 "peak private MB: $peak"; "out: $out"
