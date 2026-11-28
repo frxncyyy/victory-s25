@@ -1,0 +1,52 @@
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -557,6 +557,49 @@
+       return;
+    }
+ 
++   /* victory-s25: TU_CS_KEEP_MAX_KB=<kb> (0/unset = keep, the default):
++    * on reset, a stream whose newest BO is bigger than kb lets go of ALL its
++    * BOs instead of keeping the newest one, and its next BO starts at half
++    * the limit. Pooled command buffers otherwise stay as big as their longest
++    * recording; vkd3d resets pools without releasing memory, so hundreds of
++    * host lists keep KGSL-pinned stream memory that no budget counts
++    * (phone r16: KGSL 7.3 GB vs vkd3d's 4.9 GB).
++    */
++   {
++      static int keep_max_kb = -1;
++      if (keep_max_kb < 0)
++         keep_max_kb = (int) debug_get_num_option("TU_CS_KEEP_MAX_KB", 0);
++      if (keep_max_kb > 0) {
++         const uint64_t lim = (uint64_t) keep_max_kb * 1024;
++         bool shed = false;
++         if (cs->read_only.bo_count &&
++             cs->read_only.bos[cs->read_only.bo_count - 1]->size > lim) {
++            for (uint32_t i = 0; i < cs->read_only.bo_count; ++i) {
++               TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
++               tu_bo_finish(cs->device, cs->read_only.bos[i]);
++            }
++            cs->read_only.bo_count = 0;
++            cs->start = cs->cur = cs->reserved_end = cs->end = NULL;
++            shed = true;
++         }
++         if (cs->read_write.bo_count &&
++             cs->read_write.bos[cs->read_write.bo_count - 1]->size > lim) {
++            for (uint32_t i = 0; i < cs->read_write.bo_count; ++i) {
++               TU_RMV(resource_destroy, cs->device, cs->read_write.bos[i]);
++               tu_bo_finish(cs->device, cs->read_write.bos[i]);
++            }
++            cs->read_write.bo_count = 0;
++            cs->read_write.start = NULL;
++            shed = true;
++         }
++         if (shed) {
++            uint32_t cap = tu_sanitize_ib_size((uint32_t) (lim / 2 / sizeof(uint32_t)));
++            if (cs->next_bo_size > cap)
++               cs->next_bo_size = cap;
++         }
++      }
++   }
++
+    for (uint32_t i = 0; i + 1 < cs->read_only.bo_count; ++i) {
+       TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
+       tu_bo_finish(cs->device, cs->read_only.bos[i]);
