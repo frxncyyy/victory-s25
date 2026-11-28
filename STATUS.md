@@ -7,7 +7,7 @@
 - **Running:** r22 (04:38) = r18 env + exe e159985 + Turnip p11 + memory switches PRESSURE_AVAIL_MB=1024, LIST_SHED_CALLS=1500, IDLE_LISTS=32, LIST_IDLE_TRIM_S=2, TU_CS_KEEP_MAX_KB=1024. Noise tests r19-r21 (RELAY=0, KEEP_SHOWN=0, TAILS=0) all refuted.
 - **Next:** r18 = memory cuts + speed switches PORT_GUARD=1, GUARD_HOT=1500, GUARD_HOT_SLACK_MS=200, WATCH_REST=100, LAND_THREADS=4; then PORT_DESCRIPTORS / ASYNC_SUBMIT. Target 5-10 fps (user); best so far r12 median 1.42 s/frame.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 04:08. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 04:38. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D14 (02:12) VICTORY_INPLACE=0: in-place title memory breaks the 3D image on Turnip/KGSL (r7-r9 read-only pins, r11 writable pins: black); without it the prologue renders (r10).
