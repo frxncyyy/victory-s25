@@ -5,6 +5,7 @@
 - **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 + patches (99d1a13, upstream dxil-spirv 4096eb8) · Turnip TurnipVS25p9 (Banners A8xx combined + patches 0001-0005) · RAZDA4A-XEN port `work/razda-dev` f890e2a (+patches razda/0000-0011) · store `/sdcard/victory/cache-razda-nd` (VICTORY_NO_DOUBLES=1).
 - **Best run so far:** r7 (00:12) alive 16 min, no lmkd kill, reaches the post-loading 3D scene, but black image, 3-9 s/frame (swap thrash).
 - **Hypothesis (unverified):** the black 3D image comes from the refused fp64 compute pass 6871d6e4b3ac9a10 (exposure-like wave sum) → fixed by VICTORY_NO_DOUBLES=1 (razda/0011). Next step: r8 to verify (needs battery ≥ 25%).
+- **Ready, not deployed (waiting for the SSD):** razda-dev 7947e50 = f890e2a + VICTORY_TAIL_COMMITTED (razda/0012). Plan: r8 = deployed f890e2a with VICTORY_NO_DOUBLES=1 only (image test); r9 = + exe 7947e50 + VICTORY_TAIL_COMMITTED=1 (memory test).
 - **Then:** memory (GPU 5-6.9 GB: windows 2.6 GB over 1.4 GB of title memory, unsized asks 1.1 GB, textures 1.2 GB) → swap thrash → 10-min survival + speed.
 - **Blockers:** 01:06 the user swapped the SSD for a wired charger (phone on AC, 25%); game files unavailable until the user reconnects the SSD — waiting for their message (no SSD polling runs). PC safety rules D13 (pc_guard.ps1).
 - **Last Telegram report:** 01:05. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
