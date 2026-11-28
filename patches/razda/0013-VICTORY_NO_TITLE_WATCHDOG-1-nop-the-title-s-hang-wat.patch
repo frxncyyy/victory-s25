@@ -1,0 +1,123 @@
+From 8a8b84c2afcc21fcfe88bcfde0067c01f751e340 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 01:36:30 +0100
+Subject: [PATCH] VICTORY_NO_TITLE_WATCHDOG=1: nop the title's hang-watchdog
+ jae (+0x2215bdc) that ends the game with a deliberate write to 0 when a frame
+ takes too long (phone r8)
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ apps/victory/src/run.rs               |  8 ++++
+ crates/victory-loader/src/lib.rs      |  1 +
+ crates/victory-loader/src/watchdog.rs | 68 +++++++++++++++++++++++++++
+ 3 files changed, 77 insertions(+)
+ create mode 100644 crates/victory-loader/src/watchdog.rs
+
+diff --git a/apps/victory/src/run.rs b/apps/victory/src/run.rs
+index af51e5a..7ba9d01 100644
+--- a/apps/victory/src/run.rs
++++ b/apps/victory/src/run.rs
+@@ -234,6 +234,14 @@ pub fn run(
+             None => println!("frame rate: our clock {ms} ms; the title's own rate (30) left as it is"),
+         }
+     }
++    // victory-s25: the title's hang watchdog (VICTORY_NO_TITLE_WATCHDOG=1; off without it).
++    #[cfg(windows)]
++    if execute && victory_loader::watchdog::asked() {
++        let size = image.info().size_of_image as usize;
++        // SAFETY: the image stays mapped and nothing of it has run yet.
++        let what = unsafe { victory_loader::watchdog::apply(image.base(), size) };
++        println!("title watchdog: {what}");
++    }
+     // The output size and render scale (VICTORY_OUTPUT, VICTORY_RENDER_SCALE,
+     // VICTORY_UPSCALER; each off without it).
+     #[cfg(windows)]
+diff --git a/crates/victory-loader/src/lib.rs b/crates/victory-loader/src/lib.rs
+index e28b5e8..0f8926b 100644
+--- a/crates/victory-loader/src/lib.rs
++++ b/crates/victory-loader/src/lib.rs
+@@ -42,6 +42,7 @@ mod thunks;
+ #[cfg(windows)]
+ mod tls;
+ #[cfg(windows)]
++pub mod watchdog;
+ pub mod write_sites;
+ #[cfg(windows)]
+ mod windows;
+diff --git a/crates/victory-loader/src/watchdog.rs b/crates/victory-loader/src/watchdog.rs
+new file mode 100644
+index 0000000..705009b
+--- /dev/null
++++ b/crates/victory-loader/src/watchdog.rs
+@@ -0,0 +1,68 @@
++//! victory-s25: the title's hang watchdog (`VICTORY_NO_TITLE_WATCHDOG=1`; off without it).
++//!
++//! game_scarlett_master.exe 1.0.2.1, +0x2215b91..+0x2215c40: for each of 64 entries (+0x6844a20, 0x48 bytes
++//! each) and each of its timestamps, the title turns the time since that timestamp into seconds
++//! (`vcvtsi2ss` of the tick difference times +0x9e4f5c0), asks +0x9d3e70 whether check 0x89aee1d6 is
++//! on, and if the time is at or past its threshold (xmm7) jumps to +0x2215c0c, which calls an
++//! optional hook and then writes to address 0 on purpose (`mov dword [0], 0`; the crash +0x29e0880
++//! writes 0x4d795ee1 there). On the phone (Wine + FEX + Turnip with swap) a frame in the prologue's
++//! world transition took longer than that threshold and the title ended itself there (run r8: an
++//! unhandled 0xc0000005 at +0x29e0880 from +0x2215c35, the title's main thread gone, frames
++//! stopped). RAZDA's docs name the same watchdog (30 s) for pipelines made on title threads.
++//!
++//! The patch: the `jae` at +0x2215bdc (`73 2e`) becomes two `nop`s, so the comparison never
++//! leads to the crash. Compared byte for byte first and left alone if the bytes differ.
++
++/// The bytes from +0x2215bca (call of the check, test, the compare, the jae, the loop step).
++pub const AT: usize = 0x2215bca;
++pub const BYTES: [u8; 23] = [
++    0xb9, 0xd6, 0xe1, 0xae, 0x89, // mov ecx, 0x89aee1d6
++    0xe8, 0x9c, 0xe2, 0x7b, 0xfe, // call +0x9d3e70
++    0x84, 0xc0, // test al, al
++    0x74, 0x06, // je +0x2215bde
++    0xc5, 0x78, 0x2e, 0xc7, // vucomiss xmm8, xmm7
++    0x73, 0x2e, // jae +0x2215c0c (the deliberate crash)
++    0x48, 0xff, 0xc7, // inc rdi
++];
++/// Offset of the `jae` within [`BYTES`].
++const JAE: usize = 18;
++
++/// Whether `VICTORY_NO_TITLE_WATCHDOG=1`.
++pub fn asked() -> bool {
++    std::env::var("VICTORY_NO_TITLE_WATCHDOG").is_ok_and(|v| v.trim() == "1")
++}
++
++/// Turns the watchdog's `jae` into `nop nop` in the image of `size` bytes at `base`. What
++/// became of it, in words.
++///
++/// # Safety
++/// The image stays mapped and no thread runs its code yet.
++#[cfg(windows)]
++pub unsafe fn apply(base: usize, size: usize) -> &'static str {
++    use windows_sys::Win32::System::Diagnostics::Debug::FlushInstructionCache;
++    use windows_sys::Win32::System::Memory::{PAGE_EXECUTE_READWRITE, VirtualProtect};
++    use windows_sys::Win32::System::Threading::GetCurrentProcess;
++    if AT.checked_add(BYTES.len()).is_none_or(|end| end > size) {
++        return "outside the image: left alone";
++    }
++    let at = base + AT;
++    // SAFETY: inside the mapped image (checked above).
++    let there = unsafe { std::slice::from_raw_parts(at as *const u8, BYTES.len()) };
++    if there != BYTES {
++        return "bytes differ (another build of the title?): left alone";
++    }
++    let jae = at + JAE;
++    let mut old = 0u32;
++    // SAFETY: two bytes inside the mapped image; protection restored below.
++    unsafe {
++        if VirtualProtect(jae as *const _, 2, PAGE_EXECUTE_READWRITE, &mut old) == 0 {
++            return "VirtualProtect failed: left alone";
++        }
++        std::ptr::write_volatile(jae as *mut u8, 0x90);
++        std::ptr::write_volatile((jae + 1) as *mut u8, 0x90);
++        let mut ignored = 0u32;
++        VirtualProtect(jae as *const _, 2, old, &mut ignored);
++        FlushInstructionCache(GetCurrentProcess(), jae as *const _, 2);
++    }
++    "patched (jae at +0x2215bdc -> nop nop)"
++}
+-- 
+2.56.1.windows.1
+
