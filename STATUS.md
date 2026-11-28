@@ -7,7 +7,7 @@
 - **Running:** (1) phone M20 = ARM64EC victory-ec5.exe (072b1862) speed run, UBWC on (warmed cache; picture noisy, timing only), then M19b = x64 ih3 same env -> native vs FEX A/B. (2) Agent: Turnip patch 0008 'no UBWC for MUTABLE_FORMAT images' -> TurnipVS25p12 (targeted fix instead of global noubwc, which invalidated the pipeline cache identity: M22 first cutscene frame 99 s, 10155 pipelines rebuilt, phone 45.1 C -> guard stop). GPU unthrottle loop now pauses >44 C and resumes <40 C. experiment.sh: prompt must be seen in 2 consecutive shots (M19 false positive).
 - **Next:** lock lighting → `scripts/phaseb_series.sh configs/phaseb_series1.txt` (F0 base, F1 low settings, F2 RENDER_SCALE 0.5, then ranked speed levers). Target 5-10 fps.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 14:30 [next reminder skipped: posted minutes before; next with M22 gameplay result] (BREAKTHROUGH: UBWC root cause of neon/swirls, clean phone screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 15:07 (M22 heat stop, Turnip p12 targeted UBWC fix, warm done, M23 running). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D17 (14:26) NEON/SWIRL ROOT CAUSE = Turnip UBWC compression of images aliased in two formats (title writes R32_UINT, reads R9G9B9E5 etc.): TU_DEBUG=sysmem,noubwc -> clean picture (M22, evidence/20261128_1426_M22_noubwc_CLEAN_nine_months_ago.png). INT_VIEWS_FLOAT not needed. Exe victory-ih3.exe (INT_HANDLES=2 coverage) + store cache-razda-ih3.
