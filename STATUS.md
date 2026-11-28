@@ -6,7 +6,7 @@
 - **Best run so far:** r7 (00:12) alive 16 min, no lmkd kill, reaches the post-loading 3D scene, but black image, 3-9 s/frame (swap thrash).
 - **Hypothesis (unverified):** the black 3D image comes from the refused fp64 compute pass 6871d6e4b3ac9a10 (exposure-like wave sum) → fixed by VICTORY_NO_DOUBLES=1 (razda/0011). Next step: r8 to verify (needs battery ≥ 25%).
 - **Then:** memory (GPU 5-6.9 GB: windows 2.6 GB over 1.4 GB of title memory, unsized asks 1.1 GB, textures 1.2 GB) → swap thrash → 10-min survival + speed.
-- **Blockers:** phone battery (wireless charger only; < 20% pause). PC safety rules D13 (pc_guard.ps1).
+- **Blockers:** 01:06 the user swapped the SSD for a wired charger (phone on AC, 25%); game files unavailable until the user reconnects the SSD — waiting for their message (no SSD polling runs). PC safety rules D13 (pc_guard.ps1).
 - **Last Telegram report:** 01:05. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
