@@ -1,0 +1,59 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -64,6 +64,27 @@
+ 
+ #define TU_MESH_PARAMS_OFFSET 0
+ #define TU_MESH_MAX_CHUNKS 32
++
++/* victory-s25 (patch 0014): TU_MESH_CHUNKS=<n> (1 to 32; unset: 32): the
++ * mesh chunks a GPU-driven (indirect) mesh draw is given room for. Each
++ * slot is a predicated block the CP walks at every such draw (a memory
++ * read and a test), used or not; one chunk holds RECORD_SIZE / stride
++ * mesh workgroups (thousands for small records), so a draw whose groups
++ * fit fewer chunks walks the rest for nothing. Groups past n chunks are
++ * not drawn: set n so that n * chunk_workgroups covers the largest draw.
++ */
++static inline uint32_t
++tu_mesh_max_chunks(void)
++{
++   static int n = 0;
++   if (!n) {
++      const char *e = getenv("TU_MESH_CHUNKS");
++      int v = e ? atoi(e) : 0;
++      n = (v >= 1 && v <= TU_MESH_MAX_CHUNKS) ? v : TU_MESH_MAX_CHUNKS;
++   }
++   return n;
++}
++
+ #define TU_MESH_MAX_TASK_CHUNKS 4
+ #define TU_MESH_TABLE_MAX_ENTRIES 16384
+ #define TU_MESH_TABLE_ENTRY_SIZE 32
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10860,7 +10860,7 @@
+       return;
+    }
+ 
+-   for (uint32_t i = 0; i < TU_MESH_MAX_CHUNKS; i++) {
++   for (uint32_t i = 0; i < tu_mesh_max_chunks(); i++) {
+       uint64_t args = tu_mesh_chunk_args(cmd, TU_MESH_MS_TABLE_OFFSET, i);
+       tu_mesh_begin_chunk_cond<CHIP>(cs, args, TU_PREDICATE_MESH);
+       tu_mesh_emit_chunk<CHIP>(cmd, cs, ms, i * chunk, 0, args);
+@@ -10890,7 +10890,7 @@
+       .count_iova = args,
+       .chunk = ms->mesh.chunk_workgroups,
+       .vertices = (uint32_t) ms->mesh.max_primitives * ms->mesh.verts_per_prim,
+-      .chunks = TU_MESH_MAX_CHUNKS,
++      .chunks = tu_mesh_max_chunks(),
+    };
+    tu_mesh_emit_setup<CHIP>(cmd, cs, &setup);
+    tu_mesh_emit_ms_chunks<CHIP>(cmd, cs, true, 0);
+@@ -10958,7 +10958,7 @@
+                         : ms->mesh.chunk_workgroups,
+             .vertices = ts ? 0 : (uint32_t) ms->mesh.max_primitives *
+                                  ms->mesh.verts_per_prim,
+-            .chunks = ts ? TU_MESH_MAX_TASK_CHUNKS : TU_MESH_MAX_CHUNKS,
++            .chunks = ts ? TU_MESH_MAX_TASK_CHUNKS : tu_mesh_max_chunks(),
+          };
+          tu_mesh_emit_setup<CHIP>(cmd, cs, &setup);
+ 
