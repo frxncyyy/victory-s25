@@ -12,7 +12,7 @@ LABEL=$1; NOTES=${2:-}; MEASURE_S=${MEASURE_S:-180}; MAX_WAIT_S=${MAX_WAIT_S:-18
 OUT=logs/exp_${LABEL}_$(date +%Y%m%d_%H%M%S); mkdir -p $OUT
 bt() { timeout 15 $A shell "dumpsys battery 2>/dev/null | grep -m1 '$1'" | tr -dc 0-9; }
 # cool down: start only below 40.0 C (max 15 min wait)
-for i in $(seq 1 30); do T=$(bt temperature); [ "${T:-999}" -lt 400 ] && break; echo "cooling: $T"; sleep 30; done
+[ -n "$NOCOOL" ] || for i in $(seq 1 30); do T=$(bt temperature); [ "${T:-999}" -lt 400 ] && break; echo "cooling: $T"; sleep 30; done
 T0=$(bt temperature); B0=$(bt ' level')
 [ "${B0:-0}" -lt 20 ] && { echo "battery $B0% < 20: abort"; exit 1; }
 $A shell "rm -f /sdcard/victory/logs/mesa.log /sdcard/victory/frametimes.csv"
