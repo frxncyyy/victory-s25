@@ -1,0 +1,399 @@
+From ffbbf5b195a851c62c9ae50045f22a584569f94f Mon Sep 17 00:00:00 2001
+From: frxncyyy <frxncyyy@users.noreply.github.com>
+Date: Sat, 28 Nov 2026 13:35:18 +0100
+Subject: [PATCH] VICTORY_INT_HANDLES=2: kind words for fresh table slots and
+ description-less views, stencil views, integer gathers; per-frame coverage
+ diagnostic
+
+Turnip types image/buffer accesses by the shader's handle and converts integer data read or
+written through float handles. Gaps closed:
+- Dynamic slots (tables made afresh for a draw) now get their view's stride|kind word and
+  address in the table of strides (make_at, make_listed_into); words of slots handed out by
+  HostHeap::dynamic are zeroed first, so null/constant/raw slots never inherit an earlier
+  holder's integer kind. (Supersedes 162be9c on victory-s25-face, which lacked the zeroing.)
+- Views without a description (made in the resource's own format, untouched by
+  VICTORY_INT_VIEWS_FLOAT) are marked by that format (resource::own_format).
+- Stencil views X32_TYPELESS_G8X24_UINT (22) and X24_TYPELESS_G8_UINT (47) count as unsigned
+  integer views.
+- Translator: image_gather4_lz/_o (textureGather) and gathers at a level (four textureLoads)
+  of integer-format views read again through U32/I32 handles (single sampler only).
+- Shader cache key includes VICTORY_INT_HANDLES=<n> when set (it was not keyed at all).
+
+Diagnostic (diagnostics builds, copystat line after "recording per frame"):
+"integer views without an integer kind word per frame: N of M integer-format view slots made
+(fresh table slots A, resource-format views B, past the table C, other D; VICTORY_INT_HANDLES=L)".
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/copystat.rs        |  25 ++++
+ crates/victory-gpu/src/descriptor/host.rs | 161 +++++++++++++++++++---
+ crates/victory-gpu/src/resource.rs        |   7 +
+ crates/victory-gpu/src/shader_cache.rs    |   7 +
+ crates/victory-shader/src/emit/lower.rs   |  43 ++++++
+ 5 files changed, 226 insertions(+), 17 deletions(-)
+
+diff --git a/crates/victory-gpu/src/copystat.rs b/crates/victory-gpu/src/copystat.rs
+index 2a3dc38..664d419 100644
+--- a/crates/victory-gpu/src/copystat.rs
++++ b/crates/victory-gpu/src/copystat.rs
+@@ -131,6 +131,16 @@ pub(crate) enum C {
+     WaitsForGroups,
+     WaitsForBuffers,
+     IndirectBounded,
++    /// victory-s25 (`VICTORY_INT_HANDLES`): view slots made whose host format has integer
++    /// channels, and of those the ones the table of strides does not mark with the right
++    /// integer kind word (`descriptor::host::HostHeap::count_kind`), by cause: dynamic slots of
++    /// a table made afresh, views without a description (the resource's own format), slots
++    /// past the table, and the rest (title slots of views with a description).
++    IntegerViews,
++    IntegerUnmarkedFresh,
++    IntegerUnmarkedOwn,
++    IntegerUnmarkedPast,
++    IntegerUnmarkedOther,
+ }
+ const COUNTERS: usize = 80;
+ /// One of some sets of counters, each in lines of the processor's memory of
+@@ -1327,6 +1337,21 @@ pub(crate) fn log(frames: f64) {
+         c[C::GpuWritesLeftOut as usize],
+         mb(c[C::GpuWritesLeftOutBytes as usize]),
+     );
++    {
++        let [fresh, own, past, other] = [
++            C::IntegerUnmarkedFresh,
++            C::IntegerUnmarkedOwn,
++            C::IntegerUnmarkedPast,
++            C::IntegerUnmarkedOther,
++        ]
++        .map(|k| c[k as usize]);
++        tracing::info!(
++            "integer views without an integer kind word per frame: {:.1} of {:.1} integer-format view slots made (fresh table slots {fresh:.1}, resource-format views {own:.1}, past the table {past:.1}, other {other:.1}; VICTORY_INT_HANDLES={})",
++            fresh + own + past + other,
++            c[C::IntegerViews as usize],
++            victory_shader::emit::int_handles_level(),
++        );
++    }
+     let [together, written, mapped] =
+         [0, 1, 2].map(|n| crate::watch::ALIASES[n].load(std::sync::atomic::Ordering::Relaxed));
+     tracing::info!(
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 8ffaec0..58b190a 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -1426,30 +1426,52 @@ fn view_stride(view: &View) -> Option<u32> {
+     })
+ }
+ 
+-/// What else the table of strides says of a typed buffer view of an integer
+-/// format (`victory_shader::emit::VIEW_INTEGER`); 0 for any other view.
+-fn view_kind(view: &View) -> u32 {
++/// The kind word bits of a view made in host format `format`
++/// (`victory_shader::emit::VIEW_INTEGER`, `VIEW_SIGNED`); 0 for a format of
++/// no integer channels. victory-s25: the stencil views (`X32_TYPELESS_G8X24_UINT`,
++/// `X24_TYPELESS_G8_UINT`) are unsigned integer views too (the lighting reads each pixel's
++/// material class from the stencil plane).
++fn integer_kind(format: u32) -> u32 {
+     use victory_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
+-    let of = |format: u32| match format {
+-        3 | 7 | 12 | 17 | 25 | 30 | 36 | 42 | 50 | 57 | 62 => VIEW_INTEGER,
++    match format {
++        3 | 7 | 12 | 17 | 22 | 25 | 30 | 36 | 42 | 47 | 50 | 57 | 62 => VIEW_INTEGER,
+         4 | 8 | 14 | 18 | 32 | 38 | 43 | 52 | 59 | 64 => VIEW_INTEGER | VIEW_SIGNED,
+         _ => 0,
+-    };
++    }
++}
++
++/// victory-s25: the format the host makes texture view `view` in (after
++/// `VICTORY_INT_VIEWS_FLOAT`), and whether that is its resource's own format (a view
++/// without a description: made with none, so in the resource's format whatever
++/// `VICTORY_INT_VIEWS_FLOAT` says); `None` for a buffer view or one of no texture.
++fn texture_view_format(view: &View) -> Option<(u32, bool)> {
++    const BUFFER: u32 = 1;
++    let pc = crate::resource::pc_format;
++    match view {
++        View::Shader(_, Some(d)) if d[1] != BUFFER => Some((int_view_format(pc(d[0]), d[1], false), false)),
++        View::Unordered(_, _, Some(d)) if d[1] != BUFFER => Some((int_view_format(pc(d[0]), d[1], true), false)),
++        View::Placed(unordered, resource, d) if resource[0] != BUFFER => {
++            Some((int_view_format(pc(d[0]), d[1], *unordered), false))
++        }
++        View::Shader(r, None) | View::Unordered(r, _, None) => {
++            Some((crate::resource::own_format(*r as crate::object::This)?, true))
++        }
++        _ => None,
++    }
++}
++
++/// What else the table of strides says of a typed buffer view of an integer
++/// format (`victory_shader::emit::VIEW_INTEGER`); 0 for any other view.
++fn view_kind(view: &View) -> u32 {
+     match view_elements(view) {
+-        Some((0, false, format)) => of(format),
++        Some((0, false, format)) => integer_kind(format),
+         Some(_) => 0,
+         // victory-s25 (`VICTORY_INT_HANDLES=2`): texture views too, by the format the host
+         // view is made in (after `VICTORY_INT_VIEWS_FLOAT`), so that translated image loads
+-        // and stores pick an integer handle for them. A view without a description (the
+-        // resource's own format) is not marked.
++        // and stores pick an integer handle for them; a view without a description by its
++        // resource's own format.
+         None if victory_shader::emit::int_handles_level() >= 2 => {
+-            let words: Option<([u32; 10], bool)> = match view {
+-                View::Shader(_, Some(d)) => Some((*d, false)),
+-                View::Unordered(_, _, Some(d)) => Some((*d, true)),
+-                View::Placed(unordered, resource, d) if resource[0] != 1 => d[..10].try_into().ok().map(|w| (w, *unordered)),
+-                _ => None,
+-            };
+-            words.map_or(0, |(w, unordered)| of(int_view_format(crate::resource::pc_format(w[0]), w[1], unordered)))
++            texture_view_format(view).map_or(0, |(format, _)| integer_kind(format))
+         }
+         None => 0,
+     }
+@@ -2108,7 +2130,87 @@ impl HostHeap {
+         taken.set_range(first, n_usize);
+         self.free.fetch_sub(n, std::sync::atomic::Ordering::Relaxed);
+         *next = ((first + n_usize) % end) as u32;
+-        Some(self.count + first as u32)
++        drop(guard);
++        let first = self.count + first as u32;
++        // victory-s25 (`VICTORY_INT_HANDLES=2`): what an earlier holder of these slots left in
++        // the table of strides goes (a slot made with no view there reads a float view's 0);
++        // [`HostHeap::make_at`] and [`HostHeap::make_listed_into`] enter the views made.
++        for index in first..first + n {
++            self.note_dynamic(index, None);
++        }
++        Some(first)
++    }
++
++    /// victory-s25 (`VICTORY_INT_HANDLES=2`): enters `view`'s word (stride and kind:
++    /// [`view_stride`], [`view_kind`]) and title address at dynamic slot `index` of the table
++    /// of strides, as [`HostHeap::note_buffer`] does at the title's slots: shaders read a table
++    /// the host made afresh in dynamic slots there (`victory_shader` `kind_word`), and found 0
++    /// (a float view) for every view of it before. The slot is the list's until its
++    /// submissions have run, as its descriptor is.
++    fn note_dynamic(&self, index: u32, view: Option<&View>) {
++        if index < self.count || self.sampler {
++            return;
++        }
++        if victory_shader::emit::int_handles_level() >= 2
++            && let Some((_, _, data)) = &self.strides
++            && index < victory_shader::emit::SLOT_STRIDES_COUNT
++        {
++            let word = view.map_or(0, |view| view_stride(view).unwrap_or(0) | view_kind(view));
++            // SAFETY: inside the mapping; shaders of earlier holders are done with the slot.
++            unsafe { (*data as *mut u32).add(index as usize).write_volatile(word) };
++            write_view_address(*data, index, view);
++        }
++        #[cfg(feature = "diagnostics")]
++        if let Some(view) = view {
++            self.count_kind(index, view);
++        }
++    }
++
++    /// Diagnostic (`VICTORY_INT_HANDLES`): a view made at slot `index` whose host format has
++    /// integer channels, and whether the table of strides marks it so there
++    /// (`crate::copystat::C::IntegerViews` and after, logged per frame after the recording line): each typed access a
++    /// translated shader makes through an unmarked one goes through a float handle, which
++    /// Turnip converts.
++    #[cfg(feature = "diagnostics")]
++    fn count_kind(&self, index: u32, view: &View) {
++        use crate::copystat::{C, add};
++        let (format, own) = match view_elements(view) {
++            Some((0, false, format)) => (format, false),
++            Some(_) => return,
++            None => match texture_view_format(view) {
++                Some(f) => f,
++                None => return,
++            },
++        };
++        let want = integer_kind(format);
++        if want == 0 {
++            return;
++        }
++        add(C::IntegerViews, 1);
++        let word = match &self.strides {
++            Some((_, _, data)) if index < victory_shader::emit::SLOT_STRIDES_COUNT => {
++                // SAFETY: inside the mapping (a read of what was just written).
++                unsafe { (*data as *const u32).add(index as usize).read_volatile() }
++            }
++            _ => {
++                add(C::IntegerUnmarkedPast, 1);
++                return;
++            }
++        };
++        let bits = victory_shader::emit::VIEW_INTEGER | victory_shader::emit::VIEW_SIGNED;
++        if word & bits == want {
++            return;
++        }
++        add(
++            if index >= self.count {
++                C::IntegerUnmarkedFresh
++            } else if own {
++                C::IntegerUnmarkedOwn
++            } else {
++                C::IntegerUnmarkedOther
++            },
++            1,
++        );
+     }
+ 
+     /// The title slots this heap has host slots for; fewer than the title's
+@@ -2971,6 +3073,10 @@ impl HostHeap {
+             unsafe { (*data as *mut u32).add(index as usize).write_volatile(stride.unwrap_or(0) | kind) };
+             write_view_address(*data, index, view);
+         }
++        #[cfg(feature = "diagnostics")]
++        if let Some(view) = view {
++            self.count_kind(index, view);
++        }
+         let was = if stride.is_some() {
+             self.buffers.put(index);
+             true
+@@ -3006,6 +3112,8 @@ impl HostHeap {
+         let kept = make_twinned(view, self.at(index), self.twin(index));
+         if kept.is_none() {
+             null_for(view, self.at(index));
++        } else {
++            self.note_dynamic(index, Some(view));
+         }
+         self.put(index);
+         self.twin_made(index, kept.is_some() && twinned(view));
+@@ -3155,6 +3263,7 @@ impl HostHeap {
+             {
+                 return None;
+             }
++            self.note_dynamic(index, Some(&made.view));
+             batch.push_main(self, index, views.slot(made.at));
+             if made.twin && twins {
+                 batch.push_twin(self, self.raw + index, views.slot(made.at + 1));
+@@ -5974,6 +6083,24 @@ mod tests {
+         assert_eq!(view_stride(&uav(12, 0, 0)), Some(8));
+     }
+ 
++    /// victory-s25: the integer kinds by host format, the stencil views' among them, and a
++    /// texture view's format as the host makes it (a view without a description has none).
++    #[test]
++    fn integer_kinds_by_host_format() {
++        use victory_shader::emit::{VIEW_INTEGER, VIEW_SIGNED};
++        assert_eq!(integer_kind(42), VIEW_INTEGER, "R32_UINT");
++        assert_eq!(integer_kind(43), VIEW_INTEGER | VIEW_SIGNED, "R32_SINT");
++        assert_eq!(integer_kind(62), VIEW_INTEGER, "R8_UINT");
++        assert_eq!(integer_kind(47), VIEW_INTEGER, "X24_TYPELESS_G8_UINT");
++        assert_eq!(integer_kind(22), VIEW_INTEGER, "X32_TYPELESS_G8X24_UINT");
++        assert_eq!(integer_kind(41), 0, "R32_FLOAT");
++        assert_eq!(integer_kind(67), 0, "R9G9B9E5_SHAREDEXP");
++        // Format, dimension (2D texture), mapping, then the levels.
++        let srv = View::Shader(0, Some([57, 4, 5768, 0, 0, 1, 0, 0, 0, 0]));
++        assert_eq!(texture_view_format(&srv), Some((57, false)), "R16_UINT texture");
++        assert_eq!(texture_view_format(&View::Shader(0, None)), None, "no resource");
++    }
++
+     /// What may stand for a texture that is not there yet: one of its kind in
+     /// another place or size; another one only if asked; nothing a shader
+     /// cannot read in its place.
+diff --git a/crates/victory-gpu/src/resource.rs b/crates/victory-gpu/src/resource.rs
+index 909b57e..8e24100 100644
+--- a/crates/victory-gpu/src/resource.rs
++++ b/crates/victory-gpu/src/resource.rs
+@@ -671,6 +671,13 @@ pub(crate) fn family(format: u32) -> u32 {
+ /// sRGB formats and their linear twins.
+ pub(crate) const SRGB: [(u32, u32); 3] = [(29, 28), (91, 87), (93, 88)];
+ 
++/// victory-s25: the title's own format of resource `this` as the host has it
++/// ([`pc_format`]): the format of a view of it without a description (the
++/// host makes such a view with none). `None` for no resource.
++pub(crate) fn own_format(this: This) -> Option<u32> {
++    (!this.is_null()).then(|| pc_format(resource(this).desc.format))
++}
++
+ /// The format a view of a title texture must name when its host copy is
+ /// typeless (see [`DEPTH_FORMATS`], [`SRGB`]): the title's own; `None` if
+ /// the host copy is typed.
+diff --git a/crates/victory-gpu/src/shader_cache.rs b/crates/victory-gpu/src/shader_cache.rs
+index 9233d64..f2401bd 100644
+--- a/crates/victory-gpu/src/shader_cache.rs
++++ b/crates/victory-gpu/src/shader_cache.rs
+@@ -143,6 +143,13 @@ fn build() -> [u8; BUILD_LEN] {
+         if victory_shader::emit::constants_raw() {
+             bytes.extend_from_slice(b"VICTORY_PORT_CBV=1");
+         }
++        // victory-s25: integer handles for integer-format views (`VICTORY_INT_HANDLES=1|2`)
++        // change the translation of every typed access; without this a run with them was
++        // served what a run without them had cached (and the other way round). Only when
++        // set, so the translations cached without it keep their key.
++        if victory_shader::emit::int_handles_level() > 0 {
++            bytes.extend_from_slice(format!("VICTORY_INT_HANDLES={}", victory_shader::emit::int_handles_level()).as_bytes());
++        }
+         // victory-s25: wave sums of doubles in 32-bit floats (hosts without fp64).
+         if victory_shader::emit::no_doubles() {
+             bytes.extend_from_slice(b"VICTORY_NO_DOUBLES=1");
+diff --git a/crates/victory-shader/src/emit/lower.rs b/crates/victory-shader/src/emit/lower.rs
+index a766c8b..2cd158f 100644
+--- a/crates/victory-shader/src/emit/lower.rs
++++ b/crates/victory-shader/src/emit/lower.rs
+@@ -12497,6 +12497,16 @@ impl<'a> Lower<'a> {
+                         let mut g = [fu; 4];
+                         let mut read = None;
+                         let texels = [(lo[0], hi[1]), (hi[0], hi[1]), (hi[0], lo[1]), (lo[0], lo[1])];
++                        // victory-s25 (`VICTORY_INT_HANDLES=2`): of an integer-format view, each
++                        // texel read again through integer handles (as plain image loads below).
++                        let integer = if super::int_handles_level() >= 2 { self.integer_view(src)? } else { None };
++                        let int_handles = match integer {
++                            Some(_) => Some([
++                                self.handle(site, src, false, (props.0, 0x405))?,
++                                self.handle(site, src, false, (props.0, 0x404))?,
++                            ]),
++                            None => None,
++                        };
+                         for (slot, (x, y)) in g.iter_mut().zip(texels) {
+                             let r = self.s.op(
+                                 c,
+@@ -12507,6 +12517,16 @@ impl<'a> Lower<'a> {
+                                 &[h, mip, x, y, iu, iu, iu, iu],
+                             );
+                             *slot = self.s.m.extract(c, r, ch);
++                            if let (Some((int, signed)), Some(hs)) = (integer, int_handles) {
++                                let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
++                                let [u, i] = hs.map(|hi| {
++                                    let r = self.s.op(c, "textureLoad.i32", Attr::ReadOnly, ret, 66, &[hi, mip, x, y, iu, iu, iu, iu]);
++                                    self.s.m.extract(c, r, ch)
++                                });
++                                let n = self.s.m.select(c, signed, i, u);
++                                let n = self.as_float(n);
++                                *slot = self.s.m.select(c, int, n, *slot);
++                            }
+                             read = Some(r);
+                         }
+                         gathered = Some(g);
+@@ -12514,6 +12534,29 @@ impl<'a> Lower<'a> {
+                     } else {
+                         args.extend(&os[..2]);
+                         args.push(self.s.m.i32(dmask.trailing_zeros()));
++                        // victory-s25 (`VICTORY_INT_HANDLES=2`): a gather of an integer-format
++                        // view, done again through integer handles (as plain image loads
++                        // below; one sampler: a choice of them keeps the float gather alone).
++                        if super::int_handles_level() >= 2
++                            && sampler_choice.is_none()
++                            && let Some((int, signed)) = self.integer_view(src)?
++                        {
++                            let i32t = self.s.t.i32;
++                            let ret = self.s.m.named_struct("dx.types.ResRet.i32", vec![i32t; 5]);
++                            let mut reads = Vec::new();
++                            for comp in [0x405u32, 0x404] {
++                                let mut a = args.clone();
++                                a[0] = self.handle(site, src, false, (props.0, comp))?;
++                                reads.push(self.s.op(c, "textureGather.i32", Attr::ReadOnly, ret, 73, &a));
++                            }
++                            let chans = (0..4)
++                                .map(|k| {
++                                    let (u, i) = (self.s.m.extract(c, reads[0], k), self.s.m.extract(c, reads[1], k));
++                                    self.s.m.select(c, signed, i, u)
++                                })
++                                .collect();
++                            int_read = Some((int, chans));
++                        }
+                         call_sample(self, "textureGather.f32", 73, &args, &mut gathered)
+                     }
+                 }
+-- 
+2.56.1.windows.1
+

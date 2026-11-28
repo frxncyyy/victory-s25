@@ -4,7 +4,7 @@
 #                    translation (dark on PC too) or the Turnip/phone path (lit on PC).
 #   -Mode baseline : upstream RAZDA4A-XEN launcher defaults (configs/pc_env_upstream_baseline.txt), exe victory.exe, PC-key store.
 # Keys: write "Enter 20000" etc. to work\pc_keys.txt (scripts/pc_keys.sh). Captures: work\pccap-<mode>\frame-N.png.
-param([ValidateSet('phone','baseline')][string]$Mode = 'phone', [int]$Seconds = 900, [double]$RamFloorGB = 0.4, [double]$CommitFloorGB = 2, [string]$Add = '', [switch]$SkipShaders, [string]$Tag = '', [switch]$NoMemWatchdog, [string]$ExeName = '')
+param([ValidateSet('phone','baseline')][string]$Mode = 'phone', [int]$Seconds = 900, [double]$RamFloorGB = 0.4, [double]$CommitFloorGB = 2, [string]$Add = '', [switch]$SkipShaders, [string]$Tag = '', [switch]$NoMemWatchdog, [string]$ExeName = '', [string]$CacheDir = '')
 $w = 'C:\Users\Pluto\Documents\work'; $root = Split-Path $PSScriptRoot -Parent
 if ($Mode -eq 'phone') {
   $exe = "$w\razda-dev\target\diag\victory-int2.exe"; $envf = "$root\configs\pc_env_phone_M11.txt"; $cache = "$w\vcache-razda-nd-int2"
@@ -13,7 +13,8 @@ if ($Mode -eq 'phone') {
   $exe = "$w\razda-dev\target\diag\victory.exe"; $envf = "$root\configs\pc_env_upstream_baseline.txt"; $cache = "$w\vcache-razda-pc-up"
   $more = @{}
 }
-$cap = "$w\pccap-$Mode"; New-Item -ItemType Directory -Force $cap, $cache | Out-Null; Remove-Item "$cap\*" -ErrorAction SilentlyContinue
+if ($CacheDir) { $cache = $CacheDir }
+$cap ="$w\pccap-$Mode"; New-Item -ItemType Directory -Force $cap, $cache | Out-Null; Remove-Item "$cap\*" -ErrorAction SilentlyContinue
 Set-Content "$w\pc_keys.txt" '' -NoNewline
 $frames = (@(2000, 4000, 6000, 8000) + (18..40 | ForEach-Object { $_ * 500 })) -join ','
 $extra = @{ CACHE = $cache; DATA = "$w\vdata-phone"; VICTORY_KEY_FILE = "$w\pc_keys.txt"; VICTORY_CAPTURE = $cap; VICTORY_CAPTURE_FRAMES = $frames;

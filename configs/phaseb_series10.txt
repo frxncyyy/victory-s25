@@ -1,0 +1,2 @@
+# M19 (after warm): victory-ih3.exe (7bc1253d = INT_HANDLES=2 coverage fix ffbbf5b, diag counter 0 on PC), NO INT_VIEWS_FLOAT, store cache-razda-ih3, tex 1536/256 + FULL_MAX 64.
+M19-ih3|env-=VICTORY_INT_VIEWS_FLOAT env+=VICTORY_INT_HANDLES=2 env+=VICTORY_CACHE_DIR=H:\cache-razda-ih3 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env+=VICTORY_TEXTURE_FULL_MAX=64|base
