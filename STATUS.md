@@ -6,8 +6,8 @@
 - **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
 - **Running:** 19:06 M30 = M29 + victory-zc1.exe + VICTORY_INPLACE=1 (zero-copy windows; TELL fix for D14 black). Then vkd3d 0004, WINDOW_KB=4+UNION, cpu1 SNAPSHOT_FRESH_MB. Subagents: zc = picture bugs + UBWC swirls; cpu = texture copy size.
 - **Next:** deploy + measure the two subagents builds (zero-copy GPU memory; CPU memory/frame time) one change at a time; target 5 fps.
-- **Blockers:** memory: host card memory 5.2 GB (KGSL 6.0 GB) of 11 GB -> title memory in swap (10 GB), kswapd 50-70%, iowait 100% -> 0.1-0.4 fps in the yard. PC safety D13 (pc_guard).
-- **Last Telegram report:** 19:10 (BREAKTHROUGH M29 8x faster, 1.0 s/frame, screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Blockers:** memory still the limit (card ~5.0 GB, title data ~5 GB mostly in swap) though M29 (tex budget 512) cut the thrash: 1.0 s/frame in the cell. PC safety D13 (pc_guard).
+- **Last Telegram report:** 19:07 (BREAKTHROUGH M29 8x faster, 1.0 s/frame, screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D22 (16:35) Prefix rebuild: base_prefix registry + applied_config.json removed (GameNative re-applies its container settings: audio ALSA winealsa keys) + D3D DllOverrides via env WINEDLLOVERRIDES=d3dcompiler_47=n,b;d3d12=n;d3d12core=n;dxgi=n;d3d11=n;d3d10core=n;d3d9=n (GameNative does not write them; container 1001's registry had them). Old prefix pieces kept: .wine.gn-fresh-1633, *.reg.corrupt-1522/.from1001/.base, applied_config.json.bak-1633. LAND_THREADS=6 leaked into control runs (not in RESETS) -> added env+=VICTORY_LAND_THREADS=4 to RESETS.
