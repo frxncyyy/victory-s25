@@ -10,6 +10,7 @@
 - **Last Telegram report:** 14:07 (M17 result, ih3 fix verified on PC, store warmed, M19 running, ec5 ready). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
+- D17 (14:26) NEON/SWIRL ROOT CAUSE = Turnip UBWC compression of images aliased in two formats (title writes R32_UINT, reads R9G9B9E5 etc.): TU_DEBUG=sysmem,noubwc -> clean picture (M22, evidence/20261128_1426_M22_noubwc_CLEAN_nine_months_ago.png). INT_VIEWS_FLOAT not needed. Exe victory-ih3.exe (INT_HANDLES=2 coverage) + store cache-razda-ih3.
 - D16 (12:25) Lighting fix: drop VICTORY_INT_VIEWS_FLOAT=1 and VICTORY_TEXTURE_BUDGET_MB=512. Proof: PC run `pc_compare_run.sh phone` + INT_VIEWS_FLOAT=0 + TEXTURE_BUDGET_MB unset = lit cell, face lit in profile (evidence/pc_cmp/20261128_1225_PC_fixed_profile_FACE_LIT_gameplay.png). Phone needs: memory bound for textures without black (patch VICTORY_TEXTURE_FULL_MAX in progress) + neon check without INT_VIEWS_FLOAT (INT_HANDLES=2/INT_TEXTURES_TYPELESS may cover it, or INT_VIEWS_FLOAT=2 buffer-only).
 - D15 (11:21) PC reference re-enabled by the user (supersedes "Skip PC reference"): page file C:\pagefile.sys 32 GB fixed (`scripts/set_pagefile.ps1`, revert with -Revert); pc_compare uses watchdog floors RAM 1.5 GB / commit 3 GB.
 - D14 (02:12) VICTORY_INPLACE=0: in-place title memory breaks the 3D image on Turnip/KGSL (r7-r9 read-only pins, r11 writable pins: black); without it the prologue renders (r10).
