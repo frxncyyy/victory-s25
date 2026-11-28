@@ -1,13 +1,13 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** Phase A gameplay reached; neon fixed (INT_VIEWS_FLOAT), darkness root cause fixed (M9d: CARD_BUFFERS=1 by-address GI tracing). Open: character face/interiors still dark (M10 face exe: no change) → M11 AMBIENT=2.0; exploded triangles parked (user: not a priority). Then fps series (user: must run good).
-- **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 + patches (99d1a13) · Turnip TurnipVS25p11 (Banners A8xx + patches 0001-0007) · RAZDA4A-XEN port `work/razda-dev` e159985 (patches razda/0000-0023) · store `/sdcard/victory/cache-razda-nd`.
+- **Milestone:** Phase A gameplay reached before the 15:22 reboot (M22 noubwc clean picture = PC reference). Post-reboot world-entry crashes fixed (D23: max_map_count). Now: control run back to gameplay, then all-in performance to 5 fps.
+- **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 patched · Turnip TurnipVS25p12 (patches 0001-0008) · exe victory-ih3.exe (x64, 7bc1253d; ARM64EC ec5 072b1862 ready) · store /sdcard/victory/cache-razda-ih3 (2363 pipelines warmed).
 - **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
-- **Running:** 17:04 M23b control (ih3 x64, noubwc, base settings, unthrottle v3) with max_map_count fixed (D23) -> then all-in performance (ec5 ARM64EC, low settings, render scale).
-- **Next:** lock lighting → `scripts/phaseb_series.sh configs/phaseb_series1.txt` (F0 base, F1 low settings, F2 RENDER_SCALE 0.5, then ranked speed levers). Target 5-10 fps.
+- **Running:** 17:04 M23b control (ih3 x64, noubwc, base, unthrottle v3, D23 fix) REACHED the prison yard gameplay 17:18 (evidence/20261128_1718_M23b_postreboot_prison_yard_noubwc.png: textured + lit; left: teal speckles, a hazy rectangle); 0.1 fps while first-use pipelines compile (~500 draws/frame dropped without host pipeline).
+- **Next:** all-in performance (ec5 ARM64EC, low settings, RENDER_SCALE 0.5, aggressive switches minus PORT_DESCRIPTORS/PORT_JOURNAL/LAND_THREADS=6), mean/p95 over 2 runs with temperature. Target 5 fps.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 16:37 (prefix repair: GN re-applied registry + D3D DllOverrides via env; vkd3d loads; control run going). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 17:20 (BREAKTHROUGH: gameplay prison yard again after D23, screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D22 (16:35) Prefix rebuild: base_prefix registry + applied_config.json removed (GameNative re-applies its container settings: audio ALSA winealsa keys) + D3D DllOverrides via env WINEDLLOVERRIDES=d3dcompiler_47=n,b;d3d12=n;d3d12core=n;dxgi=n;d3d11=n;d3d10core=n;d3d9=n (GameNative does not write them; container 1001's registry had them). Old prefix pieces kept: .wine.gn-fresh-1633, *.reg.corrupt-1522/.from1001/.base, applied_config.json.bak-1633. LAND_THREADS=6 leaked into control runs (not in RESETS) -> added env+=VICTORY_LAND_THREADS=4 to RESETS.
