@@ -1,0 +1,211 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -92,6 +92,27 @@
+  */
+ #define TU_MESH_PRIMITIVE_ID_SLOT VARYING_SLOT_TEX0
+ 
++/* victory-s25 (patch 0013): TU_MESH_INDEXED=1 draws the records of a mesh
++ * shader without per-primitive outputs, made of triangles, with an index
++ * list instead of one vertex per primitive corner: the mesh shader also
++ * writes each primitive's three indices as global vertex numbers (record
++ * slot * max vertices + vertex) into a list after the records, a culled or
++ * unwritten primitive as three equal indices (no area), and the generated
++ * vertex shader reads the vertex its index names. Vertices shared by
++ * primitives are shaded once (post-transform cache), primitive order stays
++ * the mesh shader's. Others draw as before. Off by default.
++ */
++static inline bool
++tu_mesh_indexed(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("TU_MESH_INDEXED");
++      on = e && e[0] == '1';
++   }
++   return on;
++}
++
+ struct tu_mesh_io {
+    uint8_t vertex_slot[VARYING_SLOT_MAX];
+    uint8_t prim_slot[VARYING_SLOT_MAX];
+@@ -109,6 +130,10 @@
+    unsigned chunk_workgroups;
+ 
+    bool writes_primitive_id;
++
++   /* Patch 0013: drawn through an index list at list_offset (from the ring). */
++   bool indexed;
++   unsigned list_offset;
+ };
+ 
+ /* State a mesh or task compute variant carries into the draw path. */
+@@ -119,6 +144,9 @@
+    uint16_t max_primitives;
+    uint8_t verts_per_prim;
+    uint8_t topology;
++   /* Patch 0013. */
++   uint8_t indexed;
++   uint32_t list_offset;
+ };
+ 
+ void
+--- a/src/freedreno/vulkan/tu_mesh.cc
++++ b/src/freedreno/vulkan/tu_mesh.cc
+@@ -121,6 +121,15 @@
+       align(io->max_primitives * io->verts_per_prim * 4, 16);
+    io->stride = io->cull_offset + align(io->max_primitives * 4, 16);
+    io->chunk_workgroups = MIN2(TU_MESH_RECORD_SIZE / io->stride, 65535);
++
++   if (tu_mesh_indexed() && io->prim_slots == 0 && io->verts_per_prim == 3 &&
++       !io->writes_primitive_id) {
++      unsigned list = io->max_primitives * 3 * 4;
++      io->chunk_workgroups =
++         MIN2(TU_MESH_RECORD_SIZE / (io->stride + list), 65535);
++      io->indexed = true;
++      io->list_offset = TU_MESH_RECORD_OFFSET + io->chunk_workgroups * io->stride;
++   }
+ }
+ 
+ static nir_def *
+@@ -237,6 +246,19 @@
+ 
+    unsigned vpp = io->verts_per_prim;
+    nir_def *vertex = nir_load_vertex_id(b);
++   nir_def *vertex_rec, *prim_rec, *dead;
++   if (io->indexed) {
++      /* The index is the record slot's vertex: slot * max_vertices + v. */
++      nir_def *slot = nir_udiv_imm(b, vertex, io->max_vertices);
++      nir_def *v = nir_isub(b, vertex, nir_imul_imm(b, slot, io->max_vertices));
++      nir_def *rec =
++         addr_add(b, load_ring(b),
++                  nir_iadd_imm(b, nir_imul_imm(b, slot, io->stride),
++                               TU_MESH_RECORD_OFFSET));
++      vertex_rec = addr_add(b, rec, nir_imul_imm(b, v, io->vertex_slots * 16));
++      prim_rec = rec;
++      dead = nir_imm_false(b);
++   } else {
+    nir_def *prim = nir_udiv_imm(b, vertex, vpp);
+    nir_def *corner = nir_isub(b, vertex, nir_imul_imm(b, prim, vpp));
+    nir_def *wg = nir_udiv_imm(b, prim, io->max_primitives);
+@@ -253,12 +275,13 @@
+                    io->index_offset);
+    nir_def *index = nir_load_global(b, 1, 32, addr_add(b, rec, index_offset),
+                                     .align_mul = 4);
+-   nir_def *dead = nir_ieq_imm(b, index, TU_MESH_DEAD_INDEX);
++   dead = nir_ieq_imm(b, index, TU_MESH_DEAD_INDEX);
+    index = nir_bcsel(b, dead, nir_imm_int(b, 0), index);
+ 
+-   nir_def *vertex_rec =
++   vertex_rec =
+       addr_add(b, rec, nir_imul_imm(b, index, io->vertex_slots * 16));
+-   nir_def *prim_rec = addr_add(b, rec, nir_imul_imm(b, p, io->prim_slots * 16));
++   prim_rec = addr_add(b, rec, nir_imul_imm(b, p, io->prim_slots * 16));
++   }
+ 
+    bool writes_pos = false;
+    nir_foreach_shader_out_variable (ms_var, ms) {
+@@ -491,6 +514,9 @@
+ struct ms_epilogue {
+    const struct tu_mesh_io *io;
+    nir_def *rec;
++   /* Patch 0013: the ring and this workgroup's record slot. */
++   nir_def *ring;
++   nir_def *slot;
+    nir_def *prim_count;
+    bool has_cull;
+ };
+@@ -532,6 +558,17 @@
+    nir_store_global(b, index, addr,
+                     .write_mask = nir_component_mask(io->verts_per_prim),
+                     .align_mul = 4);
++
++   if (io->indexed) {
++      nir_def *first = nir_imul_imm(b, e->slot, io->max_vertices);
++      nir_def *global = nir_iadd(b, nir_bcsel(b, live, index, nir_imm_ivec3(b, 0, 0, 0)),
++                                 nir_vec3(b, first, first, first));
++      nir_def *at =
++         addr_add(b, e->ring,
++                  nir_iadd_imm(b, nir_imul_imm(b, nir_iadd(b, nir_imul_imm(b, e->slot, io->max_primitives), p), 12),
++                               io->list_offset));
++      nir_store_global(b, global, at, .write_mask = 0x7, .align_mul = 4);
++   }
+ }
+ 
+ static nir_def *
+@@ -643,13 +680,14 @@
+    load_table_sysvals(b, ring, TU_MESH_MS_TABLE_OFFSET, &sysvals.table);
+    nir_def *l = sysvals.table.l;
+ 
++   nir_def *slot = nir_umod_imm(b, l, io->chunk_workgroups);
+    nir_def *rec =
+       addr_add(b, ring,
+-               nir_iadd_imm(b, nir_imul_imm(b, nir_umod_imm(b, l, io->chunk_workgroups),
++               nir_iadd_imm(b, nir_imul_imm(b, slot,
+                                             io->stride),
+                             TU_MESH_RECORD_OFFSET));
+ 
+-   struct ms_epilogue epilogue = { .io = io, .rec = rec };
++   struct ms_epilogue epilogue = { .io = io, .rec = rec, .ring = ring, .slot = slot };
+ 
+    nir_variable *indices = NULL;
+    nir_foreach_shader_out_variable (var, ms) {
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -4059,6 +4059,8 @@
+       .max_primitives = (uint16_t) io.max_primitives,
+       .verts_per_prim = (uint8_t) io.verts_per_prim,
+       .topology = (uint8_t) topology,
++      .indexed = (uint8_t) io.indexed,
++      .list_offset = io.list_offset,
+    };
+ 
+    if (nir[MESA_SHADER_FRAGMENT])
+--- a/src/freedreno/vulkan/tu_pipeline.cc
++++ b/src/freedreno/vulkan/tu_pipeline.cc
+@@ -1604,6 +1604,9 @@
+       }
+    }
+    _mesa_blake3_update(&ctx, &state, sizeof(state));
++   /* victory-s25 (patch 0013): TU_MESH_INDEXED changes mesh shaders' code. */
++   uint8_t mesh_indexed = tu_mesh_indexed();
++   _mesa_blake3_update(&ctx, &mesh_indexed, sizeof(mesh_indexed));
+    enum ir3_shader_debug ir3_debug_key = ir3_shader_debug_hash_key();
+    _mesa_blake3_update(&ctx, &ir3_debug_key, sizeof(ir3_debug_key));
+    _mesa_blake3_final(&ctx, hash);
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10792,7 +10792,33 @@
+    tu_cs_emit_pkt7(cs, CP_SET_DRAW_STATE, 3);
+    tu_cs_emit_draw_state(cs, TU_DRAW_STATE_FS, cmd->state.program->fs_state);
+ 
+-   if (args) {
++   if (ms->mesh.indexed) {
++      /* Patch 0013: through the index list the mesh shader wrote. */
++      uint64_t list = tu_mesh_ring(cmd, ms->mesh.list_offset);
++      uint32_t max_count = ms->mesh.chunk_workgroups * ms->mesh.max_primitives * 3;
++      uint32_t initiator =
++         (tu_draw_initiator(cmd, DI_SRC_SEL_DMA) & ~CP_DRAW_INDX_OFFSET_0_INDEX_SIZE__MASK) |
++         CP_DRAW_INDX_OFFSET_0_INDEX_SIZE(INDEX4_SIZE_32_BIT);
++      if (args) {
++         tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 9);
++         tu_cs_emit(cs, initiator);
++         tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_INDEXED) |
++                        A6XX_CP_DRAW_INDIRECT_MULTI_1_DST_OFF(vs_params_offset(cmd)));
++         tu_cs_emit(cs, 1);
++         tu_cs_emit_qw(cs, list);
++         tu_cs_emit(cs, max_count);
++         tu_cs_emit_qw(cs, args + TU_MESH_ARG_DRAW);
++         tu_cs_emit(cs, 0);
++      } else {
++         tu_cs_emit_pkt7(cs, CP_DRAW_INDX_OFFSET, 7);
++         tu_cs_emit(cs, initiator);
++         tu_cs_emit(cs, 1);
++         tu_cs_emit(cs, groups * ms->mesh.max_primitives * 3);
++         tu_cs_emit(cs, 0);
++         tu_cs_emit_qw(cs, list);
++         tu_cs_emit(cs, max_count);
++      }
++   } else if (args) {
+       tu_cs_emit_pkt7(cs, CP_DRAW_INDIRECT_MULTI, 6);
+       tu_cs_emit(cs, tu_draw_initiator(cmd, DI_SRC_SEL_AUTO_INDEX));
+       tu_cs_emit(cs, A6XX_CP_DRAW_INDIRECT_MULTI_1_OPCODE(INDIRECT_OP_NORMAL) |
