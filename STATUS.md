@@ -7,7 +7,7 @@
 - **Running:** phone M9d (10:20) = int2 exe/store + CARD_BUFFERS=1 + CARD_BUFFERS_MIN_MB=1000000 (GI tracing by address restored) − PRESSURE_AVAIL_MB − LIST_SHED_CALLS + WINDOW_KB=64; builder off (device loss with it). Speed agent: lower-graphics options + victory-speed3.exe.
 - **Next:** r18 = memory cuts + speed switches PORT_GUARD=1, GUARD_HOT=1500, GUARD_HOT_SLACK_MS=200, WATCH_REST=100, LAND_THREADS=4; then PORT_DESCRIPTORS / ASYNC_SUBMIT. Target 5-10 fps (user); best so far r12 median 1.42 s/frame.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 10:27. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 10:31 (darkness fixed, with screenshot). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D14 (02:12) VICTORY_INPLACE=0: in-place title memory breaks the 3D image on Turnip/KGSL (r7-r9 read-only pins, r11 writable pins: black); without it the prologue renders (r10).
