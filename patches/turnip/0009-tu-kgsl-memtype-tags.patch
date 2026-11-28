@@ -1,0 +1,62 @@
+--- a/src/freedreno/vulkan/tu_knl_kgsl.cc
++++ b/src/freedreno/vulkan/tu_knl_kgsl.cc
+@@ -8,6 +8,8 @@
+ #include <linux/dma-heap.h>
+ #include <poll.h>
+ #include <stdint.h>
++#include <stdlib.h>
++#include <string.h>
+ #include <sys/ioctl.h>
+ #include <sys/mman.h>
+ 
+@@ -371,6 +373,42 @@
+    safe_ioctl(fd, IOCTL_KGSL_GPUMEM_FREE_ID, &req);
+ }
+ 
++/* victory-s25: tag each BO with a KGSL memtype by what Turnip makes it for,
++ * so that /sys/class/kgsl/kgsl/proc/<pid>/memtype/<type> (root) says where
++ * the card's memory goes: the memtype is only an accounting hint to kgsl.
++ *   any(0)      vkAllocateMemory (everything vkd3d-proton allocates)
++ *   command     command streams (cmd buffers' draw/sub/epilogue cs)
++ *   cl          pipelines and shaders (pipeline_suballoc)
++ *   arraybuffer descriptor pools and embedded samplers
++ *   2d          scratch: pvtmem, scratch, mesh ring, tess, visibility stream
++ *   gl          other internal BOs (global, queries, events, status)
++ * TU_KGSL_MEMTYPE=0 leaves every BO untagged, as before.
++ */
++static uint32_t
++tu_kgsl_memtype(const char *name)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("TU_KGSL_MEMTYPE");
++      on = !(e && e[0] == '0');
++   }
++   if (!on || !name)
++      return KGSL_MEMTYPE_OBJECTANY;
++   if (strstr(name, "vkAlloc"))
++      return KGSL_MEMTYPE_OBJECTANY;
++   size_t n = strlen(name);
++   if ((n >= 3 && !strcmp(name + n - 3, " cs")) || !strcmp(name, "cs"))
++      return KGSL_MEMTYPE_COMMAND;
++   if (strstr(name, "pipeline") || strstr(name, "shader"))
++      return KGSL_MEMTYPE_CL;
++   if (strstr(name, "descriptor") || strstr(name, "sampler"))
++      return KGSL_MEMTYPE_ARRAYBUFFER;
++   if (strstr(name, "pvtmem") || strstr(name, "scratch") || strstr(name, "ring") ||
++       strstr(name, "tess") || strstr(name, "visibility") || strstr(name, "vis_stream"))
++      return KGSL_MEMTYPE_2D;
++   return KGSL_MEMTYPE_GL;
++}
++
+ static VkResult
+ kgsl_bo_init(struct tu_device *dev,
+              struct vk_object_base *base,
+@@ -422,6 +460,7 @@
+       kgsl_flags |= KGSL_MEMFLAGS_USE_CPU_MAP;
+ 
+    kgsl_flags |= kgsl_align_flag(align);
++   kgsl_flags |= (uint64_t) tu_kgsl_memtype(name) << KGSL_MEMTYPE_SHIFT;
+ 
+    /* Forcing everything in the first 4GB is overkill, but we don't have many
+     * other options here since we don't control iova addresses and kgsl
