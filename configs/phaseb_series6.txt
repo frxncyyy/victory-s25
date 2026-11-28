@@ -1,0 +1,2 @@
+# M15 (12:50): exe victory-tfull.exe (a757f534), INT_VIEWS_FLOAT=2 (buffer views only), texture budget 1536 + TEXTURE_MAX 256 (M12 lit), FULL_MAX 64 backstop. (M14 ivf3 = INT_VIEWS_FLOAT=3 died twice at the title on the phone, fine on PC.)
+M15-ivf2|env+=VICTORY_INT_VIEWS_FLOAT=2 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env+=VICTORY_TEXTURE_FULL_MAX=64|base

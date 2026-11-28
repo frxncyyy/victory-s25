@@ -1,0 +1,2 @@
+# M13 (12:41): exe victory-tfull.exe (TEXTURE_FULL_MAX tiny copies past budget), INT_VIEWS_FLOAT=2 (buffer views only: neon fix kept, image atomics intact), base texture caps 384/512.
+M13-ivf2-tfull|env+=VICTORY_INT_VIEWS_FLOAT=2 env+=VICTORY_TEXTURE_FULL_MAX=64|base

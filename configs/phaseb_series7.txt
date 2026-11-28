@@ -1,0 +1,2 @@
+# M16 (12:52): exe victory-int2.exe (cc154848, no tfull code), INT_VIEWS_FLOAT=2, texture budget 1536 + TEXTURE_MAX 256. (M14 ivf3 and M15 tfull both died ~1.4 min in at the title.)
+M16-int2-ivf2|env+=VICTORY_INT_VIEWS_FLOAT=2 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env-=VICTORY_TEXTURE_FULL_MAX|base

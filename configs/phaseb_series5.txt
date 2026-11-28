@@ -1,0 +1,2 @@
+# M14 (12:46): exe victory-ivf3.exe (c62c6491 = tfull + INT_VIEWS_FLOAT=3: float stand-in for SRVs only), texture budget 1536 + TEXTURE_MAX 256 (M12: lit), FULL_MAX 64 as backstop.
+M14-ivf3|env+=VICTORY_INT_VIEWS_FLOAT=3 env+=VICTORY_TEXTURE_MAX=256 env+=VICTORY_TEXTURE_BUDGET_MB=1536 env+=VICTORY_TEXTURE_FULL_MAX=64|base
