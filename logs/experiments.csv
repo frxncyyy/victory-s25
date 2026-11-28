@@ -6,3 +6,4 @@ time,label,exe_md5,driver,frames,mean_ms,median_ms,p95_ms,gpu_peak_mb,rss_peak_m
 2026-11-28 07:13,B0-nd-1b,5e0c1e44,TurnipVS25p11,110,1645,1326,3448,5616,5115,347,37.5,42.6,59,57,07:10:54,"baseline: Phase A config, exe 5031114, nd store, INT_HANDLES off"
 2026-11-28 08:09,M3-land-anytime0,74fa9e44,TurnipVS25p11,89,2039,1561,5484,5835,4911,395,39.7,42.7,58,56,08:06:31,"LAND_ANYTIME=0 (+BACK_WATCH=1, MESH_POISON, INT_HANDLES), crash-diag exe"
 2026-11-28 08:31,M4-indirect-batch1,74fa9e44,TurnipVS25p11,63,2883,2388,6040,5567,4807,367,39.6,42.8,58,56,08:28:27,"INDIRECT_BATCH=1 (+BACK_WATCH=1, MESH_POISON, INT_HANDLES), crash-diag exe"
+2026-11-28 11:19,M11-ambient2,cc154848,TurnipVS25p11,124,1210,995,2263,5398,5105,585,42.9,42.6,51,51,11:16:44,"int2 exe, M9d env + COMPUTE_WAIT 60000 + AMBIENT=2.0 (lighting tune)"

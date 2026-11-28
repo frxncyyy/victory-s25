@@ -1,6 +1,6 @@
 # Run VIctory natively on this PC (reference images, memory profile). Bounded: kills the game after -Seconds.
 # Usage: pwsh scripts\pc_run.ps1 -Seconds 300 [-Phone] [-Extra @{VICTORY_X='1'}]
-param([int]$Seconds = 240, [switch]$Phone, [hashtable]$Extra = @{}, [string]$Label = "pc", [string]$Exe = 'C:\Users\Pluto\Documents\work\victory\target\diag\victory.exe', [double]$CommitFloorGB = 8, [double]$RamFloorGB = 4)
+param([int]$Seconds = 240, [switch]$Phone, [hashtable]$Extra = @{}, [string]$Label = "pc", [string]$Exe = 'C:\Users\Pluto\Documents\work\victory\target\diag\victory.exe', [double]$CommitFloorGB = 8, [double]$RamFloorGB = 4, [string]$EnvFile = '', [switch]$NoBase)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $ts = Get-Date -Format 'yyyyMMdd_HHmmss'
@@ -16,6 +16,9 @@ if ($Phone) { foreach ($k in @{ VICTORY_KEEP_FREED='0'; VICTORY_TEXTURE_KEEP='0'
   VICTORY_TEXTURE_ROOM_PERCENT='50'; VICTORY_RIPE_BLOCKS='2'; VICTORY_WINDOW_KB='256'; VICTORY_WINDOW_TAILS='1'; VICTORY_WINDOW_BUDGET_MB='768';
   VICTORY_LATE_WAIT_LISTS='64'; VICTORY_SUBMIT_DEPTH='16'; VICTORY_SNAPSHOT_POOL='8'; VICTORY_RESIDENCY='1'; VICTORY_RESIDENCY_LIMITED='1';
   VICTORY_TEXTURE_STAGE_MB='48'; VICTORY_MEMORY_CARD_MB='256'; VICTORY_CARD_ROOM_FOR_TARGETS_MB='1024' }.GetEnumerator()) { $base[$k.Key] = $k.Value } }
+# -NoBase: start from nothing (exact env from -EnvFile, lines KEY=VALUE; '#' comments), e.g. the phone container env.
+if ($NoBase) { $base = @{} }
+if ($EnvFile) { foreach ($l in Get-Content $EnvFile) { if ($l -match '^\s*([A-Za-z_][A-Za-z0-9_]*)=(.*)$') { $base[$Matches[1]] = $Matches[2] } } }
 foreach ($k in $Extra.GetEnumerator()) { $base[$k.Key] = $k.Value }
 foreach ($k in $base.GetEnumerator()) { Set-Item "Env:$($k.Key)" $k.Value }
 $base.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" } | Set-Content "$out\env.txt"
