@@ -1,0 +1,42 @@
+From f870a9a72b4e4b59365457389dc893a6a81fb38f Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 03:43:55 +0100
+Subject: [PATCH 22/22] Test the pressure level VICTORY_PRESSURE_AVAIL_MB gives
+ from free physical memory
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/host.rs | 15 ++++++++++++++-
+ 1 file changed, 14 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index a4be383..cd74897 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -12878,9 +12878,22 @@ mod refresh_tests {
+ 
+ #[cfg(test)]
+ mod batch {   // Batch::texture_due lives here; `mod tests` is already taken at the top of this file
+-    use super::{Batch, RamBand, ram_band};
++    use super::{Batch, RamBand, classify_avail, ram_band};
+     use std::sync::Arc;
+ 
++    #[test]
++    fn free_physical_memory_gives_its_level_against_the_line() {
++        const MB: u64 = 1 << 20;
++        let line = 1024 * MB;
++        assert_eq!(classify_avail(400 * MB, line), 2);
++        assert_eq!(classify_avail(1023 * MB, line), 2);
++        assert_eq!(classify_avail(1024 * MB, line), 1);
++        assert_eq!(classify_avail(1535 * MB, line), 1);
++        assert_eq!(classify_avail(1536 * MB, line), 0);
++        // Not sampled yet.
++        assert_eq!(classify_avail(u64::MAX, line), 0);
++    }
++
+     #[test]
+     fn ram_band_tracks_resident_and_commit_pressure() {
+         const M: u64 = 1 << 20;
+-- 
+2.56.1.windows.1
+

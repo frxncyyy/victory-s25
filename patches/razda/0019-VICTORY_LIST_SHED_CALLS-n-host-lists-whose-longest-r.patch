@@ -1,0 +1,214 @@
+From 028232d917986f7fe5f958e7bb5131d816ad4597 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 03:36:17 +0100
+Subject: [PATCH 19/22] VICTORY_LIST_SHED_CALLS=<n>: host lists whose longest
+ recording made more than n calls are let go after their run instead of kept
+ idle (off by default); VICTORY_IDLE_LISTS down to 4
+
+Turnip keeps the largest command-stream buffer of each stream of a command
+buffer over a reset (tu_cs_reset keeps the last, biggest BO; next_bo_size
+never shrinks), and vkd3d-proton resets its command pools without
+RELEASE_RESOURCES, so every pooled host list stays as big as the longest
+recording it ever took, in pinned KGSL memory outside vkd3d's budget.
+Each host list now counts the calls made on it (every use goes through
+Rec's Deref), keeps the most of any recording, and keep_idle drops the
+list (and its allocator, freeing its BOs) when that is over the line.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/host.rs     | 12 +++++++
+ crates/victory-gpu/src/host/rec.rs | 29 +++++++++++++++--
+ crates/victory-gpu/src/list.rs     | 50 ++++++++++++++++++++++++++++--
+ 3 files changed, 86 insertions(+), 5 deletions(-)
+
+diff --git a/crates/victory-gpu/src/host.rs b/crates/victory-gpu/src/host.rs
+index 95cd18a..61a92c4 100644
+--- a/crates/victory-gpu/src/host.rs
++++ b/crates/victory-gpu/src/host.rs
+@@ -1838,6 +1838,10 @@ pub(crate) struct HostList {
+     /// same.
+     epoch: std::sync::atomic::AtomicU64,
+     resets: std::sync::atomic::AtomicU32,
++    /// The most calls one recording of the list made ([`rec::Rec::calls`]),
++    /// over the recordings since it was made: the driver keeps the command
++    /// memory of the biggest (`VICTORY_LIST_SHED_CALLS`).
++    calls_most: std::sync::atomic::AtomicU32,
+     oom_retired: AtomicBool,
+     /// Counts the list in [`ALIVE`] while it lives.
+     _alive: Counted,
+@@ -5159,6 +5163,7 @@ impl Host {
+             coming: Mutex::default(),
+             epoch: std::sync::atomic::AtomicU64::new(next_epoch()),
+             resets: std::sync::atomic::AtomicU32::new(0),
++            calls_most: std::sync::atomic::AtomicU32::new(0),
+             oom_retired: AtomicBool::new(false),
+             _alive: Counted::new(),
+             #[cfg(feature = "diagnostics")]
+@@ -7677,10 +7682,17 @@ impl HostList {
+         self.resets.load(Ordering::Relaxed) >= max_resets
+     }
+ 
++    /// The most calls one recording of this list made, the one under way
++    /// included: what its driver command memory was grown for.
++    pub(crate) fn calls_most(&self) -> u32 {
++        self.calls_most.load(Ordering::Relaxed).max(self.list.calls())
++    }
++
+     /// Only after the list's last submission finished (every one is waited
+     /// for).
+     pub(crate) fn reset(&self) {
+         self.resets.fetch_add(1, Ordering::Relaxed);
++        self.calls_most.fetch_max(self.list.take_calls(), Ordering::Relaxed);
+         self.changed_something();
+         #[cfg(feature = "diagnostics")]
+         let started = std::time::Instant::now();
+diff --git a/crates/victory-gpu/src/host/rec.rs b/crates/victory-gpu/src/host/rec.rs
+index c3e8c06..40fa83c 100644
+--- a/crates/victory-gpu/src/host/rec.rs
++++ b/crates/victory-gpu/src/host/rec.rs
+@@ -13,7 +13,7 @@
+ //! its upload followed by the next texture's aliasing).
+ 
+ use std::sync::Mutex;
+-use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
++use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
+ 
+ use windows::Win32::Graphics::Direct3D12::*;
+ 
+@@ -44,11 +44,34 @@ pub(crate) struct Rec {
+     list: ID3D12GraphicsCommandList,
+     any: AtomicBool,
+     held: Mutex<Held>,
++    /// Uses of the list since [`Rec::take_calls`] (every call goes through
++    /// `Deref` or [`Rec::barriers`]): how much the host driver recorded, as
++    /// near as we can tell. Turnip keeps a list's biggest command-stream
++    /// buffers over a reset (`tu_cs_reset` keeps the last, largest, buffer
++    /// of each stream), so a list once used for a long recording keeps that
++    /// memory pinned while it waits in the idle pool
++    /// (`VICTORY_LIST_SHED_CALLS`).
++    calls: AtomicU32,
+ }
+ 
+ impl Rec {
+     pub(crate) fn new(list: ID3D12GraphicsCommandList) -> Self {
+-        Self { list, any: AtomicBool::new(false), held: Mutex::new(Held(Vec::new())) }
++        Self {
++            list,
++            any: AtomicBool::new(false),
++            held: Mutex::new(Held(Vec::new())),
++            calls: AtomicU32::new(0),
++        }
++    }
++
++    /// The uses counted since the last take, and the count starts again.
++    pub(crate) fn take_calls(&self) -> u32 {
++        self.calls.swap(0, Relaxed)
++    }
++
++    /// The uses counted since the last take.
++    pub(crate) fn calls(&self) -> u32 {
++        self.calls.load(Relaxed)
+     }
+ 
+     /// Records `barriers` now, or holds them for the next use of the list.
+@@ -59,6 +82,7 @@ impl Rec {
+         if barriers.is_empty() {
+             return;
+         }
++        self.calls.fetch_add(1, Relaxed);
+         if !on() {
+             // (What was held while it was on goes first.)
+             if self.any.load(Relaxed) {
+@@ -117,6 +141,7 @@ impl std::ops::Deref for Rec {
+ 
+     /// The list, with what is held recorded first.
+     fn deref(&self) -> &ID3D12GraphicsCommandList {
++        self.calls.fetch_add(1, Relaxed);
+         if self.any.load(Relaxed) {
+             self.flush();
+         }
+diff --git a/crates/victory-gpu/src/list.rs b/crates/victory-gpu/src/list.rs
+index e816712..584e6db 100644
+--- a/crates/victory-gpu/src/list.rs
++++ b/crates/victory-gpu/src/list.rs
+@@ -251,8 +251,8 @@ struct Pool {
+ /// The most host lists kept idle (128 were too few: flights land several at
+ /// a time, so lists were thrown away and others made in the same frame, with
+ /// their preludes and buffers, 12 % of the submitting thread in the opening,
+-/// profile cpu-1). `VICTORY_LIST_IDLE_MOST=N`: N instead of 512, from 16 to
+-/// 4096. `VICTORY_IDLE_LISTS=N` is the same switch under the name the phone
++/// profile cpu-1). `VICTORY_LIST_IDLE_MOST=N`: N instead of 512, from 4 to
++/// 4096 (16 was the least before). `VICTORY_IDLE_LISTS=N` is the same switch under the name the phone
+ /// scripts set (`VICTORY_LIST_IDLE_MOST` wins when both are set): each idle
+ /// list keeps its driver command memory, Turnip's command-stream buffers on
+ /// a phone's unified memory.
+@@ -263,7 +263,7 @@ fn idle_most() -> usize {
+         let set = ["VICTORY_LIST_IDLE_MOST", "VICTORY_IDLE_LISTS"]
+             .iter()
+             .find_map(|name| std::env::var(name).ok().and_then(|v| v.trim().parse().ok()));
+-        set.map_or(512, |n: usize| n.clamp(16, 4096))
++        set.map_or(512, |n: usize| n.clamp(4, 4096))
+     })
+ }
+ 
+@@ -337,6 +337,49 @@ fn trim_count(low: usize, floor: usize, per_tick: usize) -> usize {
+     low.saturating_sub(floor).min(per_tick)
+ }
+ 
++/// The most calls a recording of a host list may have made for the list to
++/// wait in the idle pool (`VICTORY_LIST_SHED_CALLS=<n>`; unset or 0: any).
++/// A list over it is let go once it has run, and with it its allocator:
++/// Turnip keeps the largest command-stream buffer of each of a command
++/// buffer's streams over a reset (`tu_cs_reset`), and vkd3d-proton resets its
++/// pools without releasing them, so a pooled list stays as big as the
++/// longest recording it ever took, pinned (KGSL) while it waits. With this
++/// the pool keeps the many short lists and the few long ones are made anew;
++/// a long one costs some allocations of command memory as it grows, which
++/// it would have taken anyway on a list grown for a shorter recording.
++#[cfg(windows)]
++fn shed_calls() -> u32 {
++    static MOST: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
++    *MOST.get_or_init(|| {
++        let n = std::env::var("VICTORY_LIST_SHED_CALLS")
++            .ok()
++            .and_then(|v| v.trim().parse::<u32>().ok())
++            .unwrap_or(0);
++        if n > 0 {
++            tracing::info!(calls = n, "VICTORY_LIST_SHED_CALLS: host lists that made more calls in one recording are let go after their run instead of kept idle");
++        }
++        n
++    })
++}
++
++/// Host lists let go for [`shed_calls`] since the start.
++#[cfg(windows)]
++static SHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
++
++/// Whether `host` recorded too much to wait in the idle pool ([`shed_calls`]).
++#[cfg(windows)]
++fn too_big_to_keep(host: &crate::host::HostList) -> bool {
++    let most = shed_calls();
++    if most == 0 || host.calls_most() <= most {
++        return false;
++    }
++    let n = SHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
++    if n == 1 || n.is_power_of_two() {
++        tracing::info!(shed = n, calls = host.calls_most(), "host lists let go after a long recording (VICTORY_LIST_SHED_CALLS)");
++    }
++    true
++}
++
+ /// Whether host lists that have run are used again (on by default;
+ /// `VICTORY_LIST_POOL=0`: each is made new and thrown away, as before).
+ #[cfg(windows)]
+@@ -464,6 +507,7 @@ fn keep_idle(lists: impl Iterator<Item = crate::host::HostList>, ran: &[usize])
+     for (i, host) in lists.enumerate() {
+         if !ran.contains(&i)
+             || host.should_retire()
++            || too_big_to_keep(&host)
+             || IDLE.lock().unwrap_or_else(|e| e.into_inner()).lists.len() >= limit
+         {
+             continue;
+-- 
+2.56.1.windows.1
+

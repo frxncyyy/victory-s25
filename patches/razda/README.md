@@ -11,3 +11,7 @@ RAZDA dev is upstream VIctory-Belobug-AMD 4eb6cfd (our old base) plus a squashed
 - razda/0006 — `VICTORY_INPLACE_VIEWS=1`: same as victory/0006. Keep `VICTORY_FILE_PHYSICAL=0` with it, because file-backed sections would be imported in place.
 - razda/0007 — in-place views over runs of committed RW regions, plus logs of why memory is refused and why the pipeline library is refused: same as victory/0007.
 - razda/0008 — `VICTORY_EARLY=0`: same as victory/0008. RAZDA has no equivalent, and its library still starts every pipeline an earlier run used.
+- 0019 028232d VICTORY_LIST_SHED_CALLS=<n> (drop long-recording host lists after their run; IDLE_LISTS min 4) — memory agent, off by default.
+- 0020 a6004e0 VICTORY_PRESSURE_AVAIL_MB=<mb> (pressure level from free physical memory: Wine counts swap as commit headroom, so RAZDA's reclaim never fired on the phone) — off by default.
+- 0021 ffb8ea6 info log per host shader-visible heap.
+- 0022 f870a9a test for 0020.

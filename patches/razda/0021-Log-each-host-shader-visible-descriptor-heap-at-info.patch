@@ -1,0 +1,51 @@
+From ffb8ea62e34908219eb0b1775bc5513b4a4dccc5 Mon Sep 17 00:00:00 2001
+From: victory-s25 <victory-s25@localhost>
+Date: Sat, 28 Nov 2026 03:36:25 +0100
+Subject: [PATCH 21/22] Log each host shader-visible descriptor heap at info
+ (title count, host slots, bytes per slot, heaps and slots made so far)
+
+Every host view heap is as big as the null slot shaders clamp to
+(VICTORY_HOST_VIEWS=1000000 -> a million slots even for a title heap of
+eight), which on vkd3d-proton without descriptor buffers is a Turnip
+descriptor pool outside the card's budget. The log says how many there are.
+
+Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>
+---
+ crates/victory-gpu/src/descriptor/host.rs | 21 ++++++++++++++++++++-
+ 1 file changed, 20 insertions(+), 1 deletion(-)
+
+diff --git a/crates/victory-gpu/src/descriptor/host.rs b/crates/victory-gpu/src/descriptor/host.rs
+index 65f7327..7701a55 100644
+--- a/crates/victory-gpu/src/descriptor/host.rs
++++ b/crates/victory-gpu/src/descriptor/host.rs
+@@ -1880,7 +1880,26 @@ impl HostHeap {
+                 host.device.GetDescriptorHandleIncrementSize(kind),
+             )
+         };
+-        tracing::debug!(count, sampler, "host descriptor heap");
++        {
++            // Said at info: each shader-visible view heap is as big as the
++            // null slot shaders clamp to, whatever the title's count (with
++            // `VICTORY_HOST_VIEWS=1000000`, a million slots for a title heap
++            // of eight), and on vkd3d-proton without descriptor buffers that
++            // is driver memory outside the card's budget (a Turnip
++            // descriptor pool).
++            static MADE: [std::sync::atomic::AtomicU64; 2] = [const { std::sync::atomic::AtomicU64::new(0) }; 2];
++            let n = MADE[0].fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
++            let slots = MADE[1].fetch_add(u64::from(size), std::sync::atomic::Ordering::Relaxed) + u64::from(size);
++            tracing::info!(
++                title_count = count,
++                host_slots = size,
++                slot_bytes = step,
++                sampler,
++                heaps_made = n,
++                slots_made = slots,
++                "host shader-visible descriptor heap made"
++            );
++        }
+         // SAFETY: a live shader-visible heap.
+         let gpu = unsafe { heap.GetGPUDescriptorHandleForHeapStart().ptr };
+         GPU_RANGES.lock().unwrap_or_else(|e| e.into_inner()).push((
+-- 
+2.56.1.windows.1
+
