@@ -7,7 +7,7 @@
 - **Running:** (1) PC baseline run (`scripts/pc_compare_run.sh baseline`, upstream launcher defaults, victory.exe, new store vcache-razda-pc-up). (2) phone fps series F0/F1/F2 (`phaseb_series.sh configs/phaseb_series1.txt`, int2 exe, M9d env AMBIENT 0.8). **Finding 11:37: the dark face + dark cell REPRODUCE ON THE PC with the exact phone env (int2 exe, phone-key store) → not Turnip/phone; caused by our env/translation flags.** Next: if baseline is lit, bisect the env diff on the PC (suspects: NO_DOUBLES, INT_*, CARD_BUFFERS, HOST_VIEWS/RAW_VIEWS, TEXTURE_MAX, AMBIENT_AIR/REFLECT, SCALAR_SPLITS, KEEP_SHOWN, WAIT_RESIDENT). M11 AMBIENT=2.0 rejected.
 - **Next:** lock lighting → `scripts/phaseb_series.sh configs/phaseb_series1.txt` (F0 base, F1 low settings, F2 RENDER_SCALE 0.5, then ranked speed levers). Target 5-10 fps.
 - **Blockers:** memory (swap-bound loads). PC safety D13 (pc_guard).
-- **Last Telegram report:** 11:39 (dark face reproduces on PC with phone env; baseline + fps series running).0 running); 11:07 reminder skipped (no news 4 min after the 11:03 report), next ~11:33. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
+- **Last Telegram report:** 11:39 (dark face reproduces on PC with phone env; baseline + fps series running). Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
 - D15 (11:21) PC reference re-enabled by the user (supersedes "Skip PC reference"): page file C:\pagefile.sys 32 GB fixed (`scripts/set_pagefile.ps1`, revert with -Revert); pc_compare uses watchdog floors RAM 1.5 GB / commit 3 GB.
