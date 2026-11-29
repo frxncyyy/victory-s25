@@ -1,0 +1,49 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -11429,6 +11429,26 @@
+ }
+ 
+ /* victory-s25 (patch 0028): TU_MESH_INDIRECT_BATCH=1 (default off), see tu_mesh.h. */
++/* victory-s25 (patch 0031): with TU_MESH_BATCH=2 (hoisted direct batches, which own the
++ * second ring for the whole pass) every draw of a run of indirect draws is in the first ring,
++ * its place only 4 KB past the previous draw's: its records and index list overlap that
++ * draw's, and its first chunk's dispatch came right behind that draw with no wait (the waits of
++ * the run lie after each dispatch, and with alternating rings the draw two back is the one
++ * sharing a ring, behind the middle draw's wait). p32 raced there: a mesh shader overwrote the
++ * records and index list the draw before it was still drawing (garbage indices, GPU page
++ * faults; more draws per run, more such pairs back to back). So each draw of a run after its
++ * first, in that case, waits for idle before its first chunk (the wait two rings give for
++ * free), and the first unbatched mesh draw after a run (same ring, its table at the place of
++ * the run's draws) waits too. TU_MESH_IBATCH_SAME_RING_WAIT=0: p32's behaviour. */
++static bool
++tu_mesh_ibatch_same_ring_wait(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = (int) debug_get_num_option("TU_MESH_IBATCH_SAME_RING_WAIT", 1);
++   return on > 0;
++}
++
+ static bool
+ tu_mesh_ibatch(void)
+ {
+@@ -11492,6 +11512,9 @@
+    tu_mesh_ibatch_nops(cmd->state.mesh_ibatch_setups, tail);
+    tu_mesh_ibatch_nops(ext.cur, tail + TU_MESH_IBATCH_TAIL_DWORDS);
+    tu_mb_count(TU_MB_BATCHES, 1);
++   /* Patch 0031: the next mesh draw outside a run uses this ring too. */
++   if (tu_mesh_rings() == 2 && tu_mesh_hoist() && tu_mesh_ibatch_same_ring_wait())
++      cmd->state.mesh_after_batch = true;
+ }
+ 
+ TU_GENX(tu_mesh_ibatch_close);
+@@ -11575,6 +11598,9 @@
+    const uint64_t place = (uint64_t) ring * TU_MESH_HALF + (uint64_t) k * TU_MESH_IBATCH_STRIDE;
+    cmd->state.mesh_draws++;
+    cmd->state.mesh_first_chunk = true;
++   /* Patch 0031: the previous draw of the run is in this ring (see above). */
++   if (k > 0 && tu_mesh_rings() == 2 && tu_mesh_hoist() && tu_mesh_ibatch_same_ring_wait())
++      cmd->state.mesh_first_chunk = false;
+    cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
+    tu_mesh_region_offset = place;
+ 
