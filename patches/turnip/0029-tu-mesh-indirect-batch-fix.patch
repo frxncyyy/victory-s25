@@ -1,0 +1,56 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -11403,6 +11403,19 @@
+    return on > 0;
+ }
+ 
++/* Patch 0029: TU_MESH_INDIRECT_BATCH_MAX=<n> (1 to TU_MESH_IBATCH_MAX_RUN; default the
++ * latter): the most draws a run takes. */
++static uint32_t
++tu_mesh_ibatch_max(void)
++{
++   static int n = 0;
++   if (!n) {
++      int v = (int) debug_get_num_option("TU_MESH_INDIRECT_BATCH_MAX", TU_MESH_IBATCH_MAX_RUN);
++      n = (v >= 1 && v <= (int) TU_MESH_IBATCH_MAX_RUN) ? v : TU_MESH_IBATCH_MAX_RUN;
++   }
++   return (uint32_t) n;
++}
++
+ /* The block of a run: a wait for idle (what read these places before has finished); the
+  * parameter writes of its draws; one wait for the CP's writes and an invalidate (the setup
+  * shaders read what the CP wrote); the setups; at the run's end the barrier after the setup
+@@ -11478,7 +11491,7 @@
+ 
+    const unsigned ring = tu_mesh_rings() == 2 && !tu_mesh_hoist() ? (cmd->state.mesh_draws & 1) : 0;
+    if (cmd->state.mesh_ibatch_open &&
+-       (cmd->state.mesh_ibatch_draws >= TU_MESH_IBATCH_MAX_RUN ||
++       (cmd->state.mesh_ibatch_draws >= tu_mesh_ibatch_max() ||
+         cmd->state.mesh_ibatch_in_ring[ring] >= TU_MESH_IBATCH_MAX_RUN ||
+         (uint32_t) (cmd->state.mesh_ibatch_params_end - cmd->state.mesh_ibatch_params) < 32 ||
+         (uint32_t) (cmd->state.mesh_ibatch_setups_end - cmd->state.mesh_ibatch_setups) < setup_bound + 64))
+@@ -11531,12 +11544,24 @@
+    tu_mesh_region_offset = place;
+ 
+    tu6_emit_empty_vs_params<CHIP>(cmd);
++   /* Patch 0029: tu6_draw_common closes the open batches (tu_mesh_batch_flush) unless told it
++    * runs inside one; in p31 it closed this run before its parameters and setup went into the
++    * block, whose NOPs they then overwrote (the GPU ran into what lay behind them). */
++   cmd->state.mesh_batch_in_draw = true;
+    tu6_draw_common<CHIP>(cmd, cs, false, 0);
++   cmd->state.mesh_batch_in_draw = false;
++   assert(cmd->state.mesh_ibatch_open);
+    cmd->state.rp.has_mesh = true;
+    cmd->state.compute_program_stale = true;
+    cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
+    tu_mb_count(TU_MB_DRAWS, 1);
+ 
++   if (!cmd->state.mesh_ibatch_open) {
++      /* (Cannot happen with the flag above; never write into a closed block.) */
++      tu_mesh_region_offset = 0;
++      return true;
++   }
++
+    /* The setup: its parameters into the block's first part, its dispatch into the second. */
+    uint32_t params[TU_MESH_PARAM_NUM];
+    params[TU_MESH_PARAM_TABLE] = TU_MESH_MS_TABLE_OFFSET;
