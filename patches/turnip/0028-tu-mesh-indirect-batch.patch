@@ -1,0 +1,323 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -21,6 +21,18 @@
+  *  - records: per mesh workgroup vertex, primitive and index data.
+  */
+ #define TU_MESH_RING_SIZE (64u << 20)
++/* victory-s25 (patch 0028, TU_MESH_INDIRECT_BATCH): a run of up to TU_MESH_IBATCH_MAX_RUN
++ * indirect mesh draws has its setups (tables and chunk arguments) computed by one block in
++ * front of the run's first draw, behind one barrier. Each draw of the run takes its ring
++ * place shifted by TU_MESH_IBATCH_STRIDE times its number among the run's draws in that ring,
++ * so that the tables of all of them are there at once (they lie in the first
++ * TU_MESH_IBATCH_STRIDE bytes of a draw's place; records begin at TU_MESH_RECORD_OFFSET, past
++ * every run's tables). Each ring is TU_MESH_IBATCH_EXTRA longer for the shifted places. */
++#define TU_MESH_IBATCH_STRIDE 4096u
++#define TU_MESH_IBATCH_MAX_RUN 32u
++#define TU_MESH_IBATCH_MAX_COUNT 64u
++#define TU_MESH_IBATCH_EXTRA (TU_MESH_IBATCH_STRIDE * TU_MESH_IBATCH_MAX_RUN)
++#define TU_MESH_HALF ((uint64_t) TU_MESH_RING_SIZE + TU_MESH_IBATCH_EXTRA)
+ 
+ /* victory-s25 (patch 0012): TU_MESH_RING=2 makes the ring two whole rings
+  * (each laid out as above), and consecutive mesh draws of a command buffer
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -4559,7 +4559,7 @@
+    VkResult result = VK_SUCCESS;
+    mtx_lock(&dev->mutex);
+    if (!dev->mesh_ring) {
+-      result = tu_bo_init_new(dev, NULL, &dev->mesh_ring, (uint64_t) TU_MESH_RING_SIZE * tu_mesh_rings(),
++      result = tu_bo_init_new(dev, NULL, &dev->mesh_ring, TU_MESH_HALF * tu_mesh_rings(),
+                               TU_BO_ALLOC_INTERNAL_RESOURCE, "mesh ring");
+    }
+    if (result == VK_SUCCESS && !dev->mesh_setup) {
+--- a/src/freedreno/vulkan/tu_cmd_buffer.h
++++ b/src/freedreno/vulkan/tu_cmd_buffer.h
+@@ -650,6 +650,19 @@
+    uint32_t mesh_hoist_alloc;
+    uint64_t mesh_hoist_iova[64];
+    uint32_t mesh_hoist_dwords[64];
++   /* victory-s25 (patch 0028, TU_MESH_INDIRECT_BATCH): the open run of indirect mesh draws:
++    * its block in the draw stream (start, iova, the next free dword of its parameter part
++    * and its end, the next free dword of its setup part and its end), the run's draws so far
++    * and by ring. */
++   bool mesh_ibatch_open;
++   uint32_t mesh_ibatch_draws;
++   uint32_t mesh_ibatch_in_ring[2];
++   uint64_t mesh_ibatch_iova;
++   uint32_t *mesh_ibatch_start;
++   uint32_t *mesh_ibatch_params;
++   uint32_t *mesh_ibatch_params_end;
++   uint32_t *mesh_ibatch_setups;
++   uint32_t *mesh_ibatch_setups_end;
+    bool msaa_disable;
+    tu_lrz_blend_status lrz_blend_status;
+    bool disable_fs;
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10998,9 +10998,22 @@
+           (uint64_t) (cmd->state.mesh_batch_cur - cmd->state.mesh_batch_start) * 4;
+ }
+ 
++static void tu_mesh_ibatch_flush(struct tu_cmd_buffer *cmd);
++
++static void
++tu_mesh_dbatch_flush(struct tu_cmd_buffer *cmd);
++
++/* Closes the open batches (patch 0016's of direct draws, patch 0028's run of indirect ones). */
+ void
+ tu_mesh_batch_flush(struct tu_cmd_buffer *cmd)
+ {
++   tu_mesh_ibatch_flush(cmd);
++   tu_mesh_dbatch_flush(cmd);
++}
++
++static void
++tu_mesh_dbatch_flush(struct tu_cmd_buffer *cmd)
++{
+    if (!cmd->state.mesh_batch_open)
+       return;
+    struct tu_cs ext;
+@@ -11090,7 +11103,7 @@
+       cmd->state.mesh_batch_hoisted = true;
+       cmd->state.mesh_batch_alloc = 0;
+       /* The second ring, behind the pass's earlier batches. */
+-      cmd->state.mesh_batch_base = TU_MESH_RING_SIZE + cmd->state.mesh_hoist_alloc;
++      cmd->state.mesh_batch_base = TU_MESH_HALF + cmd->state.mesh_hoist_alloc;
+    }
+ 
+    if (!cmd->state.mesh_batch_open) {
+@@ -11107,7 +11120,7 @@
+       cmd->state.mesh_batch_open = true;
+       cmd->state.mesh_batch_alloc = 0;
+       cmd->state.mesh_batch_base = (tu_mesh_rings() == 2 && !tu_mesh_hoist()) ?
+-         (uint64_t) (cmd->state.mesh_batch_parity & 1) * TU_MESH_RING_SIZE : 0;
++         (uint64_t) (cmd->state.mesh_batch_parity & 1) * TU_MESH_HALF : 0;
+       cmd->state.mesh_batch_hoisted = false;
+       /* First, whatever read this part of the ring before has finished. */
+       struct tu_cs ext;
+@@ -11380,6 +11393,196 @@
+    tu_mesh_emit_ms_chunks<CHIP>(cmd, cs, true, 0);
+ }
+ 
++/* victory-s25 (patch 0028): TU_MESH_INDIRECT_BATCH=1 (default off), see tu_mesh.h. */
++static bool
++tu_mesh_ibatch(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = (int) debug_get_num_option("TU_MESH_INDIRECT_BATCH", 0);
++   return on > 0;
++}
++
++/* The block of a run: a wait for idle (what read these places before has finished); the
++ * parameter writes of its draws; one wait for the CP's writes and an invalidate (the setup
++ * shaders read what the CP wrote); the setups; at the run's end the barrier after the setup
++ * shader (as after an unbatched setup). Unused parts are NOPs. */
++#define TU_MESH_IBATCH_PARAM_DWORDS (TU_MESH_IBATCH_MAX_RUN * 32)
++#define TU_MESH_IBATCH_MID_DWORDS 32
++#define TU_MESH_IBATCH_TAIL_DWORDS 64
++#define TU_MESH_IBATCH_DWORDS 16000
++
++static uint64_t
++tu_mesh_ibatch_iova_of(const struct tu_cmd_buffer *cmd, const uint32_t *at)
++{
++   return cmd->state.mesh_ibatch_iova + (uint64_t) (at - cmd->state.mesh_ibatch_start) * 4;
++}
++
++static void
++tu_mesh_ibatch_nops(uint32_t *from, uint32_t *to)
++{
++   uint32_t left = (uint32_t) (to - from);
++   if (left)
++      *from = pm4_pkt7_hdr(CP_NOP, left - 1);
++}
++
++template <chip CHIP>
++static void
++tu_mesh_ibatch_close(struct tu_cmd_buffer *cmd)
++{
++   if (!cmd->state.mesh_ibatch_open)
++      return;
++   cmd->state.mesh_ibatch_open = false;
++   tu_mesh_ibatch_nops(cmd->state.mesh_ibatch_params, cmd->state.mesh_ibatch_params_end);
++   /* The barrier after the setups, at the start of the tail. */
++   struct tu_cs ext;
++   uint32_t *tail = cmd->state.mesh_ibatch_setups_end;
++   tu_cs_init_external(&ext, cmd->device, tail, tail + TU_MESH_IBATCH_TAIL_DWORDS,
++                       tu_mesh_ibatch_iova_of(cmd, tail), true);
++   tu_mesh_emit_shader_barrier<CHIP>(cmd, &ext);
++   assert(ext.cur <= ext.end);
++   tu_mesh_ibatch_nops(cmd->state.mesh_ibatch_setups, tail);
++   tu_mesh_ibatch_nops(ext.cur, tail + TU_MESH_IBATCH_TAIL_DWORDS);
++   tu_mb_count(TU_MB_BATCHES, 1);
++}
++
++TU_GENX(tu_mesh_ibatch_close);
++
++static void
++tu_mesh_ibatch_flush(struct tu_cmd_buffer *cmd)
++{
++   if (!cmd->state.mesh_ibatch_open)
++      return;
++   TU_CALLX(cmd->device, tu_mesh_ibatch_close)(cmd);
++}
++
++/* Records an indirect mesh draw (no task shader, at most TU_MESH_IBATCH_MAX_COUNT draws in
++ * it) into the open run, opening one if needed. False: not batched, nothing emitted. */
++template <chip CHIP>
++static bool
++tu_mesh_ibatch_draw(struct tu_cmd_buffer *cmd, const struct tu_mesh_draw *draw)
++{
++   struct tu_cs *cs = &cmd->draw_cs;
++   const struct tu_shader *ms = cmd->state.shaders[MESA_SHADER_MESH];
++   const struct tu_shader *setup_shader = cmd->device->mesh_setup;
++   if (!setup_shader || !ms || draw->draw_count == 0 ||
++       draw->draw_count > TU_MESH_IBATCH_MAX_COUNT || cmd->state.predication_active)
++      return false;
++   /* The draw's table, at its place: below the next draw's place. */
++   if (TU_MESH_MS_TABLE_OFFSET + TU_MESH_TABLE_ENTRIES +
++       (uint64_t) draw->draw_count * TU_MESH_TABLE_ENTRY_SIZE > TU_MESH_IBATCH_STRIDE)
++      return false;
++   const uint32_t setup_bound = setup_shader->state.size + 2048;
++   if (setup_bound + 64 > TU_MESH_IBATCH_DWORDS / 2)
++      return false;
++
++   const unsigned ring = tu_mesh_rings() == 2 && !tu_mesh_hoist() ? (cmd->state.mesh_draws & 1) : 0;
++   if (cmd->state.mesh_ibatch_open &&
++       (cmd->state.mesh_ibatch_draws >= TU_MESH_IBATCH_MAX_RUN ||
++        cmd->state.mesh_ibatch_in_ring[ring] >= TU_MESH_IBATCH_MAX_RUN ||
++        (uint32_t) (cmd->state.mesh_ibatch_params_end - cmd->state.mesh_ibatch_params) < 32 ||
++        (uint32_t) (cmd->state.mesh_ibatch_setups_end - cmd->state.mesh_ibatch_setups) < setup_bound + 64))
++      TU_CALLX(cmd->device, tu_mesh_ibatch_close)(cmd);
++
++   /* The direct batch, if open, ends here. */
++   tu_mesh_dbatch_flush(cmd);
++   if (cmd->state.mesh_after_batch) {
++      tu_cs_emit_wfi(cs);
++      cmd->state.mesh_after_batch = false;
++   }
++
++   if (!cmd->state.mesh_ibatch_open) {
++      tu_cs_reserve(cs, TU_MESH_IBATCH_DWORDS);
++      if (cs->status != VK_SUCCESS)
++         return false;
++      uint32_t *start = cs->cur;
++      cmd->state.mesh_ibatch_iova = tu_cs_get_cur_iova(cs);
++      start[0] = pm4_pkt7_hdr(CP_NOP, TU_MESH_IBATCH_DWORDS - 1);
++      cs->cur += TU_MESH_IBATCH_DWORDS;
++      cmd->state.mesh_ibatch_start = start;
++      /* What read these places before has finished. */
++      start[0] = pm4_pkt7_hdr(CP_WAIT_FOR_IDLE, 0);
++      tu_cs_stat_add(TU_CS_STAT_WFI, 1);
++      cmd->state.mesh_ibatch_params = start + 1;
++      cmd->state.mesh_ibatch_params_end = start + 1 + TU_MESH_IBATCH_PARAM_DWORDS;
++      /* The parameters' writes land, and the caches the setups read them through let go
++       * of what they held there. */
++      struct tu_cs mid;
++      uint32_t *m = cmd->state.mesh_ibatch_params_end;
++      tu_cs_init_external(&mid, cmd->device, m, m + TU_MESH_IBATCH_MID_DWORDS,
++                          tu_mesh_ibatch_iova_of(cmd, m), true);
++      tu_mesh_emit_cp_barrier<CHIP>(cmd, &mid);
++      assert(mid.cur <= mid.end);
++      tu_mesh_ibatch_nops(mid.cur, m + TU_MESH_IBATCH_MID_DWORDS);
++      cmd->state.mesh_ibatch_setups = m + TU_MESH_IBATCH_MID_DWORDS;
++      cmd->state.mesh_ibatch_setups_end = start + TU_MESH_IBATCH_DWORDS - TU_MESH_IBATCH_TAIL_DWORDS;
++      cmd->state.mesh_ibatch_open = true;
++      cmd->state.mesh_ibatch_draws = 0;
++      cmd->state.mesh_ibatch_in_ring[0] = cmd->state.mesh_ibatch_in_ring[1] = 0;
++   }
++
++   /* This draw's place: its ring as before, shifted past the run's earlier draws there. */
++   const uint32_t k = cmd->state.mesh_ibatch_in_ring[ring]++;
++   cmd->state.mesh_ibatch_draws++;
++   const uint64_t place = (uint64_t) ring * TU_MESH_HALF + (uint64_t) k * TU_MESH_IBATCH_STRIDE;
++   cmd->state.mesh_draws++;
++   cmd->state.mesh_first_chunk = true;
++   cmd->state.dirty |= TU_CMD_DIRTY_SHADER_CONSTS;
++   tu_mesh_region_offset = place;
++
++   tu6_emit_empty_vs_params<CHIP>(cmd);
++   tu6_draw_common<CHIP>(cmd, cs, false, 0);
++   cmd->state.rp.has_mesh = true;
++   cmd->state.compute_program_stale = true;
++   cmd->state.dirty |= TU_CMD_DIRTY_COMPUTE_DESC_SETS;
++   tu_mb_count(TU_MB_DRAWS, 1);
++
++   /* The setup: its parameters into the block's first part, its dispatch into the second. */
++   uint32_t params[TU_MESH_PARAM_NUM];
++   params[TU_MESH_PARAM_TABLE] = TU_MESH_MS_TABLE_OFFSET;
++   params[TU_MESH_PARAM_SOURCE] = TU_MESH_SOURCE_INDIRECT;
++   params[TU_MESH_PARAM_SRC_LO] = draw->indirect;
++   params[TU_MESH_PARAM_SRC_HI] = draw->indirect >> 32;
++   params[TU_MESH_PARAM_STRIDE] = draw->stride;
++   params[TU_MESH_PARAM_MAX_COUNT] = draw->draw_count;
++   params[TU_MESH_PARAM_COUNT] = draw->draw_count;
++   params[TU_MESH_PARAM_FIRST] = 0;
++   params[TU_MESH_PARAM_CHUNK] = ms->mesh.chunk_workgroups;
++   params[TU_MESH_PARAM_VERTICES] = (uint32_t) ms->mesh.max_primitives * ms->mesh.verts_per_prim;
++   params[TU_MESH_PARAM_CHUNKS] = tu_mesh_max_chunks();
++   struct tu_cs pc;
++   tu_cs_init_external(&pc, cmd->device, cmd->state.mesh_ibatch_params,
++                       cmd->state.mesh_ibatch_params_end,
++                       tu_mesh_ibatch_iova_of(cmd, cmd->state.mesh_ibatch_params), true);
++   tu_cs_emit_pkt7(&pc, CP_MEM_WRITE, 2 + TU_MESH_PARAM_NUM);
++   tu_cs_emit_qw(&pc, tu_mesh_ring(cmd, TU_MESH_PARAMS_OFFSET));
++   tu_cs_emit_array(&pc, params, TU_MESH_PARAM_NUM);
++   if (draw->count) {
++      tu_cs_emit_pkt7(&pc, CP_WAIT_MEM_WRITES, 0);
++      tu_cs_emit_pkt7(&pc, CP_MEM_TO_MEM, 5);
++      tu_cs_emit(&pc, 0);
++      tu_cs_emit_qw(&pc, tu_mesh_ring(cmd, TU_MESH_PARAMS_OFFSET + TU_MESH_PARAM_COUNT * 4));
++      tu_cs_emit_qw(&pc, draw->count);
++   }
++   assert(pc.cur <= pc.end);
++   cmd->state.mesh_ibatch_params = pc.cur;
++
++   struct tu_cs sc;
++   tu_cs_init_external(&sc, cmd->device, cmd->state.mesh_ibatch_setups,
++                       cmd->state.mesh_ibatch_setups_end,
++                       tu_mesh_ibatch_iova_of(cmd, cmd->state.mesh_ibatch_setups), true);
++   tu_mesh_emit_program<CHIP>(cmd, &sc, setup_shader);
++   tu_mesh_emit_dispatch<CHIP>(cmd, &sc, setup_shader, 0, 1, 0);
++   assert(sc.cur <= sc.end);
++   cmd->state.mesh_ibatch_setups = sc.cur;
++
++   /* The draw's mesh chunks, where it was recorded, behind the block's barrier. */
++   tu_mesh_emit_ms_chunks<CHIP>(cmd, cs, true, 0);
++   trace_end_draw(&cmd->rp_trace, cs);
++   tu_mesh_region_offset = 0;
++   return true;
++}
++
+ template <chip CHIP>
+ static void
+ tu_mesh_draw(struct tu_cmd_buffer *cmd, const struct tu_mesh_draw *draw)
+@@ -11388,6 +11591,9 @@
+    const struct tu_shader *ts = cmd->state.shaders[MESA_SHADER_TASK];
+    const struct tu_shader *ms = cmd->state.shaders[MESA_SHADER_MESH];
+ 
++   /* victory-s25 (patch 0028): an open run of indirect draws ends at any other mesh draw. */
++   if (cmd->state.mesh_ibatch_open && !(tu_mesh_ibatch() && draw->indirect && !ts))
++      tu_mesh_ibatch_flush(cmd);
+    if (tu_mesh_batch()) {
+       if (draw->indirect)
+          tu_mb_count(TU_MB_NO_INDIRECT, 1);
+@@ -11404,6 +11610,9 @@
+           tu_mesh_batch_draw<CHIP>(cmd, ms, draw->groups, count))
+          return;
+    }
++   /* victory-s25 (patch 0028): a run of indirect mesh draws. */
++   if (tu_mesh_ibatch() && draw->indirect && !ts && tu_mesh_ibatch_draw<CHIP>(cmd, draw))
++      return;
+    tu_mesh_batch_flush(cmd);
+    if (cmd->state.mesh_after_batch) {
+       /* A batch's draws may still read the ring this draw writes. */
+@@ -11416,7 +11625,7 @@
+       if (cmd->state.mesh_draws == 0)
+          tu_cs_emit_wfi(cs);
+       tu_mesh_region_offset = tu_mesh_hoist() ? 0 :
+-         (uint64_t) (cmd->state.mesh_draws & 1) * TU_MESH_RING_SIZE;
++         (uint64_t) (cmd->state.mesh_draws & 1) * TU_MESH_HALF;
+       cmd->state.mesh_draws++;
+       cmd->state.mesh_first_chunk = true;
+       /* The generated vertex shader's ring address is a constant. */

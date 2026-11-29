@@ -1,0 +1,41 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -10749,16 +10749,37 @@
+    return on > 0;
+ }
+ 
++/* victory-s25 (patch 0027): TU_MESH_CCHE_ONLY=1 (default off): the barrier after the setup and
++ * task shaders invalidates the constant cache only (CP_CCHE_INVALIDATE, after the wait for
++ * idle it needs), not all of UCHE. What those shaders write is read by the CP from memory
++ * (cleaned: the CACHE_CLEAN stays), by later shaders through UCHE, which they wrote into
++ * (Turnip's rule, tu_flush_for_access: a UCHE write read through UCHE needs nothing), and,
++ * where ir3 makes a uniform load of it an ldc, through CCHE, which is not coherent with UCHE
++ * and is what TU_MESH_LEAN wrongly left stale. Turnip itself emits exactly this, WFI and
++ * CP_CCHE_INVALIDATE, where CCHE alone needs invalidating (tu6_emit_flushes). a7xx and later
++ * (CCHE); older chips keep the full invalidate. */
++static bool
++tu_mesh_cche_only(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = (int) debug_get_num_option("TU_MESH_CCHE_ONLY", 0);
++   return on > 0;
++}
++
+ /* Makes compute shader writes visible to later shaders and to the CP. */
+ template <chip CHIP>
+ static void
+ tu_mesh_emit_shader_barrier(struct tu_cmd_buffer *cmd, struct tu_cs *cs)
+ {
++   const bool cche_only = CHIP >= A7XX && tu_mesh_cche_only();
+    tu_cs_emit_wfi(cs);
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_CLEAN);
+-   if (!tu_mesh_lean())
++   if (!cche_only && !tu_mesh_lean())
+       tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+    tu_cs_emit_wfi(cs);
++   if (cche_only)
++      tu_cs_emit_pkt7(cs, CP_CCHE_INVALIDATE, 0);
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+ }
+ 

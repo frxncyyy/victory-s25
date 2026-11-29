@@ -1,0 +1,114 @@
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -534,12 +534,20 @@
+       p_atomic_add(&tu_cs_stats[stat], n);
+ }
+ 
++/* victory-s25 (patch 0026, TU_CS_STATS=2): WFIs and events counted by where they are emitted
++ * (WFIs: file and line; events: the caller's return address, as an offset into this library),
++ * the busiest logged with the per-second line. */
++void tu_cs_stat_site(const char *file, int line, uintptr_t addr);
++
+ static inline void
+-tu_cs_emit_wfi(struct tu_cs *cs)
++tu_cs_emit_wfi_at(struct tu_cs *cs, const char *file, int line)
+ {
+    tu_cs_stat_add(TU_CS_STAT_WFI, 1);
++   if (unlikely(tu_cs_stats_on > 1))
++      tu_cs_stat_site(file, line, 0);
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_IDLE, 0);
+ }
++#define tu_cs_emit_wfi(cs) tu_cs_emit_wfi_at((cs), __FILE__, __LINE__)
+ 
+ static inline void
+ tu_cs_emit_qw(struct tu_cs *cs, uint64_t value)
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -215,6 +215,69 @@
+ uint64_t tu_cs_stats[TU_CS_STAT_COUNT];
+ int tu_cs_stats_on = (int) debug_get_num_option("TU_CS_STATS", 0);
+ 
++/* victory-s25 (patch 0026): the sites of TU_CS_STATS=2. */
++#include <dlfcn.h>
++#include "util/simple_mtx.h"
++struct tu_cs_site {
++   const char *file;
++   int line;
++   uintptr_t addr;
++   uint64_t count;
++};
++static simple_mtx_t tu_cs_site_mtx = SIMPLE_MTX_INITIALIZER;
++static struct tu_cs_site tu_cs_sites[512];
++
++void
++tu_cs_stat_site(const char *file, int line, uintptr_t addr)
++{
++   uintptr_t key = addr ? addr : ((uintptr_t) file ^ ((uintptr_t) line << 40));
++   uint32_t h = (uint32_t) ((key >> 2) ^ (key >> 13) ^ (key >> 29)) & (ARRAY_SIZE(tu_cs_sites) - 1);
++   simple_mtx_lock(&tu_cs_site_mtx);
++   for (uint32_t i = 0; i < ARRAY_SIZE(tu_cs_sites); i++) {
++      struct tu_cs_site *s = &tu_cs_sites[(h + i) & (ARRAY_SIZE(tu_cs_sites) - 1)];
++      if (s->count && s->file == file && s->line == line && s->addr == addr) {
++         s->count++;
++         break;
++      }
++      if (!s->count) {
++         *s = (struct tu_cs_site) { file, line, addr, 1 };
++         break;
++      }
++   }
++   simple_mtx_unlock(&tu_cs_site_mtx);
++}
++
++static void
++tu_cs_sites_log(double secs)
++{
++   struct tu_cs_site top[16] = {};
++   simple_mtx_lock(&tu_cs_site_mtx);
++   for (uint32_t i = 0; i < ARRAY_SIZE(tu_cs_sites); i++) {
++      struct tu_cs_site s = tu_cs_sites[i];
++      if (!s.count)
++         continue;
++      for (uint32_t k = 0; k < ARRAY_SIZE(top); k++) {
++         if (s.count > top[k].count) {
++            memmove(&top[k + 1], &top[k], (ARRAY_SIZE(top) - k - 1) * sizeof(top[0]));
++            top[k] = s;
++            break;
++         }
++      }
++   }
++   memset(tu_cs_sites, 0, sizeof(tu_cs_sites));
++   simple_mtx_unlock(&tu_cs_site_mtx);
++   Dl_info info = {};
++   dladdr((void *) &tu_cs_sites_log, &info);
++   for (uint32_t k = 0; k < ARRAY_SIZE(top) && top[k].count; k++) {
++      if (top[k].addr)
++         mesa_logi("victory-s25 TU_CS_STATS site: %.0f/s event from +0x%" PRIxPTR, top[k].count / secs,
++                   top[k].addr - (uintptr_t) info.dli_fbase);
++      else
++         mesa_logi("victory-s25 TU_CS_STATS site: %.0f/s WFI at %s:%d", top[k].count / secs,
++                   top[k].file, top[k].line);
++   }
++}
++
+ void
+ tu_cs_stats_log(void)
+ {
+@@ -239,6 +302,8 @@
+              n[TU_CS_STAT_DISPATCH] ? (double) n[TU_CS_STAT_DISPATCH_DWORDS] / n[TU_CS_STAT_DISPATCH] : 0.0,
+              n[TU_CS_STAT_BARRIER] / secs, n[TU_CS_STAT_WFI] / secs, n[TU_CS_STAT_CACHE_INVALIDATE] / secs,
+              n[TU_CS_STAT_CACHE_CLEAN] / secs, n[TU_CS_STAT_CCU_EVENT] / secs, n[TU_CS_STAT_OTHER_EVENT] / secs);
++   if (tu_cs_stats_on > 1)
++      tu_cs_sites_log(secs);
+ }
+ 
+ /* victory-s25: TU_LEAN_COMPUTE=<bits> (default 0). Bit 2 (patch 0022b): the same copy path
+@@ -288,6 +353,8 @@
+                     struct tu_cs *cs,
+                     enum fd_gpu_event event)
+ {
++   if (unlikely(tu_cs_stats_on > 1))
++      tu_cs_stat_site(NULL, 0, (uintptr_t) __builtin_return_address(0));
+    if (unlikely(tu_cs_stats_on > 0)) {
+       switch (event) {
+       case FD_CACHE_INVALIDATE: tu_cs_stat_add(TU_CS_STAT_CACHE_INVALIDATE, 1); break;
