@@ -1,0 +1,109 @@
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -202,6 +202,9 @@
+    /* Patch 0013. */
+    uint8_t indexed;
+    uint32_t list_offset;
++   /* victory-s25 (patch 0025, TU_INDIRECT_ZERO_BASE): a compute shader that reads no group
++    * count (load_num_workgroups, nor the workgroup or global invocation index made from it). */
++   uint8_t no_num_workgroups;
+ };
+ 
+ void
+--- a/src/freedreno/vulkan/tu_shader.cc
++++ b/src/freedreno/vulkan/tu_shader.cc
+@@ -3809,8 +3809,29 @@
+       return VK_ERROR_OUT_OF_HOST_MEMORY;
+ 
+    shader->per_layer_viewport = info->per_layer_viewport;
+-   if (nir->info.stage == MESA_SHADER_COMPUTE)
++   if (nir->info.stage == MESA_SHADER_COMPUTE) {
+       shader->mesh = info->mesh;
++      /* victory-s25 (patch 0025): whether it reads the group counts at all. */
++      bool reads = false;
++      nir_foreach_function_impl(impl, nir) {
++         nir_foreach_block(block, impl) {
++            nir_foreach_instr(instr, block) {
++               if (instr->type != nir_instr_type_intrinsic)
++                  continue;
++               switch (nir_instr_as_intrinsic(instr)->intrinsic) {
++               case nir_intrinsic_load_num_workgroups:
++               case nir_intrinsic_load_workgroup_index:
++               case nir_intrinsic_load_global_invocation_index:
++                  reads = true;
++                  break;
++               default:
++                  break;
++               }
++            }
++         }
++      }
++      shader->mesh.no_num_workgroups = !reads;
++   }
+ 
+    if (nir->info.stage == MESA_SHADER_FRAGMENT &&
+        key->fdm_per_layer) {
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -256,6 +256,23 @@
+  * still read it (a write after read on one shared address), which memory of its own cannot
+  * be. The copy, CP_WAIT_MEM_WRITES, the CACHE_INVALIDATE and the WFI after it stay as they
+  * are. */
++/* victory-s25 (patch 0025): TU_INDIRECT_ZERO_BASE=1 (default off): an indirect dispatch of a
++ * shader that reads no group count (tu_mesh_state::no_num_workgroups, from its NIR at creation)
++ * gets its driver params written by the CPU as a direct dispatch's are: the base group of an
++ * indirect dispatch is always 0, and the subgroup size, local size and subgroup id shift are
++ * known when it is recorded; only the group counts come from the arguments, and it reads none.
++ * So no copy of them, and none of the waits for idle and the UCHE invalidate the copy needs
++ * (WorkgroupId alone lowers to the hardware id plus the base group, a driver param, which sent
++ * every such dispatch down the copy path). */
++static bool
++tu_indirect_zero_base(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = (int) debug_get_num_option("TU_INDIRECT_ZERO_BASE", 0);
++   return on > 0;
++}
++
+ static int
+ tu_lean_compute(void)
+ {
+@@ -10067,6 +10084,10 @@
+    unsigned subgroup_size = variant->info.subgroup_size;
+    unsigned subgroup_shift = util_logbase2(subgroup_size);
+ 
++   /* victory-s25 (TU_INDIRECT_ZERO_BASE): built on the CPU (group counts 0: not read). */
++   const bool cpu_params = !info->indirect ||
++      (tu_indirect_zero_base() && shader->mesh.no_num_workgroups);
++
+    if (cmd->device->physical_device->info->props.load_shader_consts_via_preamble) {
+       uint32_t num_consts = const_state->driver_params_ubo.size;
+       if (num_consts == 0)
+@@ -10078,7 +10099,7 @@
+ 
+       uint64_t iova = 0;
+ 
+-      if (!info->indirect) {
++      if (cpu_params) {
+          struct ir3_driver_params_cs driver_params =
+             build_driver_params_cs(variant, info);
+ 
+@@ -10172,7 +10193,7 @@
+       uint32_t num_consts = MIN2(const_state->num_driver_params,
+                                  (variant->constlen - offset) * 4);
+ 
+-      if (!info->indirect) {
++      if (cpu_params) {
+          struct ir3_driver_params_cs driver_params =
+             build_driver_params_cs(variant, info);
+ 
+@@ -10227,7 +10248,7 @@
+       /* Fill out IR3_DP_CS_SUBGROUP_SIZE and IR3_DP_SUBGROUP_ID_SHIFT for
+        * indirect dispatch.
+        */
+-      if (info->indirect && num_consts > IR3_DP_CS(base_group_x)) {
++      if (!cpu_params && info->indirect && num_consts > IR3_DP_CS(base_group_x)) {
+          bool emit_local = num_consts > IR3_DP_CS(local_group_size_x);
+          tu_cs_emit_pkt7(cs, tu6_stage2opcode(type), 7 + (emit_local ? 4 : 0));
+          tu_cs_emit(cs, CP_LOAD_STATE6_0_DST_OFF(offset + (IR3_DP_CS(base_group_x) / 4)) |
