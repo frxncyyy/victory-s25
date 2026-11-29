@@ -1,12 +1,12 @@
 # STATUS — VIctory-Belobug-AMD on Galaxy S25 Ultra
 
 ## Now
-- **Milestone:** Phase B in progress. Kept config C2: 408 ms/frame (~2.45 fps, p95 497), card 2.99 GB, clean picture, stock clocks. Next C3 (barrier drops at state calls), C4 (opt14 early depth + p23 + UBWC).
-- **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX · vkd3d-proton 3.1 patched · Turnip TurnipVS25p12 (patches 0001-0008) · exe victory-ih3.exe (x64, 7bc1253d; ARM64EC ec5 072b1862 ready) · store /sdcard/victory/cache-razda-ih3 (2363 pipelines warmed).
-- **Key env:** INPLACE=0 (D14), TAIL_COMMITTED=1, NO_DOUBLES=1, NO_TITLE_WATCHDOG=1 (both sites), ROOT_CBV_SIZED=1, TU_KGSL_ADDR_RO=0, TU_DEBUG=sysmem; lmkd tuned (`scripts/phone_lmkd_tune.sh`, base_swaptotal 20480).
+- **Milestone:** Phase B in progress. Kept config C2: 408 ms/frame (~2.45 fps, p95 497), card 2.99 GB, clean picture, stock clocks (GPU heat-capped at 443-525 MHz). Phase A 10-min proof still to run (scripts/phase_a_proof.sh).
+- **Stack:** GameNative 1.4.1 container 1002 · Proton 11 ARM64EC + FEX 2611-gn-7 (preset COMPATIBILITY) · vkd3d-proton 3.1 + patches 0004-0006 (opt2) · Turnip TurnipVS25p23 (p25 CS BO cache, p26 CS stats/lean installed, untested) · exe victory-opt12c.exe (C2) / all3-all5, mac-ec5..ec7 under test.
+- **Key env (C2):** TU_DEBUG=noubwc (GMEM), INPLACE=2 + REMAKE, TEXTURE_BUDGET_MB=512 / FULL_MAX 64 / TEXTURE_MAX 256, RENDER_SCALE 0.5, THIN=1, LATE_WAIT_LISTS=128, KEEP_RENDER_PASS, UAV_BARRIER_NO_CLEAR_SRC, TU_MESH_RING/INDEXED/CHUNKS/OVERLAP/BATCH, low settings; vm.max_map_count 1048576 after every reboot (scripts/phone_after_reboot.sh).
 - **Running:** A3K -> A4n (all4, no MAC) -> A4p (+p25) -> FX1 (all5 + FEX INTERMEDIATE) -> MAC7 bisect -> T5 (GPU timing). Kept: C2 408 ms.
-- **Next:** goal 5-10 fps (user 00:45: full autonomy, hourly Telegram). C5 (c2s translation opt) + Phase A 10-min proof; mesh-as-compute stage B/C (biggest lever, ~-100-150 ms); translator quality (subagent 2); then GPU clock unthrottle at the end.
-- **Blockers:** memory still the limit (card ~5.0 GB, title data ~5 GB mostly in swap) though M29 (tex budget 512) cut the thrash: 1.0 s/frame in the cell. PC safety D13 (pc_guard).
+- **Next:** goal 5-10 fps (user 00:45: full autonomy, hourly Telegram). Cut the Turnip indirect copy path (2 WFI + L2 invalidate per op; p27 for the mesh emulation, ec8 for mesh-as-compute), fix MAC lost yard characters (ec7 bisect), FEX preset, CPU heat; Phase A 10-min proof; GPU clock unthrottle only at the end (user).
+- **Blockers:** GPU stalls (~8,000 small ops + ~700 barrier groups/frame, gpu_busy 30-35%) and heat cap (thermal status 3, GPU max 525 MHz). PC safety D13 (pc_guard); PC runs off (user: phone only).
 - **Last Telegram report:** 02:40 (MAC5 473 ms, CPU profile, A3/A3K queued). Next due ~03:40 (or at a breakthrough). USER 00:45: report every HOUR (or earlier at a breakthrough) until 5-10 fps; full autonomy, no limits. Procedure: zoom on chat header = "i 4 crisiatrici" BEFORE paste and BEFORE Enter. NEVER press Escape inside Telegram.
 
 ## Decisions (why)
