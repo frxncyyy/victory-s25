@@ -1,0 +1,233 @@
+--- a/src/freedreno/vulkan/tu_cs.cc
++++ b/src/freedreno/vulkan/tu_cs.cc
+@@ -9,6 +9,141 @@
+ #include "tu_rmv.h"
+ #include "tu_suballoc.h"
+ 
++#include "util/simple_mtx.h"
++
++/* victory-s25: TU_CS_CACHE_MAX_MB=<mb> (default 64; 0 = off): a cache of command-stream
++ * BOs, per device and by kind (read-only or read-write, IB1 or not), that tu_cs_reset,
++ * tu_cs_finish and the TU_CS_KEEP_MAX_KB shedding give their BOs back to, and tu_cs_add_bo
++ * takes from (the newest of the same kind at least as big and at most twice as big as
++ * asked) before it allocates. vkd3d resets and frees host command lists every frame;
++ * each stream then freed all but its newest BO and allocated them again during the next
++ * recording: KGSL GPUOBJ_ALLOC/FREE (idr_get_free, rb_next, gpuobj_free_fence) and the
++ * kernel zeroing every new page (clear_page) were ~20 % of the recording threads' time on
++ * the phone. A reused BO keeps its pages and its CPU mapping: nothing is zeroed again (a
++ * stream's packets are written before they are read). Above the cap the oldest cached BOs
++ * are freed. A BO someone else still references (refcnt above 1) is never cached.
++ */
++struct tu_cs_cached_bo {
++   struct tu_device *device;
++   struct tu_bo *bo;
++   bool writeable;
++   bool ib1;
++};
++
++static simple_mtx_t tu_cs_cache_mtx = SIMPLE_MTX_INITIALIZER;
++static struct tu_cs_cached_bo *tu_cs_cache;
++static uint32_t tu_cs_cache_count, tu_cs_cache_capacity;
++static uint64_t tu_cs_cache_bytes;
++static uint64_t tu_cs_cache_hits, tu_cs_cache_misses;
++
++static uint64_t
++tu_cs_cache_max(void)
++{
++   static int64_t max_mb = -1;
++   if (max_mb < 0)
++      max_mb = debug_get_num_option("TU_CS_CACHE_MAX_MB", 64);
++   return (uint64_t) max_mb << 20;
++}
++
++/* Gives a stream's BO back: to the cache, or freed. */
++static void
++tu_cs_bo_release(struct tu_cs *cs, struct tu_bo *bo, bool writeable)
++{
++   const uint64_t max = tu_cs_cache_max();
++   if (!max || bo->size > max || p_atomic_read(&bo->refcnt) != 1) {
++      tu_bo_finish(cs->device, bo);
++      return;
++   }
++   struct tu_bo *evict[64];
++   struct tu_device *evict_dev[64];
++   uint32_t evicted = 0;
++   simple_mtx_lock(&tu_cs_cache_mtx);
++   if (tu_cs_cache_count == tu_cs_cache_capacity) {
++      uint32_t capacity = MAX2(64, 2 * tu_cs_cache_capacity);
++      struct tu_cs_cached_bo *grown = static_cast<struct tu_cs_cached_bo *>(
++         realloc(tu_cs_cache, capacity * sizeof(*grown)));
++      if (!grown) {
++         simple_mtx_unlock(&tu_cs_cache_mtx);
++         tu_bo_finish(cs->device, bo);
++         return;
++      }
++      tu_cs_cache = grown;
++      tu_cs_cache_capacity = capacity;
++   }
++   tu_cs_cache[tu_cs_cache_count++] = (struct tu_cs_cached_bo) {
++      .device = cs->device, .bo = bo, .writeable = writeable, .ib1 = cs->ib1,
++   };
++   tu_cs_cache_bytes += bo->size;
++   /* The oldest first (the front), as many as fit in one call; the next release trims on. */
++   uint32_t drop = 0;
++   while (tu_cs_cache_bytes > max && drop < tu_cs_cache_count && evicted < ARRAY_SIZE(evict)) {
++      tu_cs_cache_bytes -= tu_cs_cache[drop].bo->size;
++      evict[evicted] = tu_cs_cache[drop].bo;
++      evict_dev[evicted++] = tu_cs_cache[drop].device;
++      drop++;
++   }
++   if (drop) {
++      memmove(tu_cs_cache, tu_cs_cache + drop, (tu_cs_cache_count - drop) * sizeof(*tu_cs_cache));
++      tu_cs_cache_count -= drop;
++   }
++   simple_mtx_unlock(&tu_cs_cache_mtx);
++   for (uint32_t i = 0; i < evicted; i++)
++      tu_bo_finish(evict_dev[i], evict[i]);
++}
++
++/* A cached BO of this stream's kind for `bytes`, or NULL. */
++static struct tu_bo *
++tu_cs_cache_take(struct tu_cs *cs, uint64_t bytes)
++{
++   if (!tu_cs_cache_max())
++      return NULL;
++   struct tu_bo *found = NULL;
++   simple_mtx_lock(&tu_cs_cache_mtx);
++   for (uint32_t i = tu_cs_cache_count; i-- > 0;) {
++      const struct tu_cs_cached_bo *c = &tu_cs_cache[i];
++      if (c->device == cs->device && c->writeable == cs->writeable && c->ib1 == cs->ib1 &&
++          c->bo->size >= bytes && c->bo->size <= 2 * bytes) {
++         found = c->bo;
++         tu_cs_cache_bytes -= found->size;
++         memmove(tu_cs_cache + i, tu_cs_cache + i + 1, (tu_cs_cache_count - i - 1) * sizeof(*tu_cs_cache));
++         tu_cs_cache_count--;
++         break;
++      }
++   }
++   if (found)
++      tu_cs_cache_hits++;
++   else
++      tu_cs_cache_misses++;
++   if (((tu_cs_cache_hits + tu_cs_cache_misses) & 0xffff) == 0)
++      mesa_logi("victory-s25 TU_CS_CACHE: %" PRIu64 " BOs taken again, %" PRIu64 " allocated, %u cached (%" PRIu64 " MB)",
++                tu_cs_cache_hits, tu_cs_cache_misses, tu_cs_cache_count, tu_cs_cache_bytes >> 20);
++   simple_mtx_unlock(&tu_cs_cache_mtx);
++   return found;
++}
++
++/* The cached BOs of a device that goes away. */
++void
++tu_cs_cache_device_finish(struct tu_device *device)
++{
++   for (;;) {
++      struct tu_bo *bo = NULL;
++      simple_mtx_lock(&tu_cs_cache_mtx);
++      for (uint32_t i = 0; i < tu_cs_cache_count; i++) {
++         if (tu_cs_cache[i].device == device) {
++            bo = tu_cs_cache[i].bo;
++            tu_cs_cache_bytes -= bo->size;
++            memmove(tu_cs_cache + i, tu_cs_cache + i + 1, (tu_cs_cache_count - i - 1) * sizeof(*tu_cs_cache));
++            tu_cs_cache_count--;
++            break;
++         }
++      }
++      simple_mtx_unlock(&tu_cs_cache_mtx);
++      if (!bo)
++         return;
++      tu_bo_finish(device, bo);
++   }
++}
++
+ uint32_t tu_cs_fail_sink[TU_CS_FAIL_SINK_SIZE];
+ 
+ /* There is a limit to IB size supported by HW,
+@@ -95,12 +230,12 @@
+ {
+    for (uint32_t i = 0; i < cs->read_only.bo_count; ++i) {
+       TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_only.bos[i]);
++      tu_cs_bo_release(cs, cs->read_only.bos[i], false);
+    }
+ 
+    for (uint32_t i = 0; i < cs->read_write.bo_count; ++i) {
+       TU_RMV(resource_destroy, cs->device, cs->read_write.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_write.bos[i]);
++      tu_cs_bo_release(cs, cs->read_write.bos[i], true);
+    }
+ 
+    if (cs->refcount_bo)
+@@ -180,7 +315,14 @@
+       bos->bos = new_bos;
+    }
+ 
+-   struct tu_bo *new_bo;
++   struct tu_bo *new_bo = tu_cs_cache_take(cs, (uint64_t) size * sizeof(uint32_t));
++   if (new_bo) {
++      TU_RMV(cmd_buffer_bo_create, cs->device, new_bo);
++      bos->bos[bos->bo_count++] = new_bo;
++      cs->start = cs->cur = cs->reserved_end = static_cast<uint32_t *>(new_bo->map);
++      cs->end = cs->start + size;
++      return VK_SUCCESS;
++   }
+ 
+    VkResult result =
+       tu_bo_init_new(cs->device, NULL, &new_bo, size * sizeof(uint32_t),
+@@ -576,7 +718,7 @@
+              cs->read_only.bos[cs->read_only.bo_count - 1]->size > lim) {
+             for (uint32_t i = 0; i < cs->read_only.bo_count; ++i) {
+                TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
+-               tu_bo_finish(cs->device, cs->read_only.bos[i]);
++               tu_cs_bo_release(cs, cs->read_only.bos[i], false);
+             }
+             cs->read_only.bo_count = 0;
+             cs->start = cs->cur = cs->reserved_end = cs->end = NULL;
+@@ -586,7 +728,7 @@
+              cs->read_write.bos[cs->read_write.bo_count - 1]->size > lim) {
+             for (uint32_t i = 0; i < cs->read_write.bo_count; ++i) {
+                TU_RMV(resource_destroy, cs->device, cs->read_write.bos[i]);
+-               tu_bo_finish(cs->device, cs->read_write.bos[i]);
++               tu_cs_bo_release(cs, cs->read_write.bos[i], true);
+             }
+             cs->read_write.bo_count = 0;
+             cs->read_write.start = NULL;
+@@ -602,12 +744,12 @@
+ 
+    for (uint32_t i = 0; i + 1 < cs->read_only.bo_count; ++i) {
+       TU_RMV(resource_destroy, cs->device, cs->read_only.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_only.bos[i]);
++      tu_cs_bo_release(cs, cs->read_only.bos[i], false);
+    }
+ 
+    for (uint32_t i = 0; i + 1 < cs->read_write.bo_count; ++i) {
+       TU_RMV(resource_destroy, cs->device, cs->read_write.bos[i]);
+-      tu_bo_finish(cs->device, cs->read_write.bos[i]);
++      tu_cs_bo_release(cs, cs->read_write.bos[i], true);
+    }
+ 
+    assert(!cs->writeable);
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -352,6 +352,10 @@
+ void
+ tu_cs_reset(struct tu_cs *cs);
+ 
++/* victory-s25: frees the command-stream BOs cached for `device` (TU_CS_CACHE_MAX_MB). */
++void
++tu_cs_cache_device_finish(struct tu_device *device);
++
+ VkResult
+ tu_cs_add_entries(struct tu_cs *cs, struct tu_cs *target);
+ 
+--- a/src/freedreno/vulkan/tu_device.cc
++++ b/src/freedreno/vulkan/tu_device.cc
+@@ -3543,6 +3543,9 @@
+ 
+    tu_breadcrumbs_finish(device);
+ 
++   /* victory-s25: the command-stream BOs cached for this device (TU_CS_CACHE_MAX_MB). */
++   tu_cs_cache_device_finish(device);
++
+    u_trace_context_fini(&device->trace_context);
+ 
+    for (unsigned i = 0; i < ARRAY_SIZE(device->scratch_bos); i++) {
