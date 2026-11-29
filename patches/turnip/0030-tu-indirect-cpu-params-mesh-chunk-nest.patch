@@ -1,0 +1,189 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -273,8 +273,9 @@
+          mesa_logi("victory-s25 TU_CS_STATS site: %.0f/s event from +0x%" PRIxPTR, top[k].count / secs,
+                    top[k].addr - (uintptr_t) info.dli_fbase);
+       else
+-         mesa_logi("victory-s25 TU_CS_STATS site: %.0f/s WFI at %s:%d", top[k].count / secs,
+-                   top[k].file, top[k].line);
++         mesa_logi("victory-s25 TU_CS_STATS site: %.0f/s WFI at %s:%d%s", top[k].count / secs,
++                   top[k].file, top[k].line < 0 ? -top[k].line : top[k].line,
++                   top[k].line < 0 ? " (predicated: emitted, may be skipped)" : "");
+    }
+ }
+ 
+@@ -302,6 +303,9 @@
+              n[TU_CS_STAT_DISPATCH] ? (double) n[TU_CS_STAT_DISPATCH_DWORDS] / n[TU_CS_STAT_DISPATCH] : 0.0,
+              n[TU_CS_STAT_BARRIER] / secs, n[TU_CS_STAT_WFI] / secs, n[TU_CS_STAT_CACHE_INVALIDATE] / secs,
+              n[TU_CS_STAT_CACHE_CLEAN] / secs, n[TU_CS_STAT_CCU_EVENT] / secs, n[TU_CS_STAT_OTHER_EVENT] / secs);
++   mesa_logi("victory-s25 TU_CS_STATS per second (patch 0030): %.0f indirect dispatches with driver params "
++             "from the CPU (no copy), %.0f of the WFI inside predicated blocks (emitted; skipped ones do not run)",
++             n[TU_CS_STAT_DISPATCH_INDIRECT_CPU] / secs, n[TU_CS_STAT_WFI_PREDICATED] / secs);
+    if (tu_cs_stats_on > 1)
+       tu_cs_sites_log(secs);
+ }
+@@ -338,6 +342,22 @@
+    return on > 0;
+ }
+ 
++/* victory-s25 (patch 0030): TU_INDIRECT_CPU_PARAMS=1 (default off): what TU_INDIRECT_ZERO_BASE
++ * meant to do, decided on the variant as compiled instead of the NIR at creation (later
++ * lowering can add loads of the group counts, e.g. for a flattened workgroup index, which the
++ * early scan did not see): an indirect dispatch whose variant reads none of the group counts
++ * gets its driver params from the CPU (base group 0, as for every indirect dispatch; group
++ * counts 0, never read). No copy of the arguments, so none of the copy's two waits for idle
++ * and its UCHE invalidate. Only on the preamble path (a7xx+), where the variant says it. */
++static bool
++tu_indirect_cpu_params(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = (int) debug_get_num_option("TU_INDIRECT_CPU_PARAMS", 0);
++   return on > 0;
++}
++
+ static int
+ tu_lean_compute(void)
+ {
+@@ -10153,7 +10173,11 @@
+ 
+    /* victory-s25 (TU_INDIRECT_ZERO_BASE): built on the CPU (group counts 0: not read). */
+    const bool cpu_params = !info->indirect ||
+-      (tu_indirect_zero_base() && shader->mesh.no_num_workgroups);
++      (tu_indirect_zero_base() && shader->mesh.no_num_workgroups) ||
++      (tu_indirect_cpu_params() && variant->dp_lowered && !variant->reads_num_workgroups &&
++       cmd->device->physical_device->info->props.load_shader_consts_via_preamble);
++   if (info->indirect && cpu_params)
++      tu_cs_stat_add(TU_CS_STAT_DISPATCH_INDIRECT_CPU, 1);
+ 
+    if (cmd->device->physical_device->info->props.load_shader_consts_via_preamble) {
+       uint32_t num_consts = const_state->driver_params_ubo.size;
+@@ -11357,12 +11381,23 @@
+       return;
+    }
+ 
++   /* Patch 0030 (TU_MESH_CHUNK_NEST): see tu_mesh_chunk_nest(); its own predicate bit, so a
++    * CP_COND_REG_EXEC the CS re-emits in a new BO tests what it tested at the start. */
++   const bool nest = tu_mesh_chunk_nest() && tu_mesh_max_chunks() > 2 &&
++                     cs->cond_stack_depth + 2 <= TU_COND_EXEC_STACK_SIZE;
+    for (uint32_t i = 0; i < tu_mesh_max_chunks(); i++) {
+       uint64_t args = tu_mesh_chunk_args(cmd, TU_MESH_MS_TABLE_OFFSET, i);
++      if (nest && i == 1) {
++         tu_mesh_begin_chunk_cond<CHIP>(cs, args, TU_PREDICATE_MESH_REST);
++         tu_mesh_emit_chunk<CHIP>(cmd, cs, ms, i * chunk, 0, args);
++         continue;
++      }
+       tu_mesh_begin_chunk_cond<CHIP>(cs, args, TU_PREDICATE_MESH);
+       tu_mesh_emit_chunk<CHIP>(cmd, cs, ms, i * chunk, 0, args);
+       tu_cond_exec_end(cs);
+    }
++   if (nest)
++      tu_cond_exec_end(cs);
+ }
+ 
+ /* Runs one chunk of the task table, then the mesh workgroups it launched. */
+--- a/src/freedreno/vulkan/tu_mesh.h
++++ b/src/freedreno/vulkan/tu_mesh.h
+@@ -99,6 +99,25 @@
+    return n;
+ }
+ 
++/* victory-s25 (patch 0030): TU_MESH_CHUNK_NEST=1 (default off): the chunks after the first
++ * of a GPU-driven mesh draw go inside one more predicated block, on chunk 1's enable. The
++ * setup shader enables chunk i when i * chunk_workgroups < the draw's groups, so an enabled
++ * chunk follows only enabled ones: a draw that fits one chunk skips the rest with one memory
++ * read and test instead of one per chunk (TU_MESH_CHUNKS - 1 of them, each a CP_MEM_TO_REG
++ * the CP waits for, then the skip of the chunk's dispatch, waits for idle and draw). What runs
++ * is unchanged: the same chunks run, with the same waits. Chunk 1 is tested once (the outer
++ * block's test is its own); chunks 2.. keep their tests inside. */
++static inline bool
++tu_mesh_chunk_nest(void)
++{
++   static int on = -1;
++   if (on < 0) {
++      const char *e = getenv("TU_MESH_CHUNK_NEST");
++      on = e && e[0] == '1';
++   }
++   return on;
++}
++
+ #define TU_MESH_MAX_TASK_CHUNKS 4
+ #define TU_MESH_TABLE_MAX_ENTRIES 16384
+ #define TU_MESH_TABLE_ENTRY_SIZE 32
+--- a/src/freedreno/vulkan/tu_common.h
++++ b/src/freedreno/vulkan/tu_common.h
+@@ -162,6 +162,8 @@
+    TU_PREDICATE_NON_SUBSAMPLED_NO_FAST_STORE = 9,
+    TU_PREDICATE_MESH_TASK = 10,
+    TU_PREDICATE_MESH = 11,
++   /* victory-s25 (patch 0030, TU_MESH_CHUNK_NEST): chunk 1 of a mesh draw enabled. */
++   TU_PREDICATE_MESH_REST = 12,
+ };
+ 
+ /* Onchip timestamp register layout. */
+--- a/src/freedreno/vulkan/tu_cs.h
++++ b/src/freedreno/vulkan/tu_cs.h
+@@ -518,6 +518,8 @@
+    TU_CS_STAT_DISPATCH,
+    TU_CS_STAT_DISPATCH_INDIRECT,
+    TU_CS_STAT_DISPATCH_INDIRECT_COPY,
++   TU_CS_STAT_DISPATCH_INDIRECT_CPU,
++   TU_CS_STAT_WFI_PREDICATED,
+    TU_CS_STAT_DISPATCH_DWORDS,
+    TU_CS_STAT_BARRIER,
+    TU_CS_STAT_SUBMIT,
+@@ -543,8 +545,12 @@
+ tu_cs_emit_wfi_at(struct tu_cs *cs, const char *file, int line)
+ {
+    tu_cs_stat_add(TU_CS_STAT_WFI, 1);
++   /* Patch 0030: inside a predicated block (may be skipped): counted apart, and its site
++    * logged with the line negated. */
++   if (cs->cond_stack_depth)
++      tu_cs_stat_add(TU_CS_STAT_WFI_PREDICATED, 1);
+    if (unlikely(tu_cs_stats_on > 1))
+-      tu_cs_stat_site(file, line, 0);
++      tu_cs_stat_site(file, cs->cond_stack_depth ? -line : line, 0);
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_IDLE, 0);
+ }
+ #define tu_cs_emit_wfi(cs) tu_cs_emit_wfi_at((cs), __FILE__, __LINE__)
+--- a/src/freedreno/ir3/ir3_shader.h
++++ b/src/freedreno/ir3/ir3_shader.h
+@@ -707,6 +707,14 @@
+ 
+    struct ir3_info info;
+ 
++   /* victory-s25 (patch 0030): compute variants on a7xx+, from the final lowering of driver
++    * params to the driver-params UBO (ir3_nir_lower_driver_params_to_ubo, which runs after
++    * every pass that makes such loads): dp_lowered, that pass ran; reads_num_workgroups, a
++    * load of the group counts or work_dim (IR3_DP_CS 0-3) is in the shader as compiled. Inside
++    * the cached part of the variant, so a variant from the disk cache says the same. */
++   bool dp_lowered;
++   bool reads_num_workgroups;
++
+    char blake3_str[BLAKE3_HEX_LEN];
+ 
+    uint32_t constant_data_size;
+--- a/src/freedreno/ir3/ir3_nir_lower_driver_params_to_ubo.c
++++ b/src/freedreno/ir3/ir3_nir_lower_driver_params_to_ubo.c
+@@ -99,6 +99,11 @@
+          return false;
+       }
+ 
++      /* victory-s25 (patch 0030): see ir3_shader_variant::reads_num_workgroups. */
++      if (mesa_shader_stage_is_compute(v->type) &&
++          param_info.offset < IR3_DP_CS(base_group_x))
++         v->reads_num_workgroups = true;
++
+       result = load_driver_params_ubo(b, v, components, param_info.offset);
+    }
+    }
+@@ -117,6 +122,9 @@
+       nir, lower_driver_param_to_ubo,
+       nir_metadata_control_flow, v);
+ 
++   if (mesa_shader_stage_is_compute(v->type))
++      v->dp_lowered = true;
++
+    if (result) {
+       const struct ir3_const_state *const_state = ir3_const_state(v);
+ 
