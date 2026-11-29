@@ -1,0 +1,61 @@
+--- a/src/freedreno/vulkan/tu_cmd_buffer.cc
++++ b/src/freedreno/vulkan/tu_cmd_buffer.cc
+@@ -241,7 +241,13 @@
+              n[TU_CS_STAT_CACHE_CLEAN] / secs, n[TU_CS_STAT_CCU_EVENT] / secs, n[TU_CS_STAT_OTHER_EVENT] / secs);
+ }
+ 
+-/* victory-s25: TU_LEAN_COMPUTE=<bits> (default 0). Bit 1: an indirect dispatch whose driver
++/* victory-s25: TU_LEAN_COMPUTE=<bits> (default 0). Bit 2 (patch 0022b): the same copy path
++ * leaves out the CP_WAIT_FOR_IDLE after its CACHE_INVALIDATE: Turnip's own rule for memory
++ * the CP writes and shaders read (tu_flush_for_access, TU_ACCESS_CP_WRITE) is a wait for the
++ * CP's writes (CP_WAIT_MEM_WRITES) and an invalidate, with a wait for idle only where a
++ * stage dependency asks for one (tu_flush_for_stage), and the dispatch after it is no such
++ * dependency: the invalidate is an event in the same pipe, ahead of the dispatch (the rule
++ * patch 0015's TU_MESH_OVERLAP relies on for the mesh tables). Bit 1: an indirect dispatch whose driver
+  * params must be copied from its arguments (they are not 16-byte aligned, or the shader
+  * reads more than the group counts: subgroup size, local size, subgroup id shift) copies
+  * them into memory of its own in the command buffer's sub-stream instead of the device's one
+@@ -10137,7 +10143,9 @@
+ 
+          tu_cs_emit_pkt7(cs, CP_WAIT_MEM_WRITES, 0);
+          tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+-         tu_cs_emit_wfi(cs);
++         /* victory-s25 (TU_LEAN_COMPUTE bit 2): no wait for idle after it. */
++         if (!(tu_lean_compute() & 2))
++            tu_cs_emit_wfi(cs);
+ 
+          iova = xyz;
+       }
+@@ -10637,6 +10645,22 @@
+                                chunk * TU_MESH_ARGS_SIZE);
+ }
+ 
++/* victory-s25 (patch 0022b): TU_MESH_LEAN=1 (default off): the barrier after the setup and
++ * task shaders cleans UCHE for the CP (which reads the tables, chunk enables and draw
++ * arguments from memory) but does not invalidate it: by Turnip's own access rules
++ * (tu_flush_for_access) a UCHE write read by the CP needs a clean (TU_ACCESS_SYSMEM_READ
++ * takes the pending CACHE_CLEAN) and one read by a later shader through UCHE needs nothing
++ * (UCHE is the one shared cache both go through), so the invalidate, a whole-UCHE one at
++ * every indirect mesh draw and task chunk, orders nothing. */
++static bool
++tu_mesh_lean(void)
++{
++   static int on = -1;
++   if (on < 0)
++      on = (int) debug_get_num_option("TU_MESH_LEAN", 0);
++   return on > 0;
++}
++
+ /* Makes compute shader writes visible to later shaders and to the CP. */
+ template <chip CHIP>
+ static void
+@@ -10644,7 +10668,8 @@
+ {
+    tu_cs_emit_wfi(cs);
+    tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_CLEAN);
+-   tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
++   if (!tu_mesh_lean())
++      tu_emit_event_write<CHIP>(cmd, cs, FD_CACHE_INVALIDATE);
+    tu_cs_emit_wfi(cs);
+    tu_cs_emit_pkt7(cs, CP_WAIT_FOR_ME, 0);
+ }
